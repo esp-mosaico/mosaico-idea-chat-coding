@@ -109,6 +109,12 @@ static esp_err_t status_handler(httpd_req_t *req)
         cJSON_AddBoolToObject(automation, "scheduler", runtime && runtime->scheduler);
     }
     if (runtime) {
+        if (runtime->voice_status) {
+            cJSON *voice = cJSON_AddObjectToObject(root, "xiaozhi");
+            if (voice) {
+                runtime->voice_status(runtime->voice_ctx, voice);
+            }
+        }
         http_server_runtime_release();
     }
     cJSON_AddNumberToObject(root, "uptime_s", (double)(esp_timer_get_time() / STATUS_US_PER_S));
@@ -131,6 +137,7 @@ static esp_err_t status_handler(httpd_req_t *req)
         cJSON_AddNumberToObject(memory, "internal_largest_block", heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         cJSON_AddNumberToObject(memory, "psram_total", heap_caps_get_total_size(MALLOC_CAP_SPIRAM));
         cJSON_AddNumberToObject(memory, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        cJSON_AddNumberToObject(memory, "tasks", uxTaskGetNumberOfTasks());
         cJSON_AddNumberToObject(memory, "http_stack_free", uxTaskGetStackHighWaterMark(NULL));
     }
 #if STATUS_CPU_COUNTERS
@@ -138,6 +145,28 @@ static esp_err_t status_handler(httpd_req_t *req)
 #endif
     return http_server_send_json_response(req, root);
 }
+
+#if CONFIG_APP_XIAOZHI
+static esp_err_t voice_control_handler(httpd_req_t *req)
+{
+    const http_server_runtime_t *runtime = http_server_runtime_acquire();
+    esp_err_t err = ESP_ERR_NOT_SUPPORTED;
+    if (runtime) {
+        if (runtime->voice_control) {
+            err = runtime->voice_control(runtime->voice_ctx, req->user_ctx != NULL);
+        }
+        http_server_runtime_release();
+    }
+    if (err != ESP_OK) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, esp_err_to_name(err));
+    }
+    httpd_resp_set_status(req, "202 Accepted");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"accepted\":true}");
+}
+
+#endif
 
 static esp_err_t restart_handler(httpd_req_t *req)
 {
@@ -187,6 +216,10 @@ esp_err_t http_server_register_status_routes(httpd_handle_t server)
 {
     const httpd_uri_t handlers[] = {
         { .uri = "/api/status", .method = HTTP_GET, .handler = status_handler },
+#if CONFIG_APP_XIAOZHI
+        { .uri = "/api/xiaozhi/start", .method = HTTP_POST, .handler = voice_control_handler, .user_ctx = (void *)1 },
+        { .uri = "/api/xiaozhi/end", .method = HTTP_POST, .handler = voice_control_handler },
+#endif
         { .uri = "/api/restart", .method = HTTP_POST, .handler = restart_handler },
         { .uri = "/api/skills/reload", .method = HTTP_POST, .handler = reload_skills_handler },
     };

@@ -22,6 +22,9 @@
 #include "lua_module_runtime.h"
 #include "lua_module_scheduler.h"
 #include "lua_module_skill.h"
+#if CONFIG_APP_XIAOZHI
+#include "lua_module_xiaozhi.h"
+#endif
 #if CONFIG_APP_MCP_SERVER
 #include "lua_module_mcp_server.h"
 #endif
@@ -459,6 +462,9 @@ static esp_err_t add_modules(claw_lua_module_registry_handle_t registry, const a
 #endif
 #if CONFIG_APP_LUA_MODULE_AUDIO
         {&lua_module_audio_desc, config->audio},
+#endif
+#if CONFIG_APP_XIAOZHI
+        {&lua_module_xiaozhi_desc, config->xiaozhi},
 #endif
         {&lua_module_app_desc, config->apps},
         {&lua_module_scheduler_desc, config->scheduler},

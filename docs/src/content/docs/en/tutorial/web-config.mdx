@@ -186,8 +186,25 @@ After chatting with ESP-Claw, click “Refresh” or “Refresh All” to refres
 
 ## Service Settings <LiveBadge />
 
-The Services page separately controls the scheduler, time synchronization and MCP server; save; the corresponding channel updates automatically to apply. Channel switches are on the IM page; Lua modules are chosen by build-time Kconfig and have no Web switches.
+The Services page controls the scheduler, time synchronization, MCP server and Xiaozhi voice. Saving applies changes immediately. Channel switches are on the IM page. Lua modules are selected at build time through Kconfig and have no Web switches.
 The bottom of the page shows the Skills Lab account the device is signed in to and signs out, revoking the device's access token; sign in from the App Store on the device or through ESP-Claw, see [Skills Lab](@lang/tutorial/skills-lab).
+
+On audio boards built with `CONFIG_APP_XIAOZHI`, enable **Xiaozhi voice** and save. The bootstrap URL defaults to the official service. Select **Start conversation** to display the activation code here, then enter it in the Xiaozhi device console. The default Router rule accepts `auto emit_trigger manual voice start {}`. If your device has custom rules, add a `run_script` action for `/system/router_scripts/xiaozhi_start.lua` matching source `manual`, type `voice` and key `start`.
+
+Once enabled and online, the device fetches connection settings in the background. A paired MQTT device connects in advance, keeps its control connection between conversations and retries after a disconnect. Voice capture is off while idle. WebSocket-only services connect when a conversation starts. Disabling voice or changing the bootstrap URL releases the connection.
+
+On a voice device with an LVGL display, open **小智对话** from Launcher. Speak when **正在听** appears. Recognized speech appears on the right. Replies and device tool status appear on the left. Scroll up to read, then tap **回到最新** to follow new replies. After **结束对话**, you can review the latest 20 turns. Subtitles stay in device memory until you start another session or disable voice.
+
+Returning to Launcher ends a session started by the App. If the Web UI or Router started it, the header reads **小智 · 共享**. Returning to Launcher keeps that session running. Tap **结束对话** to stop it. A local Router script can open the UI with `require("app").start("xiaozhi_chat")`. It will not replace a busy foreground App.
+
+When Xiaozhi calls the ESP-Claw Agent, tasks completed within 3 seconds return their answer directly. Longer tasks return a number and run in the background. The App displays the most recent background result. Work can continue after you end the conversation, return to Launcher or lose the voice connection. Ask Xiaozhi to check the last task to hear its result, or give a task number to check or cancel. Cancellation cannot undo completed actions.
+
+One Agent task can run at a time for up to 5 minutes. You can continue chatting and use Lua tools while it runs in the background. The device keeps the latest four tasks in memory. Turning off voice, changing the bootstrap URL or restarting the device ends tasks and clears results.
+
+To reduce audio latency, the device tries to suspend Wi-Fi power saving while opening the voice connection. This increases power use during the session. The device tries to restore the previous setting when the session ends.
+
+When a connection fails, the Services page shows the device error and any TLS, socket or server response codes reported by the transport. If both sides enabled UDP audio probes, `UDP probe timeout` means the device received no valid probe response after retries. Check the network and select **Start conversation** again.
+
 Firmware business entry points are fixed to `lua_exec`, `lua_run` and `lua_jobs`. Skills provide instructions and scripts without dynamically adding business tools.
 
 <LinkCard href="@lang/reference-lua/lua-modules" title="Lua Modules Reference" description="Learn details about Lua modules" />

@@ -45,6 +45,8 @@ int luaopen_lvgl(lua_State *L)
 
     lua_lvgl_push_symbol_table(L);
     lua_setfield(L, -2, "SYMBOL");
+    lua_pushinteger(L, LV_SIZE_CONTENT);
+    lua_setfield(L, -2, "SIZE_CONTENT");
 
     return 1;
 }

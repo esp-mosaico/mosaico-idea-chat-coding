@@ -25,6 +25,11 @@ CONFIG_SPI_FLASH_AUTO_SUSPEND=y
 # in mapped memory instead of reserving internal SRAM for noflash sections.
 CONFIG_SPI_FLASH_PLACE_FUNCTIONS_IN_IRAM=n
 
+# Voice discovery accesses NVS with flash auto-suspend. MQTT callbacks queue
+# events for the voice or Lua worker. All ESP-MQTT clients share the stack policy.
+CONFIG_APP_XIAOZHI_STACK_PSRAM=y
+CONFIG_MQTT_TASK_STACK_ON_EXTERNAL_MEMORY=y
+
 # Keep I2S channel/controller state and its ISR dependencies in internal RAM.
 # Default-capability allocation otherwise sends these objects to PSRAM.
 CONFIG_I2S_ISR_IRAM_SAFE=y
@@ -37,6 +42,8 @@ CONFIG_ESP_WIFI_RX_BA_WIN=16
 # Allow 16 segments in flight, with two extra receive queue slots.
 CONFIG_LWIP_TCP_WND_DEFAULT=23040
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=18
+# Buffer bursts of Opus datagrams while the voice task drains the speaker track.
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=24
 
 CONFIG_CODEC_ES8311_SUPPORT=y
 

@@ -548,6 +548,7 @@ int lua_lvgl_scroll_to_x(lua_State *L);
 int lua_lvgl_scroll_to_y(lua_State *L);
 int lua_lvgl_scroll_to_view(lua_State *L);
 int lua_lvgl_get_scroll(lua_State *L);
+int lua_lvgl_get_scroll_y(lua_State *L);
 int lua_lvgl_get_scroll_end(lua_State *L);
 int lua_lvgl_align(lua_State *L);
 int lua_lvgl_align_to(lua_State *L);

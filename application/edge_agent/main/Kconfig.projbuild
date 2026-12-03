@@ -50,6 +50,25 @@ menu "App Config"
             help
                 Expose bounded MCP discovery and client calls through the mcp_client Lua module.
 
+        config APP_XIAOZHI
+            bool "Enable Xiaozhi voice conversations"
+            depends on APP_EVENT_ROUTER && SPIRAM
+            default y if ESP_BOARD_DEV_AUDIO_CODEC_SUPPORT
+            help
+                Build the on-demand voice service and its Lua module. Enable it separately
+                in Services. Opus uses the codec implementation directly.
+
+        config APP_XIAOZHI_STACK_PSRAM
+            bool "Place the Xiaozhi voice worker stack in PSRAM"
+            depends on APP_XIAOZHI && SPIRAM && FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+            depends on SPI_FLASH_AUTO_SUSPEND
+            default n
+            help
+                Allocate the 32 KiB voice task stack in PSRAM. Discovery accesses
+                NVS on this task and requires flash auto-suspend. Enabling voice
+                fails if the stack cannot be allocated. ESP-MQTT stack placement
+                is configured separately for all MQTT clients.
+
         config APP_MCP_SERVER
             bool "Enable native MCP script server"
             default y

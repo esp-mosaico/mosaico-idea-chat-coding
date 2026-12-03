@@ -39,6 +39,10 @@
 #include "telegram_settings.h"
 #include "time_sync_settings.h"
 #include "wechat_settings.h"
+#include "xiaozhi_settings.h"
+#if CONFIG_APP_XIAOZHI
+#include "claw_xiaozhi_service.h"
+#endif
 #if CONFIG_APP_SYSTEM_UI_ENABLE
 #include "system_ui.h"
 #endif
@@ -86,6 +90,7 @@ typedef struct {
     time_sync_settings_t time_sync;
     mcp_server_settings_t mcp_server;
     skills_lab_settings_t skills_lab;
+    xiaozhi_settings_t xiaozhi;
 } app_startup_settings_t;
 
 struct app_runtime_t {
@@ -102,6 +107,9 @@ struct app_runtime_t {
     claw_app_service_handle_t apps; // Shared App lifecycle of the Launcher, Lua app module and MCP
     claw_time_sync_service_handle_t time_sync;
     claw_mcp_service_handle_t mcp;
+#if CONFIG_APP_XIAOZHI
+    claw_xiaozhi_handle_t xiaozhi;
+#endif
     mcp_mdns_handle_t mcp_discovery;
     app_pkg_handle_t pkg;
     app_lua_modules_handle_t modules;
@@ -172,6 +180,7 @@ static esp_err_t read_startup_settings(app_config_handle_t settings, app_startup
         APP_SETTING("http_policy", http_settings_schema, http),
         APP_SETTING("scheduler", scheduler_settings_schema, scheduler),
         APP_SETTING("time_sync", time_sync_settings_schema, time_sync),
+        APP_SETTING("xiaozhi", xiaozhi_settings_schema, xiaozhi),
         APP_SETTING("mcp_server", mcp_server_settings_schema, mcp_server),
         APP_SETTING("skills_lab", skills_lab_settings_schema, skills_lab),
     };
@@ -319,6 +328,9 @@ static esp_err_t install_lua_modules(app_runtime_handle_t rt, const app_startup_
         .agent = rt->core.agent,
         .router = rt->core.router,
         .im = rt->core.im,
+#if CONFIG_APP_XIAOZHI
+        .xiaozhi = claw_xiaozhi_get_ref(rt->xiaozhi),
+#endif
         .scheduler = rt->core.scheduler ? claw_scheduler_service_get_ref(rt->core.scheduler) : NULL,
                              .time_sync = rt->time_sync ? claw_time_sync_service_get_ref(rt->time_sync) : NULL,
                              .mcp_server = rt->mcp ? claw_mcp_service_get_ref(rt->mcp) : NULL,
@@ -383,6 +395,9 @@ static esp_err_t start_agent(app_runtime_handle_t rt, const llm_settings_t *llm)
 
 static esp_err_t apply_startup_settings(app_runtime_handle_t rt, const app_startup_settings_t *settings)
 {
+#if CONFIG_APP_XIAOZHI
+    ESP_RETURN_ON_ERROR(claw_xiaozhi_apply_settings(rt->xiaozhi, &settings->xiaozhi), TAG, "Configure Xiaozhi");
+#endif
     if (rt->core.scheduler) {
         // Schedules are optional; the service stays disabled and the rest of the runtime keeps running.
         esp_err_t err = claw_scheduler_service_apply_settings(rt->core.scheduler, &settings->scheduler);
@@ -409,6 +424,43 @@ static esp_err_t apply_startup_settings(app_runtime_handle_t rt, const app_start
     return ESP_OK;
 }
 
+#if CONFIG_APP_XIAOZHI
+static void voice_status_json(void *ctx, cJSON *json)
+{
+    claw_xiaozhi_status_t status;
+    app_runtime_handle_t rt = ctx;
+    if (claw_xiaozhi_status(rt->xiaozhi, &status) != ESP_OK) {
+        return;
+    }
+    cJSON_AddStringToObject(json, "state", status.state);
+    cJSON_AddStringToObject(json, "activation_code", status.activation_code);
+    cJSON_AddBoolToObject(json, "mqtt_connected", status.mqtt_connected);
+    cJSON_AddStringToObject(json, "error", esp_err_to_name(status.error));
+    if (status.transport_error[0]) {
+        cJSON_AddStringToObject(json, "transport_error", status.transport_error);
+    }
+    cJSON_AddNumberToObject(json, "generation", status.generation);
+    cJSON_AddNumberToObject(json, "sent_frames", status.sent_frames);
+    cJSON_AddNumberToObject(json, "played_frames", status.played_frames);
+    cJSON_AddNumberToObject(json, "lua_calls", status.lua_calls);
+    cJSON_AddNumberToObject(json, "agent_calls", status.agent_calls);
+}
+static esp_err_t voice_control(void *ctx, bool start)
+{
+    app_runtime_handle_t rt = ctx;
+    if (!start) {
+        return claw_xiaozhi_end_conversation(rt->xiaozhi);
+    }
+    claw_service_ref_handle_t ref = claw_xiaozhi_get_ref(rt->xiaozhi);
+    if (!claw_service_ref_acquire(ref)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = claw_event_router_publish_trigger(rt->core.router, "manual", "voice", "start", "{}");
+    claw_service_ref_release(ref);
+    return err;
+}
+#endif
+
 static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings_t *settings)
 {
     ESP_RETURN_ON_ERROR(build_storage_paths(&rt->paths), TAG, "Failed to resolve storage paths");
@@ -426,6 +478,17 @@ static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings
             ESP_LOGW(TAG, "audio_hub_start skipped: %s", esp_err_to_name(err));
         }
     }
+#if CONFIG_APP_XIAOZHI
+    char voice_script[APP_FILE_PATH_LEN];
+    ESP_RETURN_ON_ERROR(claw_paths_join(CLAW_PATH_SYSTEM, "router_scripts/xiaozhi_device_status.lua", voice_script, sizeof(voice_script)), TAG, "Voice script path");
+    const claw_xiaozhi_config_t voice = {
+        .lua = rt->lua, .agent = rt->core.agent, .board = CONFIG_ESP_BOARD_NAME, .status_script = voice_script,
+#ifdef CONFIG_APP_XIAOZHI_STACK_PSRAM
+        .worker_stack_in_psram = true,
+#endif
+    };
+    ESP_RETURN_ON_ERROR(claw_xiaozhi_create(&voice, &rt->xiaozhi), TAG, "Create voice service");
+#endif
     ESP_RETURN_ON_ERROR(create_router_and_im(rt), TAG, "Create router and IM host");
     ESP_RETURN_ON_ERROR(install_lua_modules(rt, settings), TAG, "Install Lua modules");
     ESP_RETURN_ON_ERROR(claw_lua_runtime_start(rt->lua), TAG, "Start Lua runtime");
@@ -461,6 +524,11 @@ static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings
                                                               APP_STARTUP_EVENT_PAYLOAD), TAG, "Publish startup event");
     }
     rt->http = (http_server_runtime_t) {
+#if CONFIG_APP_XIAOZHI
+        .voice_status = voice_status_json,
+        .voice_control = voice_control,
+        .voice_ctx = rt,
+#endif
         .agent = rt->core.agent,
         .gateway = claw_im_host_get_gateway(rt->core.im),
         .local = claw_im_host_get_local(rt->core.im),
@@ -487,6 +555,11 @@ static esp_err_t drain(void *ctx, int64_t deadline)
 #define REMAINING() claw_lifecycle_remaining_ms(deadline)
 #if CONFIG_APP_SYSTEM_UI_ENABLE
     ESP_RETURN_ON_ERROR(system_ui_quiesce(REMAINING()), TAG, "Drain System UI");
+#endif
+#if CONFIG_APP_XIAOZHI
+    if (rt->xiaozhi) {
+        ESP_RETURN_ON_ERROR(claw_xiaozhi_stop(rt->xiaozhi, REMAINING()), TAG, "Drain Xiaozhi");
+    }
 #endif
     if (rt->time_sync) {
         ESP_RETURN_ON_ERROR(claw_time_sync_service_stop(rt->time_sync, REMAINING()), TAG, "Drain time sync");
@@ -543,6 +616,12 @@ static esp_err_t drain(void *ctx, int64_t deadline)
         app_lua_modules_delete(rt->modules);
         rt->modules = NULL;
     }
+#if CONFIG_APP_XIAOZHI
+    if (rt->xiaozhi) {
+        ESP_RETURN_ON_ERROR(claw_xiaozhi_delete(rt->xiaozhi), TAG, "Delete Xiaozhi");
+        rt->xiaozhi = NULL;
+    }
+#endif
 #if CONFIG_APP_LUA_MODULE_AUDIO
     if (rt->audio_service) {
         ESP_RETURN_ON_ERROR(audio_service_delete(rt->audio_service), TAG, "Delete audio admission owner");
@@ -644,6 +723,9 @@ LIVE_APPLY(scheduler, rt->core.scheduler ? claw_scheduler_service_apply_settings
 LIVE_APPLY(time_sync, rt->time_sync ? claw_time_sync_service_apply_settings(rt->time_sync, next) : ESP_ERR_NOT_SUPPORTED)
 LIVE_APPLY(mcp_server, rt->mcp ? claw_mcp_service_apply_settings(rt->mcp, next) : ESP_ERR_NOT_SUPPORTED)
 LIVE_APPLY(skills_lab, configure_skills_lab(rt, next))
+#if CONFIG_APP_XIAOZHI
+LIVE_APPLY(xiaozhi, claw_xiaozhi_apply_settings(rt->xiaozhi, next))
+#endif
 #undef LIVE_APPLY
 
 // Components that are not compiled in are reported unavailable by the catalogue.
@@ -655,6 +737,9 @@ static const struct {
     {"im.feishu", apply_feishu}, {"im.wechat", apply_wechat},     {"web_search", apply_search},
     {"http_policy", apply_http}, {"scheduler", apply_scheduler},  {"time_sync", apply_time_sync},
     {"mcp_server", apply_mcp_server}, {"skills_lab", apply_skills_lab},
+#if CONFIG_APP_XIAOZHI
+    {"xiaozhi", apply_xiaozhi},
+#endif
 };
 
 static esp_err_t bind_settings(app_config_handle_t settings, app_runtime_handle_t rt)

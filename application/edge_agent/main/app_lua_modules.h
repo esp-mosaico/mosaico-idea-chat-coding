@@ -40,6 +40,7 @@ typedef struct {
     claw_service_ref_handle_t scheduler;  // NULL when not compiled in
     claw_service_ref_handle_t time_sync;  // NULL when not compiled in
     claw_service_ref_handle_t mcp_server; // NULL when not compiled in
+    claw_service_ref_handle_t xiaozhi;   // Stable voice service reference
     mcp_mdns_handle_t mcp_discovery;      // NULL when not compiled in
     claw_service_ref_handle_t pkg;        // NULL when not compiled in
     const llm_settings_t *llm;

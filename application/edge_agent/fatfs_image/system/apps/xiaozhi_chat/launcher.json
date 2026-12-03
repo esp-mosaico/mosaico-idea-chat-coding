@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "xiaozhi_chat",
+  "display_name": "小智对话",
+  "entry": "scripts/main.lua",
+  "icon": "assets/icon.jpg",
+  "run_mode": "foreground",
+  "args": {},
+  "order": 5,
+  "visible": true
+}

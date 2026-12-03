@@ -231,6 +231,19 @@ int lua_lvgl_get_scroll(lua_State *L)
     return 2;
 }
 
+int lua_lvgl_get_scroll_y(lua_State *L)
+{
+    lua_lvgl_obj_ud_t *ud = lua_lvgl_check_ud(L, 1);
+    lv_obj_t *obj = lua_lvgl_lock_object(L, ud, LUA_LVGL_OBJ_ANY);
+    lv_obj_update_layout(obj);
+    int32_t y = lv_obj_get_scroll_y(obj);
+    int32_t limit = LV_MAX(0, y + lv_obj_get_scroll_bottom(obj));
+    lua_lvgl_unlock(L);
+    lua_pushinteger(L, y);
+    lua_pushinteger(L, limit);
+    return 2;
+}
+
 int lua_lvgl_get_scroll_end(lua_State *L)
 {
     lua_lvgl_obj_ud_t *ud = lua_lvgl_check_ud(L, 1);

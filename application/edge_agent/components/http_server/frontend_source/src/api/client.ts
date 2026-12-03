@@ -56,6 +56,7 @@ export type CpuCounters = { total: number; idle: number[] };
 export type StatusInfo = {
   board?: string;
   firmware_version?: string;
+  xiaozhi?: { state: string; error: string; transport_error?: string; activation_code: string; generation: number; sent_frames: number; played_frames: number; lua_calls: number; agent_calls: number };
   memory?: {
     internal_total?: number;
     internal_free: number;
@@ -63,6 +64,7 @@ export type StatusInfo = {
     internal_largest_block: number;
     psram_total?: number;
     psram_free: number;
+    tasks?: number;
     http_stack_free: number;
   };
   /** Cumulative run time counters; absent when the firmware lacks FreeRTOS run time stats. */
@@ -157,6 +159,10 @@ export async function request<T>(
     return (await response.json()) as T;
   }
   return (await response.text()) as unknown as T;
+}
+
+export function changeVoiceSession(action: 'start' | 'end') {
+  return request<{ accepted: boolean }>(`/api/xiaozhi/${action}`, { method: 'POST' }, 'Voice request failed');
 }
 
 export function fetchStatus(signal?: AbortSignal) {

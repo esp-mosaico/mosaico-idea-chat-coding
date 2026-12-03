@@ -1,0 +1,2 @@
+SETTINGS_FIELD(xiaozhi_enabled, 8, "false", SETTINGS_BOOL, 0, NULL, 0, UINT32_MAX)
+SETTINGS_FIELD(xiaozhi_ota_url, XIAOZHI_URL_BYTES, "https://api.tenclass.net/xiaozhi/ota/", SETTINGS_TEXT, 0, NULL, 0, UINT32_MAX)
