@@ -332,6 +332,12 @@ export const en = {
   channelEnabled: 'Connect this channel',
   servicesDescription:
     'Enable native services at startup. Module availability is configured separately. Changes take effect after restart.',
+  serviceXiaozhi: 'Xiaozhi voice',
+  serviceXiaozhiUrl: 'Voice service bootstrap URL',
+  serviceVoiceStart: 'Start conversation',
+  serviceVoiceEnd: 'End conversation',
+  serviceXiaozhiState: 'Voice session',
+  serviceXiaozhiCode: 'Enter this activation code in the Xiaozhi device console',
   serviceScheduler: 'Scheduled events',
   serviceTimeSync: 'Network time synchronization',
   serviceMcpServer: 'Allow the MCP script server',

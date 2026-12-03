@@ -53,6 +53,7 @@ static const luaL_Reg lua_lvgl_base_methods[] = {
     {"scroll_to_y", lua_lvgl_scroll_to_y},
     {"scroll_to_view", lua_lvgl_scroll_to_view},
     {"get_scroll", lua_lvgl_get_scroll},
+    {"get_scroll_y", lua_lvgl_get_scroll_y},
     {"get_scroll_end", lua_lvgl_get_scroll_end},
     {"set_flag", lua_lvgl_set_flag},
     {"set_flags", lua_lvgl_set_flags},

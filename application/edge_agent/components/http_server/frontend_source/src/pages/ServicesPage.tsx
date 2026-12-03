@@ -1,12 +1,13 @@
 import { Button } from '../components/ui/Button';
 import { ConfigApplyStatus } from '../components/ui/ConfigApplyStatus';
-import { For, Show, type Component } from 'solid-js';
+import { For, Show, createEffect, createSignal, onCleanup, type Component } from 'solid-js';
 import { t } from '../i18n';
-import { appConfig, componentAvailable } from '../state/config';
-import type { AppConfig } from '../api/client';
+import { appStatus, componentAvailable, reloadStatus } from '../state/config';
+import { changeVoiceSession, type AppConfig } from '../api/client';
 import { createConfigTab } from '../state/configTab';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
+import { TextInput } from '../components/ui/FormField';
 import { Switch } from '../components/ui/Switch';
 import { Banner } from '../components/ui/Banner';
 import { SavePanel } from '../components/ui/SavePanel';
@@ -14,9 +15,10 @@ import { SkillsLabAccount } from '../components/system/SkillsLabAccount';
 
 type ServiceForm = Pick<
   AppConfig,
-  'scheduler_enabled' | 'time_sync_enabled' | 'mcp_server_enabled'
+  'scheduler_enabled' | 'time_sync_enabled' | 'mcp_server_enabled' | 'xiaozhi_enabled' | 'xiaozhi_ota_url'
 >;
 const entries = [
+  { key: 'xiaozhi_enabled', label: 'serviceXiaozhi', component: 'xiaozhi' },
   { key: 'scheduler_enabled', label: 'serviceScheduler', component: 'scheduler' },
   { key: 'time_sync_enabled', label: 'serviceTimeSync', component: 'time_sync' },
   { key: 'mcp_server_enabled', label: 'serviceMcpServer', component: 'mcp_server' },
@@ -27,11 +29,30 @@ export const ServicesPage: Component<{ onRestartRequest: () => void }> = (props)
     tab: 'services',
     groups: ['services'],
     toForm: (config) => ({
+      xiaozhi_enabled: config.xiaozhi_enabled ?? 'false',
+      xiaozhi_ota_url: config.xiaozhi_ota_url ?? '',
       scheduler_enabled: config.scheduler_enabled ?? 'true',
       time_sync_enabled: config.time_sync_enabled ?? 'true',
       mcp_server_enabled: config.mcp_server_enabled ?? 'true',
     }),
-    fromForm: (form) => ({ ...form }),
+    fromForm: (form) => ({ ...form, xiaozhi_ota_url: form.xiaozhi_ota_url.trim() }),
+  });
+  const [voiceError, setVoiceError] = createSignal('');
+  const control = async (action: 'start' | 'end') => {
+    setVoiceError('');
+    try {
+      await changeVoiceSession(action);
+      await reloadStatus();
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : String(err));
+    }
+  };
+  const voice = () => appStatus()?.xiaozhi;
+  createEffect(() => {
+    if (!componentAvailable('xiaozhi') || tab.form.xiaozhi_enabled !== 'true') return;
+    void reloadStatus().catch(() => undefined);
+    const timer = window.setInterval(() => void reloadStatus().catch(() => undefined), 2000);
+    onCleanup(() => window.clearInterval(timer));
   });
   const save = async () => {
     await tab.save();
@@ -65,6 +86,26 @@ export const ServicesPage: Component<{ onRestartRequest: () => void }> = (props)
             />
           )}
         </For>
+        <Show when={componentAvailable('xiaozhi') && tab.form.xiaozhi_enabled === 'true'}>
+          <TextInput label={t('serviceXiaozhiUrl')} value={tab.form.xiaozhi_ota_url}
+            onInput={(event) => tab.setForm('xiaozhi_ota_url', event.currentTarget.value)} />
+          <Show when={voice()}>{(status) => (
+            <div aria-live="polite" class="space-y-2">
+              <p>{t('serviceXiaozhiState')} · {status().state}{status().error !== 'ESP_OK' && ' · ' + status().error}</p>
+              <Show when={status().transport_error}><p class="break-words">{status().transport_error}</p></Show>
+              <Show when={status().state !== 'disabled'}>
+                <div class="flex gap-2">
+                  <Button variant="secondary" onClick={() => void control('start')}>{t('serviceVoiceStart')}</Button>
+                  <Button variant="secondary" onClick={() => void control('end')}>{t('serviceVoiceEnd')}</Button>
+                </div>
+              </Show>
+              <Show when={voiceError()}><Banner kind="error" message={voiceError()} /></Show>
+              <Show when={status().activation_code}>
+                <p>{t('serviceXiaozhiCode')} <strong>{status().activation_code}</strong></p>
+              </Show>
+            </div>
+          )}</Show>
+        </Show>
         <SkillsLabAccount />
       </div>
       <SavePanel

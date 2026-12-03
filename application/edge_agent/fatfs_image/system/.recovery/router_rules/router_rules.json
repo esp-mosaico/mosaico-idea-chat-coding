@@ -1,5 +1,12 @@
 [
   {
+    "id": "xiaozhi_start_voice",
+    "description": "Start an interactive Xiaozhi voice conversation.",
+    "enabled": true,
+    "match": {"source": "manual", "event_type": "voice", "event_key": "start"},
+    "actions": [{"type": "run_script", "input": {"path": "/system/router_scripts/xiaozhi_start.lua"}}]
+  },
+  {
     "id": "im_session_command",
     "description": "Handle global numeric AgentSystem session commands when the user sends /session.",
     "enabled": true,

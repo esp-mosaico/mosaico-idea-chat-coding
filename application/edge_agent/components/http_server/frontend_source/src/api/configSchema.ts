@@ -44,6 +44,8 @@ export type AppConfig = {
   wechat_token: string;
   wifi_password: string;
   wifi_ssid: string;
+  xiaozhi_enabled: string;
+  xiaozhi_ota_url: string;
 };
 export const COMPONENT_FIELDS = {
   "http_policy": [
@@ -92,6 +94,10 @@ export const COMPONENT_FIELDS = {
     "search_bocha_key",
     "search_brave_key",
     "search_tavily_key"
+  ],
+  "xiaozhi": [
+    "xiaozhi_enabled",
+    "xiaozhi_ota_url"
   ],
   "wifi": [
     "wifi_ssid",
@@ -147,7 +153,9 @@ export const GROUP_FIELDS = {
     "skills_lab_token",
     "skills_lab_account",
     "scheduler_enabled",
-    "time_sync_enabled"
+    "time_sync_enabled",
+    "xiaozhi_enabled",
+    "xiaozhi_ota_url"
   ],
   "time": [
     "time_timezone"

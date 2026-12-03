@@ -24,7 +24,7 @@ Build LVGL widget interfaces through `local lvgl = require("lvgl")`.
 | `obj:align(align, x?, y?)`, `obj:align_to(base, align, x?, y?)`, `obj:center()`, `obj:update_layout()` | Align relative to parent/sibling and refresh layout geometry. |
 | `obj:set_style(props_or_map, sel?)`, `obj:add_style(style, sel?)`, `obj:remove_style(...)`, `obj:remove_style_all()` | Set local inline styles or attach/remove shared `lvgl.style` objects. |
 | `obj:set_flex(opts)`, `obj:set_flex_grow(n)`, `obj:set_grid(opts)`, `obj:set_grid_cell(opts)` | Configure Flex and Grid layouts (`"fr"`, `"<N>fr"`, `"content"`). |
-| `obj:set_scroll(opts)`, `obj:scroll_to(x, y, anim?)`, `obj:scroll_to_x(x, anim?)`, `obj:scroll_to_y(y, anim?)`, `obj:scroll_to_view(anim?, rec?)`, `obj:get_scroll()`, `obj:get_scroll_end()` | Configure scrolling, scroll programmatically, or read scroll offset. |
+| `obj:set_scroll(opts)`, `obj:scroll_to(x, y, anim?)`, `obj:scroll_to_x(x, anim?)`, `obj:scroll_to_y(y, anim?)`, `obj:scroll_to_view(anim?, rec?)`, `obj:get_scroll()`, `obj:get_scroll_end()`, `obj:get_scroll_y()` | Configure scrolling, scroll programmatically, or read scroll offset. |
 | `obj:set_flag(name, bool)`, `obj:set_flags(t)`, `obj:has_flag(name)`, `obj:set_state(name, bool)`, `obj:set_states(t)`, `obj:has_state(name)` | Set or inspect widget flags and states (`snake_case`). |
 | `obj:move_foreground()`, `obj:move_background()`, `obj:move_to_index(i)`, `obj:get_parent()`, `obj:get_child_count()`, `obj:get_child(i)` | Adjust z-order and traverse parent/children (1-based). |
 | `obj:animate(opts)`, `obj:stop_anim(prop?)` | Animate geometry, opacity, value, image, or scroll properties. |
@@ -107,6 +107,7 @@ Colors accept a `0xRRGGBB` integer, `"#RRGGBB"`, or (for style color properties 
 ### Scroll
 
 - `obj:set_scroll(opts)` updates `dir` (`"none"`, `"all"`, `"hor"`, `"ver"`, `"left"`, `"right"`, `"top"`, `"bottom"`), `scrollbar` (`"off"`, `"on"`, `"active"`, `"auto"`), `snap_x`, and `snap_y` (`"none"`, `"start"`, `"center"`, `"end"`). Passing `dir` automatically syncs the `"scrollable"` flag unless `dir == "none"`.
+- `obj:get_scroll_y()` returns the current and maximum vertical offsets in pixels after layout. Use `lvgl.SIZE_CONTENT` for content-sized dimensions.
 - `obj:scroll_to(x, y, anim?)`, `obj:scroll_to_x(x, anim?)`, `obj:scroll_to_y(y, anim?)`, `obj:scroll_to_view(anim?, recursive?)`.
 - `obj:get_scroll() -> x, y` and `obj:get_scroll_end() -> x, y`.
 

@@ -80,6 +80,8 @@ async function setup(width, page = 'basic', approval = undefined, config = {}) {
     scheduler_enabled: 'true',
     time_sync_enabled: 'true',
     mcp_server_enabled: 'true',
+    xiaozhi_enabled: 'false',
+    xiaozhi_ota_url: 'https://voice.example.invalid/ota/',
     llm_backend_type: 'openai_compatible',
     llm_model: 'demo',
     llm_base_url: 'https://example.invalid',
@@ -112,6 +114,7 @@ async function setup(width, page = 'basic', approval = undefined, config = {}) {
     })),
   });
   const requests = [];
+  let activationCode = '';
   let holdWrite;
   let statusHandler;
   let uploadHandler;
@@ -160,7 +163,17 @@ async function setup(width, page = 'basic', approval = undefined, config = {}) {
           http_stack_free: 9000,
         },
         automation: { router: true, scheduler: true },
+        xiaozhi: {
+          state: values.xiaozhi_enabled !== 'true' ? 'disabled' : activationCode ? 'pairing' : 'ready',
+          activation_code: activationCode,
+          error: 'ESP_OK',
+        },
       });
+    }
+    if (path === '/api/xiaozhi/start' || path === '/api/xiaozhi/end') {
+      assert.equal(options.method, 'POST');
+      activationCode = path.endsWith('/start') ? '123456' : '';
+      return respond({ accepted: true }, 202);
     }
     if (path === '/api/automation/rules')
       return respond({
@@ -415,6 +428,28 @@ for (const width of [360, 1440])
       await app.close();
     }
   });
+
+test('Services applies voice settings and shows the activation code for the active session', async () => {
+  const app = await setup(390, 'services');
+  try {
+    const doc = app.w.document;
+    const button = (name) => [...doc.querySelectorAll('button')].find((item) => item.textContent === name);
+    const toggle = [...doc.querySelectorAll('label')].find((label) => label.textContent === 'Xiaozhi voice');
+    assert.equal(button('Start conversation'), undefined);
+    toggle.querySelector('input').click();
+    await until(() => button('Save Tab'), 'voice settings edited');
+    button('Save Tab').click();
+    await until(() => button('Start conversation'), 'voice settings applied');
+    assert.equal(app.values.xiaozhi_enabled, 'true');
+    button('Start conversation').click();
+    await until(() => doc.body.textContent.includes('123456'), 'device activation code visible');
+    button('End conversation').click();
+    await until(() => !doc.body.textContent.includes('123456'), 'code cleared after session ended');
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.close();
+  }
+});
 
 test('Dialogs close on backdrop clicks but not on drags that end on the backdrop', async () => {
   const app = await setup(1440, 'schedules');
