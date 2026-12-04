@@ -239,7 +239,7 @@ static void render_frame(lv_timer_t *timer)
         system_ui_home_lobster_hide_locked();
         return;
     }
-    if (view->network_qr) {
+    if (view->network_qr || s_ui.voice_panel) {
         return;
     }
 

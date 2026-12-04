@@ -26,6 +26,7 @@ extern "C" {
  *
  * @return
  *       - ESP_OK                 On success, or already started
+ *       - ESP_ERR_INVALID_ARG    Voice provider lacks a read or end callback
  *       - ESP_ERR_NO_MEM         Out of memory or task/queue creation failed
  *       - ESP_ERR_INVALID_STATE  Display handle is NULL or resolution is invalid
  *       - ESP_ERR_TIMEOUT        Timed out acquiring internal lock
@@ -48,8 +49,8 @@ void system_ui_stop(void);
  *
  * @return
  *       - ESP_OK           On success
- *       - ESP_ERR_TIMEOUT  Event task did not exit in time
- *       - Others           Error from display_service_lock() during teardown
+ *       - ESP_ERR_TIMEOUT  Event task or AI key did not quiesce in time
+ *       - Others           Display lock or AI key teardown error
  */
 esp_err_t system_ui_quiesce(uint32_t timeout_ms);
 

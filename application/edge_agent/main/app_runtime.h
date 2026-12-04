@@ -15,6 +15,10 @@
 #include "claw_restart.h"
 #include "http_server.h"
 #include "wifi_manager.h"
+#include "sdkconfig.h"
+#if CONFIG_APP_XIAOZHI
+#include "claw_xiaozhi_service.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,6 +57,9 @@ http_server_runtime_lease_t app_runtime_http_lease(app_runtime_handle_t handle);
 claw_lua_runtime_handle_t app_runtime_acquire_lua(app_runtime_handle_t handle);
 claw_app_service_handle_t app_runtime_acquire_apps(app_runtime_handle_t handle);
 agent_host_handle_t app_runtime_acquire_agent(app_runtime_handle_t handle);
+#if CONFIG_APP_XIAOZHI
+claw_xiaozhi_handle_t app_runtime_acquire_voice(app_runtime_handle_t handle);
+#endif
 void app_runtime_release(app_runtime_handle_t handle);
 
 // Rebase schedules after a wall-clock or timezone change; ESP_OK while stopped.

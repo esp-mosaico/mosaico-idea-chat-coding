@@ -23,6 +23,11 @@
 #define XZ_RETRY_MAX_MS 60000
 // MQTT turn control and UDP audio may arrive in a different order.
 #define XZ_UDP_TAIL_MS 300
+// Keep bursts in compressed form. Start early when three frames arrive
+// together, and cap the added latency for a paced or short reply.
+#define XZ_PLAY_SLOTS 48
+#define XZ_PREFILL_FRAMES 3
+#define XZ_PREFILL_MS ((XZ_PREFILL_FRAMES - 1) * XZ_FRAME_MS)
 // The 60 ms Opus encoder has a large automatic scratch buffer on RISC-V.
 #define XZ_STACK_BYTES (32 * 1024)
 
@@ -38,7 +43,10 @@ typedef struct {
     xz_audio_t audio;
     xz_tools_t tools;
     char session[XZ_SESSION_BYTES];
-    int64_t resume_at_us;
+    int64_t resume_at_us, prefill_until_us;
+    // The conversation worker owns these packets until playback or teardown.
+    xz_packet_t *play[XZ_PLAY_SLOTS];
+    unsigned head, queued;
     bool joined, listening, finished, udp_audio;
 } conversation_t;
 
@@ -102,8 +110,60 @@ static esp_err_t listen(conversation_t *c)
 static esp_err_t finish_playback(conversation_t *c)
 {
     c->resume_at_us = 0;
+    c->prefill_until_us = 0;
     esp_err_t err = xz_audio_drain(c->audio);
     return err == ESP_OK ? listen(c) : err;
+}
+
+static void pop_audio(conversation_t *c)
+{
+    free(c->play[c->head]);
+    c->head = (c->head + 1) % XZ_PLAY_SLOTS;
+    --c->queued;
+}
+
+static void queue_audio(conversation_t *c, xz_packet_t *packet, int64_t now)
+{
+    c->play[(c->head + c->queued) % XZ_PLAY_SLOTS] = packet;
+    ++c->queued;
+    if (!c->prefill_until_us) {
+        c->prefill_until_us = now + XZ_PREFILL_MS * 1000;
+    }
+    if (c->resume_at_us) {
+        // Count the UDP grace period from reception, overlapping playback.
+        c->resume_at_us = now + XZ_UDP_TAIL_MS * 1000;
+    }
+}
+
+static esp_err_t play_pending(conversation_t *c)
+{
+    if (!c->queued) {
+        return ESP_OK;
+    }
+    int64_t now = esp_timer_get_time();
+    if (c->udp_audio && !c->finished && !c->resume_at_us &&
+            now < c->prefill_until_us && c->queued < XZ_PREFILL_FRAMES) {
+        return ESP_OK;
+    }
+    c->prefill_until_us = now;
+    // One frame per iteration. A full FIFO must free a slot before the
+    // next poll. WebSocket audio remains ordered with its stop message.
+    bool wait = !c->udp_audio || c->finished || c->queued == XZ_PLAY_SLOTS;
+    xz_packet_t *pkt = c->play[c->head];
+    esp_err_t err = xz_audio_play(c->audio, pkt->data, pkt->size, wait);
+    if (!wait && err == ESP_ERR_NOT_FINISHED) {
+        return ESP_OK;
+    }
+    if (err == ESP_OK) {
+        pop_audio(c);
+        xSemaphoreTake(c->owner->mutex, portMAX_DELAY);
+        ++c->owner->status.played_frames;
+        if (c->owner->chat) {
+            c->owner->chat->waiting = false;
+        }
+        xSemaphoreGive(c->owner->mutex);
+    }
+    return err;
 }
 
 static esp_err_t received(conversation_t *c, const cJSON *msg)
@@ -185,13 +245,17 @@ static esp_err_t run_conversation(conversation_t *c, const xz_endpoint_t *ep)
         err = xz_transport_open(ep, NULL, &c->net);
     }
     int64_t started = esp_timer_get_time(), last_rx = started;
+    uint32_t poll_ms = XZ_POLL_MS;
     while (err == ESP_OK && !atomic_load(&c->owner->ending) && !c->finished) {
         int64_t deadline = c->joined ? last_rx + XZ_IDLE_MS * 1000 : started + XZ_CONNECT_MS * 1000;
         if (esp_timer_get_time() > deadline) {
             return ESP_ERR_TIMEOUT;
         }
         xz_packet_t *packet = NULL;
-        err = xz_transport_poll(c->net, &packet, XZ_POLL_MS);
+        err = xz_transport_poll(c->net, &packet, poll_ms);
+        // Poll once without waiting on MQTT after a datagram. Drain a burst
+        // promptly, then return to a blocking poll when the socket is empty.
+        poll_ms = packet && packet->type == XZ_AUDIO && c->udp_audio ? 0 : XZ_POLL_MS;
         if (atomic_load(&c->owner->ending)) {
             free(packet);
             break;
@@ -213,22 +277,17 @@ static esp_err_t run_conversation(conversation_t *c, const xz_endpoint_t *ep)
             }
             case XZ_AUDIO:
                 if (c->audio && !c->listening) {
-                    err = xz_audio_play(c->audio, packet->data, packet->size);
-                    if (err == ESP_OK) {
-                        // A delayed UDP burst can outlast the first grace period after tts.stop.
-                        if (c->resume_at_us) {
-                            c->resume_at_us = esp_timer_get_time() + XZ_UDP_TAIL_MS * 1000;
-                        }
-                        xSemaphoreTake(c->owner->mutex, portMAX_DELAY);
-                        ++c->owner->status.played_frames;
-                        xSemaphoreGive(c->owner->mutex);
-                    }
+                    queue_audio(c, packet, last_rx);
+                    packet = NULL;
                 }
                 break;
             }
         }
         free(packet);
-        if (err == ESP_OK && c->resume_at_us && esp_timer_get_time() >= c->resume_at_us && !c->finished) {
+        if (err == ESP_OK && !c->finished) {
+            err = play_pending(c);
+        }
+        if (err == ESP_OK && !c->queued && c->resume_at_us && esp_timer_get_time() >= c->resume_at_us && !c->finished) {
             err = finish_playback(c);
         }
         if (err == ESP_OK && !c->finished) {
@@ -347,6 +406,17 @@ static esp_err_t converse(claw_xiaozhi_handle_t s, const connection_t *link)
     conversation_t c = {.owner = s, .net = link->mqtt, .udp_audio = link->ep->mqtt};
     xz_state(s, "connecting", ESP_OK);
     esp_err_t err = run_conversation(&c, link->ep);
+    // A server goodbye may overtake queued audio. Explicit End and errors
+    // discard the backlog immediately. No queued frame survives a session.
+    while (c.queued && c.finished && err == ESP_OK && !atomic_load(&s->ending)) {
+        err = play_pending(&c);
+    }
+    if (c.finished && c.audio && err == ESP_OK && !atomic_load(&s->ending)) {
+        err = xz_audio_drain(c.audio);
+    }
+    while (c.queued) {
+        pop_audio(&c);
+    }
     xz_audio_close(c.audio);
     if (c.udp_audio) {
         xz_transport_end_audio(c.net);
@@ -560,12 +630,8 @@ esp_err_t claw_xiaozhi_start_conversation(claw_xiaozhi_handle_t s)
     return xz_start(s, NULL);
 }
 
-esp_err_t xz_start(claw_xiaozhi_handle_t s, uint32_t *owned_generation)
+static esp_err_t start_locked(claw_xiaozhi_handle_t s, uint32_t *owned_generation)
 {
-    if (!s) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    xSemaphoreTake(s->mutex, portMAX_DELAY);
     esp_err_t err = ESP_OK;
     if (!s->enabled || s->draining || (s->running && atomic_load(&s->ending))) {
         err = ESP_ERR_INVALID_STATE;
@@ -591,6 +657,36 @@ esp_err_t xz_start(claw_xiaozhi_handle_t s, uint32_t *owned_generation)
         }
         xSemaphoreGive(s->wake);
     }
+    return err;
+}
+
+esp_err_t xz_start(claw_xiaozhi_handle_t s, uint32_t *owned_generation)
+{
+    if (!s) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    esp_err_t err = start_locked(s, owned_generation);
+    xSemaphoreGive(s->mutex);
+    return err;
+}
+
+esp_err_t claw_xiaozhi_try_open(claw_xiaozhi_handle_t s, uint32_t *generation, bool *owned)
+{
+    if (!s || !generation || !owned) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!xSemaphoreTake(s->mutex, 0)) {
+        return ESP_ERR_NOT_FINISHED;
+    }
+    uint32_t created = 0;
+    esp_err_t err = start_locked(s, &created);
+    if (err == ESP_OK) {
+        *generation = s->status.generation;
+        *owned = created != 0;
+    } else if (!s->enabled) {
+        err = ESP_ERR_NOT_SUPPORTED;
+    }
     xSemaphoreGive(s->mutex);
     return err;
 }
@@ -600,12 +696,14 @@ esp_err_t claw_xiaozhi_end_conversation(claw_xiaozhi_handle_t s)
     return xz_end(s, 0);
 }
 
-esp_err_t xz_end(claw_xiaozhi_handle_t s, uint32_t generation)
+static esp_err_t end_conversation(claw_xiaozhi_handle_t s, uint32_t generation, TickType_t wait)
 {
     if (!s) {
         return ESP_ERR_INVALID_ARG;
     }
-    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    if (!xSemaphoreTake(s->mutex, wait)) {
+        return ESP_ERR_NOT_FINISHED;
+    }
     if (generation && s->status.generation != generation) {
         xSemaphoreGive(s->mutex);
         return ESP_ERR_INVALID_STATE;
@@ -616,6 +714,16 @@ esp_err_t xz_end(claw_xiaozhi_handle_t s, uint32_t generation)
     }
     xSemaphoreGive(s->mutex);
     return ESP_OK;
+}
+
+esp_err_t xz_end(claw_xiaozhi_handle_t s, uint32_t generation)
+{
+    return end_conversation(s, generation, portMAX_DELAY);
+}
+
+esp_err_t claw_xiaozhi_try_end(claw_xiaozhi_handle_t s, uint32_t generation)
+{
+    return generation ? end_conversation(s, generation, 0) : ESP_ERR_INVALID_ARG;
 }
 
 esp_err_t claw_xiaozhi_stop(claw_xiaozhi_handle_t s, uint32_t ms)

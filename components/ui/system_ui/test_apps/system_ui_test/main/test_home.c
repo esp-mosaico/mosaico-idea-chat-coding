@@ -23,6 +23,9 @@ static unsigned s_activity_reads;
 static bool s_framebuffer_oom;
 static bool s_display_exclusive;
 static bool s_snapshot_busy;
+static bool s_modal;
+static bool s_raw_active;
+static unsigned s_voice_gestures;
 static uint16_t s_display_buffer[480 * 40];
 static uint8_t s_refreshed_pixels[480][480];
 static bool s_track_refresh;
@@ -88,6 +91,16 @@ bool __wrap_display_service_has_exclusive_session(void)
     return s_display_exclusive;
 }
 
+bool __wrap_display_service_has_exclusive_raw_session_locked(void)
+{
+    return s_raw_active;
+}
+
+void __wrap_display_service_set_modal_touch_locked(bool visible)
+{
+    s_modal = visible;
+}
+
 esp_err_t system_ui_lock(void)
 {
     return ESP_OK;
@@ -121,7 +134,9 @@ void system_ui_launcher_delete_locked(void) {}
 
 esp_err_t system_ui_post_work_event(const system_ui_work_event_t *event, TickType_t ticks)
 {
-    (void)event;
+    if (event->type == SYSTEM_UI_WORK_EVENT_VOICE_OPEN) {
+        ++s_voice_gestures;
+    }
     (void)ticks;
     return ESP_OK;
 }
@@ -321,6 +336,231 @@ static void test_home_layout(int32_t width, int32_t height, bool animated)
     lv_display_delete(display);
 }
 
+typedef struct {
+    uint32_t generation;
+    unsigned ended, turns;
+    bool late_reply;
+    bool running, disabled, busy;
+} voice_t;
+
+static esp_err_t open_voice(void *ctx, uint32_t *generation, bool *owned)
+{
+    voice_t *v = ctx;
+    if (v->disabled) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    *owned = !v->running;
+    if (*owned) {
+        v->running = true;
+        ++v->generation;
+    }
+    *generation = v->generation;
+    return ESP_OK;
+}
+
+static esp_err_t read_voice(void *ctx, uint32_t generation, system_ui_voice_snapshot_t *out)
+{
+    voice_t *v = ctx;
+    out->phase = v->running ? SYSTEM_UI_VOICE_LISTENING : SYSTEM_UI_VOICE_ENDED;
+    uint32_t latest = v->turns ? v->turns : 1;
+    out->first = latest > SYSTEM_UI_VOICE_TURNS ? latest - SYSTEM_UI_VOICE_TURNS + 1 : 1;
+    out->turn = 0;
+    if (out->revision < latest) {
+        out->turn = ++out->revision;
+        snprintf(out->user, sizeof(out->user), "Question %u", (unsigned)out->turn);
+        strcpy(out->reply, "It is noon.");
+    } else if (v->late_reply && out->revision == latest) {
+        out->turn = out->first;
+        ++out->revision;
+        snprintf(out->user, sizeof(out->user), "Question %u", (unsigned)out->turn);
+        strcpy(out->reply, "First line\nSecond line\nThird line.");
+        out->background_task = 1;
+        out->task_phase = SYSTEM_UI_WORK_DONE;
+        strcpy(out->result, "Completed task result.");
+    }
+    out->more = out->revision < latest;
+    return generation == v->generation ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+static esp_err_t end_voice(void *ctx, uint32_t generation)
+{
+    voice_t *v = ctx;
+    if (v->busy) {
+        return ESP_ERR_NOT_FINISHED;
+    }
+    if (generation != v->generation) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    v->running = false;
+    ++v->ended;
+    return ESP_OK;
+}
+
+static void count_click(lv_event_t *event)
+{
+    ++*(unsigned *)lv_event_get_user_data(event);
+}
+
+static void test_history(lv_indev_t *indev, voice_t *voice)
+{
+    voice->disabled = false;
+    voice->turns = SYSTEM_UI_VOICE_TURNS;
+    TEST_ASSERT_TRUE(system_ui_voice_show_locked(false) == ESP_OK);
+    for (int i = 0; i < SYSTEM_UI_VOICE_TURNS; ++i) {
+        advance(160);
+    }
+    lv_obj_t *page = lv_obj_get_child(lv_layer_sys(), -1);
+    TEST_ASSERT_TRUE(lv_obj_get_width(page) == (int32_t)s_ui.width && lv_obj_get_height(page) == (int32_t)s_ui.height);
+    lv_obj_t *body = lv_obj_get_child(page, 0);
+    TEST_ASSERT_TRUE(lv_obj_get_child_count(body) == 2 * SYSTEM_UI_VOICE_TURNS);
+    TEST_ASSERT_TRUE(lv_obj_get_scroll_bottom(body) == 0);
+    for (int y = 106; y <= 350; y += 20) {
+        send_pointer(indev, 180, y, LV_INDEV_STATE_PRESSED);
+    }
+    send_pointer(indev, 180, 350, LV_INDEV_STATE_RELEASED);
+    for (int i = 0; i < 80; ++i) {
+        advance(30);
+    }
+    TEST_ASSERT_TRUE(lv_obj_get_scroll_bottom(body) > 100);
+    lv_obj_t *anchor = lv_obj_get_child(body, 2 * (SYSTEM_UI_VOICE_TURNS - 4));
+    lv_area_t before, after;
+    lv_obj_get_coords(anchor, &before);
+    ++voice->turns; // Evict an old turn while reading.
+    advance(200);
+    TEST_ASSERT_TRUE(lv_obj_get_child_count(body) == 2 * SYSTEM_UI_VOICE_TURNS);
+    lv_obj_get_coords(anchor, &after);
+    TEST_ASSERT_TRUE(after.y1 == before.y1);
+    // Stop the microphone while reviewing older text. Late task results
+    // and revisions above the viewport must not move the reader.
+    uint32_t generation = voice->generation;
+    send_pointer(indev, 323, 440, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 323, 440, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(s_modal && !voice->running);
+    lv_obj_get_coords(anchor, &after);
+    TEST_ASSERT_TRUE(after.y1 == before.y1);
+    voice->late_reply = true;
+    advance(320);
+    TEST_ASSERT_TRUE(s_modal && !voice->running && generation == voice->generation);
+    lv_obj_get_coords(anchor, &after);
+    TEST_ASSERT_TRUE(after.y1 == before.y1);
+    TEST_ASSERT_TRUE(!strcmp(lv_label_get_text(lv_obj_get_child(body, -1)), "Completed task result."));
+    send_pointer(indev, 100, 440, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 100, 440, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(lv_obj_get_scroll_bottom(body) == 0);
+    send_pointer(indev, 100, 440, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 100, 440, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(lv_obj_get_scroll_bottom(body) > 100);
+    // A rejected restart retains the transcript. A new session replaces it.
+    voice->disabled = true;
+    send_pointer(indev, 323, 440, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 323, 440, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(s_modal && !voice->running && lv_obj_get_scroll_bottom(body) > 100);
+    voice->disabled = voice->late_reply = false;
+    voice->turns = 1;
+    send_pointer(indev, 323, 440, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 323, 440, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(s_modal && voice->running && generation != voice->generation);
+    TEST_ASSERT_TRUE(lv_obj_get_child(lv_layer_sys(), -1) == page && lv_obj_get_child_count(body) == 2);
+    TEST_ASSERT_TRUE(lv_obj_get_scroll_y(body) == 0);
+    send_pointer(indev, 42, 36, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 42, 36, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(!s_modal && !voice->running);
+    voice->running = true;
+    TEST_ASSERT_TRUE(system_ui_voice_show_locked(false) == ESP_OK);
+    advance(200);
+    send_pointer(indev, 42, 36, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 42, 36, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(!s_modal && voice->running);
+}
+
+static void test_voice_panel(lv_display_t *display)
+{
+    voice_t voice = {0};
+    s_ui.voice = (system_ui_voice_config_t) {
+        .open = open_voice, .read = read_voice, .end = end_voice, .user_ctx = &voice,
+    };
+    TEST_ASSERT_TRUE(system_ui_reload_home() == ESP_OK);
+    lv_indev_t *indev = lv_indev_create();
+    lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_display(indev, display);
+    lv_indev_set_read_cb(indev, read_pointer);
+    advance(50);
+    send_pointer(indev, 72, 38, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 72, 38, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(voice.running && s_modal && lv_screen_active() == s_ui.home_screen);
+    voice.running = false; // Cloud goodbye
+    advance(6000);
+    TEST_ASSERT_TRUE(s_ui.voice_panel && s_modal && !voice.ended);
+    send_pointer(indev, 42, 36, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 42, 36, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(!s_ui.voice_panel && !s_modal && !voice.ended);
+
+    unsigned clicks = 0;
+    lv_obj_t *app = lv_obj_create(NULL);
+    lv_obj_add_flag(app, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(app, count_click, LV_EVENT_CLICKED, &clicks);
+    lv_screen_load(app);
+    s_display_exclusive = true;
+    s_raw_active = true;
+    TEST_ASSERT_TRUE(system_ui_voice_show_locked(true) == ESP_ERR_INVALID_STATE && !voice.running);
+    s_raw_active = false;
+    display_service_touch_snapshot_t touch = {.count = 1, .points = {{.x = 240, .y = 2}}};
+    TEST_ASSERT_TRUE(system_ui_voice_filter_touch(&touch, &s_ui.voice_swipe));
+    touch.points[0].y = 150;
+    TEST_ASSERT_TRUE(system_ui_voice_filter_touch(&touch, &s_ui.voice_swipe));
+    TEST_ASSERT_TRUE(system_ui_voice_filter_touch(&touch, &s_ui.voice_swipe) && s_voice_gestures == 1);
+    touch.count = 0;
+    TEST_ASSERT_TRUE(system_ui_voice_filter_touch(&touch, &s_ui.voice_swipe));
+    TEST_ASSERT_TRUE(system_ui_voice_show_locked(false) == ESP_OK);
+    advance(200);
+    TEST_ASSERT_TRUE(s_modal && voice.running && lv_screen_active() == app);
+    send_pointer(indev, 6, 240, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 6, 240, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(clicks == 0 && s_modal);
+    voice.busy = true;
+    send_pointer(indev, 240, 440, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 240, 440, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(s_modal && voice.running);
+    voice.busy = false;
+    advance(200);
+    TEST_ASSERT_TRUE(s_modal && !voice.running && voice.ended == 1);
+    send_pointer(indev, 42, 36, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 42, 36, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(!s_modal && voice.ended == 1 && clicks == 0 && lv_screen_active() == app);
+    send_pointer(indev, 240, 440, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 240, 440, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(clicks == 1);
+
+    TEST_ASSERT_TRUE(system_ui_voice_show_locked(true) == ESP_OK);
+    advance(200);
+    ++voice.generation; // A delayed End must not stop a replacement.
+    TEST_ASSERT_TRUE(system_ui_voice_show_locked(true) == ESP_OK);
+    advance(200);
+    TEST_ASSERT_TRUE(!s_modal && voice.running && voice.ended == 1);
+    TEST_ASSERT_TRUE(system_ui_voice_show_locked(true) == ESP_OK);
+    advance(200);
+    s_raw_active = true;
+    system_ui_voice_scene_changed_locked(true); // Implicit close of a shared session.
+    TEST_ASSERT_TRUE(!s_modal && voice.running && voice.ended == 1);
+    s_raw_active = false;
+    voice.running = false;
+    voice.disabled = true;
+    TEST_ASSERT_TRUE(system_ui_voice_show_locked(true) == ESP_OK);
+    advance(200);
+    TEST_ASSERT_TRUE(s_modal && !voice.running);
+    advance(6000);
+    TEST_ASSERT_TRUE(!s_modal && lv_screen_active() == app);
+    test_history(indev, &voice);
+    TEST_ASSERT_TRUE(lv_screen_active() == app);
+    lv_indev_delete(indev);
+    s_display_exclusive = false;
+    lv_screen_load(s_ui.home_screen);
+    lv_obj_delete(app);
+    s_ui.voice = (system_ui_voice_config_t) {
+        0
+    };
+}
+
 void claw_test_case_setup(void)
 {
     memset(&s_ui, 0, sizeof(s_ui));
@@ -330,6 +570,9 @@ void claw_test_case_setup(void)
     s_activity_reads = 0;
     s_framebuffer_oom = false;
     s_display_exclusive = false;
+    s_raw_active = false;
+    s_modal = false;
+    s_voice_gestures = 0;
     s_snapshot_busy = false;
     s_track_refresh = false;
     s_home_test_active = true;
@@ -483,6 +726,7 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     advance(50);
     TEST_ASSERT_EQUAL_STRING("Agent idle", lv_label_get_text(lv_obj_get_child(s_ui.home_tile, 1)));
     test_network_view(display);
+    test_voice_panel(display);
     system_ui_delete_home_locked();
     lv_display_delete(display);
 

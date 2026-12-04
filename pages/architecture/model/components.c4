@@ -103,7 +103,7 @@ model {
       description '源码职责域；分组本身不是运行实例'
       metadata { source 'components/ui/' }
       system_ui = component 'system_ui' {
-        description 'Launcher 与主屏；Mosaico 首页根据 Session 活动快照播放龙虾动画'
+        description 'Launcher、主屏与全屏对话页。Mosaico 首页根据 Session 活动快照播放龙虾动画'
         metadata { source 'components/ui/system_ui/' }
       }
       claw_console = component 'claw_console' {
@@ -178,7 +178,7 @@ model {
           metadata { source 'components/lua_modules/lua_module_xiaozhi/src/lua_module_xiaozhi.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_chat.c' }
         }
         service = native_service 'Xiaozhi voice' {
-          description '联网后获取服务参数，跨会话复用 MQTT 控制连接。每轮对话独立持有 UDP 或 WebSocket 通道和音频轨，按会话关联 MCP 回执，保留最近 20 轮字幕。Agent 任务独立于语音连接，按编号保留最近 4 项结果。'
+          description '联网后获取服务参数，跨会话复用 MQTT 控制连接。会话持有 UDP 或 WebSocket 通道和音频轨。UDP 播放队列最多缓存 48 个 Opus 包，随会话释放。结束语音后仍可读取最近 20 轮字幕。MCP 回执按会话关联，Agent 任务独立运行，按编号保留最近 4 项结果。'
           metadata { source 'components/lua_modules/lua_module_xiaozhi/src/claw_xiaozhi_service.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_agent.c' }
         }
       }

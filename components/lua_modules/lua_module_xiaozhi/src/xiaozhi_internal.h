@@ -16,14 +16,14 @@
 #define XZ_INPUT_HZ 16000
 #define XZ_OPUS_BYTES 1275
 #define XZ_TOOL_LIMIT 8
-#define XZ_TOOL_NAME 64
+#define XZ_TOOL_NAME CLAW_XIAOZHI_TOOL_NAME
 #define XZ_TOOL_TIMEOUT_MS 15000
 #define XZ_SESSION_BYTES 128
 #define XZ_IO_MS 3000
 #define XZ_NETWORK_TIMEOUT_MS 10000
 #define XZ_WIRE_LIMIT 16384
 #define XZ_TOOL_RESULT_BYTES 4096
-#define XZ_CHAT_TURNS 20
+#define XZ_CHAT_TURNS CLAW_XIAOZHI_CHAT_TURNS
 #define XZ_USER_BYTES 768
 #define XZ_REPLY_BYTES 2048
 #define XZ_ASK_AGENT "ask_agent"
@@ -122,7 +122,8 @@ esp_err_t xz_transport_poll(xz_transport_t t, xz_packet_t **out, uint32_t wait_m
 esp_err_t xz_audio_open(xz_audio_t *out);
 void xz_audio_close(xz_audio_t a);
 esp_err_t xz_audio_capture(xz_audio_t a, xz_transport_t t, bool *sent);
-esp_err_t xz_audio_play(xz_audio_t a, uint8_t *packet, size_t bytes);
+// With wait=false, defer decoding until a nominal frame fits in the mixer.
+esp_err_t xz_audio_play(xz_audio_t a, uint8_t *packet, size_t bytes, bool wait);
 esp_err_t xz_audio_drain(xz_audio_t a);
 void xz_audio_clear_input(xz_audio_t a);
 esp_err_t xz_tools_open(claw_xiaozhi_handle_t owner, xz_tools_t *out);
@@ -135,6 +136,7 @@ esp_err_t xz_agent_submit(claw_xiaozhi_handle_t s, const char *session, const cJ
 esp_err_t xz_agent_get(claw_xiaozhi_handle_t s, uint32_t id, bool cancel, xz_agent_result_t *out);
 void xz_agent_detach(claw_xiaozhi_handle_t s, uint32_t id);
 bool xz_agent_view_locked(claw_xiaozhi_handle_t s, xz_agent_result_t *view);
+const xz_agent_result_t *xz_agent_background_locked(claw_xiaozhi_handle_t s);
 void xz_agent_cancel_locked(xz_agent_job_t job);
 esp_err_t xz_agent_stop(claw_xiaozhi_handle_t s, int64_t deadline);
 static inline bool xz_same_id(const cJSON *a, const cJSON *b)

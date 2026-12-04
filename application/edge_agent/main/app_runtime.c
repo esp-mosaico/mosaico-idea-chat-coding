@@ -848,6 +848,13 @@ agent_host_handle_t app_runtime_acquire_agent(app_runtime_handle_t rt)
     return rt && claw_lifecycle_acquire(rt->lifecycle) ? rt->core.agent : NULL;
 }
 
+#if CONFIG_APP_XIAOZHI
+claw_xiaozhi_handle_t app_runtime_acquire_voice(app_runtime_handle_t rt)
+{
+    return rt && claw_lifecycle_acquire(rt->lifecycle) ? rt->xiaozhi : NULL;
+}
+#endif
+
 void app_runtime_release(app_runtime_handle_t rt)
 {
     claw_lifecycle_release(rt->lifecycle);
