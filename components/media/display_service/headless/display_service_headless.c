@@ -56,6 +56,9 @@ typedef struct {
     lv_obj_t *raw_input_blocker;
     struct display_service_session_t *exclusive;
     struct display_service_session_t sessions[DISPLAY_SERVICE_MAX_SESSIONS];
+    display_service_touch_filter_t touch_filter;
+    void *touch_filter_ctx;
+    bool modal_touch, touch_down, drain_touch;
     display_service_touch_snapshot_t touch_snapshot;
     display_service_touch_observer_t touch_observers[DISPLAY_SERVICE_MAX_TOUCH_OBSERVERS];
     display_service_touch_observer_handle_t last_observer_handle;
@@ -122,6 +125,25 @@ static void display_service_flush_cb(lv_display_t *display, const lv_area_t *are
     lv_display_flush_ready(display);
 }
 
+void display_service_set_touch_filter_locked(display_service_touch_filter_t filter, void *user_ctx)
+{
+    s_display.touch_filter = filter;
+    s_display.touch_filter_ctx = user_ctx;
+}
+
+void display_service_set_modal_touch_locked(bool modal)
+{
+    if (s_display.modal_touch == modal) {
+        return;
+    }
+    s_display.modal_touch = modal;
+    memset(&s_display.touch_snapshot, 0, sizeof(s_display.touch_snapshot));
+    if (s_display.touch_down) {
+        s_display.drain_touch = true;
+        lv_indev_wait_release(s_display.touch_indev);
+    }
+}
+
 static void display_service_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
@@ -131,7 +153,21 @@ static void display_service_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *da
     if (snapshot.count > DISPLAY_SERVICE_TOUCH_MAX_POINTS) {
         snapshot.count = 0;
     }
+    s_display.touch_down = snapshot.count != 0;
+    bool captured = s_display.drain_touch;
+    if (!snapshot.count) {
+        s_display.drain_touch = false;
+    }
+    if (s_display.touch_filter && s_display.touch_filter(&snapshot, s_display.touch_filter_ctx)) {
+        captured = true;
+    }
+    if (captured) {
+        memset(&snapshot, 0, sizeof(snapshot));
+    }
     s_display.touch_snapshot = snapshot;
+    if (s_display.modal_touch) {
+        memset(&s_display.touch_snapshot, 0, sizeof(s_display.touch_snapshot));
+    }
     for (size_t i = 0; i < DISPLAY_SERVICE_MAX_TOUCH_OBSERVERS; i++) {
         if (s_display.touch_observers[i].cb) {
             s_display.touch_observers[i].cb(&s_display.touch_snapshot, s_display.touch_observers[i].user_ctx);
@@ -494,6 +530,11 @@ esp_err_t display_service_session_get_touch_snapshot(display_service_session_han
     }
     display_service_unlock();
     return err;
+}
+
+bool display_service_has_exclusive_raw_session_locked(void)
+{
+    return display_service_raw_active();
 }
 
 bool display_service_has_exclusive_session(void)

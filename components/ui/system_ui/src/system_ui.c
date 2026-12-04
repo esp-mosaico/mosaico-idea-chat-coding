@@ -112,6 +112,20 @@ static void system_ui_event_task(void *arg)
         case SYSTEM_UI_WORK_EVENT_NETWORK_STATUS:
             system_ui_handle_network_status_event(&event);
             break;
+        case SYSTEM_UI_WORK_EVENT_VOICE_OPEN:
+        case SYSTEM_UI_WORK_EVENT_VOICE_KEY:
+            if (system_ui_lock() == ESP_OK) {
+                if (s_ui.started && event.generation == s_ui.generation) {
+                    esp_err_t err = system_ui_voice_show_locked(event.type == SYSTEM_UI_WORK_EVENT_VOICE_KEY);
+                    if (err == ESP_OK) {
+                        system_ui_click_feedback();
+                    } else {
+                        ESP_LOGW(SYSTEM_UI_TAG, "Voice panel unavailable: %s", esp_err_to_name(err));
+                    }
+                }
+                system_ui_unlock();
+            }
+            break;
         case SYSTEM_UI_WORK_EVENT_STOP:
         default:
             break;
@@ -191,6 +205,7 @@ static void system_ui_state_observer_cb(display_service_state_event_t event, voi
         system_ui_home_lobster_hide_locked();
     }
 #endif
+    system_ui_voice_scene_changed_locked(event == DISPLAY_SERVICE_STATE_EVENT_EXCLUSIVE_RAW_ENTERED);
     switch (event) {
     case DISPLAY_SERVICE_STATE_EVENT_EXCLUSIVE_LVGL_ENTERED:
     case DISPLAY_SERVICE_STATE_EVENT_EXCLUSIVE_RAW_ENTERED:
@@ -231,7 +246,15 @@ static void system_ui_delete_ui_locked(void)
 {
     s_ui.started = false;
     s_ui.home_reload_pending = false;
+    display_service_set_touch_filter_locked(NULL, NULL);
+    s_ui.voice_swipe = (system_ui_voice_swipe_t) {
+        0
+    };
     display_service_set_default_screen_locked(NULL);
+    system_ui_voice_delete_locked();
+    s_ui.voice = (system_ui_voice_config_t) {
+        0
+    };
     system_ui_delete_home_locked();
 #if CONFIG_SYSTEM_UI_HOME_LOBSTER
     s_ui.get_agent_activity = NULL;
@@ -258,6 +281,9 @@ esp_err_t system_ui_start(const system_ui_config_t *config)
     if (s_ui.started) {
         return ESP_OK;
     }
+    if (config && config->voice.open && (!config->voice.end || !config->voice.read)) {
+        return ESP_ERR_INVALID_ARG;
+    }
 
     s_ui.generation++;
     ESP_RETURN_ON_ERROR(system_ui_callback_lock(), SYSTEM_UI_TAG, "init callback mutex failed");
@@ -277,6 +303,10 @@ esp_err_t system_ui_start(const system_ui_config_t *config)
     ESP_GOTO_ON_ERROR(system_ui_vibration_init(), fail, SYSTEM_UI_TAG, "init vibration failed");
 
     ESP_GOTO_ON_ERROR(system_ui_lock(), fail, SYSTEM_UI_TAG, "lock failed");
+    if (config && config->voice.open) {
+        s_ui.voice = config->voice;
+        display_service_set_touch_filter_locked(system_ui_voice_filter_touch, &s_ui.voice_swipe);
+    }
 #if CONFIG_SYSTEM_UI_HOME_LOBSTER
     s_ui.get_agent_activity = config ? config->get_agent_activity : NULL;
     s_ui.agent_activity_ctx = config ? config->agent_activity_ctx : NULL;
@@ -290,7 +320,12 @@ esp_err_t system_ui_start(const system_ui_config_t *config)
     s_ui.started = ret == ESP_OK;
     system_ui_unlock();
     ESP_GOTO_ON_ERROR(ret, fail, SYSTEM_UI_TAG, "create UI failed");
-
+    if (s_ui.voice.open) {
+        esp_err_t err = system_ui_voice_key_init();
+        if (err != ESP_OK) {
+            ESP_LOGW(SYSTEM_UI_TAG, "AI key unavailable: %s", esp_err_to_name(err));
+        }
+    }
     return ESP_OK;
 
 fail:
@@ -298,8 +333,9 @@ fail:
     return ret;
 }
 
-static esp_err_t system_ui_teardown(void)
+static esp_err_t system_ui_teardown(uint32_t timeout_ms)
 {
+    ESP_RETURN_ON_ERROR(system_ui_voice_key_deinit(timeout_ms), SYSTEM_UI_TAG, "release AI key");
     s_ui.generation++;
     system_ui_stop_event_task();
 
@@ -334,12 +370,13 @@ esp_err_t system_ui_quiesce(uint32_t timeout_ms)
         }
         vTaskDelay(pdMS_TO_TICKS(1) ? pdMS_TO_TICKS(1) : 1);
     }
-    return system_ui_teardown();
+    int64_t remaining = deadline - esp_timer_get_time();
+    return system_ui_teardown(remaining > 0 ? (uint32_t)((remaining + 999) / 1000) : 0);
 }
 
 void system_ui_stop(void)
 {
-    (void)system_ui_teardown();
+    (void)system_ui_teardown(SYSTEM_UI_STOP_TIMEOUT_MS);
 }
 
 bool system_ui_is_started(void)

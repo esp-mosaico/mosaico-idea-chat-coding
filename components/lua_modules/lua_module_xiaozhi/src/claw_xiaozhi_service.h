@@ -29,6 +29,27 @@ typedef struct {
     bool mqtt_connected; /*!< The service has an open MQTT control connection. */
 } claw_xiaozhi_status_t;
 
+#define CLAW_XIAOZHI_CHAT_TURNS 20
+#define CLAW_XIAOZHI_TOOL_NAME 64
+
+/** One changed turn in revision order. Phase strings are static literals. */
+typedef struct {
+    claw_xiaozhi_status_t status;
+    uint32_t first, turn, revision;
+    bool more, waiting, calling_tool, subtitles_unavailable;
+    char tool[CLAW_XIAOZHI_TOOL_NAME];
+    const char *tool_phase;
+    uint32_t background_task;
+    const char *task_phase;
+} claw_xiaozhi_update_t;
+
+/** Reader-owned buffers. The result is retained for an already completed task. */
+typedef struct {
+    char *user, *reply, *result;
+    size_t user_size, reply_size, result_size;
+    uint32_t completed_task;
+} claw_xiaozhi_text_t;
+
 /** Application-owned control object. Borrowed dependencies outlive stop and delete. */
 esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *config, claw_xiaozhi_handle_t *out);
 esp_err_t claw_xiaozhi_apply_settings(claw_xiaozhi_handle_t service, const xiaozhi_settings_t *settings);
@@ -37,6 +58,13 @@ claw_service_ref_handle_t claw_xiaozhi_get_ref(claw_xiaozhi_handle_t service);
 esp_err_t claw_xiaozhi_start_conversation(claw_xiaozhi_handle_t service);
 esp_err_t claw_xiaozhi_end_conversation(claw_xiaozhi_handle_t service);
 esp_err_t claw_xiaozhi_status(claw_xiaozhi_handle_t service, claw_xiaozhi_status_t *status);
+/** Start or join atomically. Only a new session sets owned. Busy readers retry ESP_ERR_NOT_FINISHED. */
+esp_err_t claw_xiaozhi_try_open(claw_xiaozhi_handle_t service, uint32_t *generation, bool *owned);
+/** Request shutdown of this generation only. ESP_ERR_INVALID_STATE means it was replaced. */
+esp_err_t claw_xiaozhi_try_end(claw_xiaozhi_handle_t service, uint32_t generation);
+/** Poll from revision zero, then pass back the last revision. Each buffer needs room for "…" and NUL. */
+esp_err_t claw_xiaozhi_try_read(claw_xiaozhi_handle_t service, uint32_t generation, uint32_t after,
+                                claw_xiaozhi_update_t *out, const claw_xiaozhi_text_t *text);
 esp_err_t claw_xiaozhi_register_script(claw_xiaozhi_handle_t service, const char *name, const char *description,
                                        const char *path, uint32_t timeout_ms);
 /** Close admission and drain within the caller's timeout. A timeout retains the owner for retry. */

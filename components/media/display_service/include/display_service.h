@@ -164,6 +164,17 @@ typedef void (*display_service_touch_observer_cb_t)(const display_service_touch_
                                                     void *user_ctx);
 
 /**
+ * @brief Reserve a system gesture before LVGL, exit gestures and touch readers see it
+ *
+ * @note Runs under the display lock. Return true through the last sample of a captured gesture.
+ *
+ * @param[in] snapshot  Physical touch sample
+ * @param[in] user_ctx  Context installed with the filter
+ * @return true when the system consumed this sample
+ */
+typedef bool (*display_service_touch_filter_t)(const display_service_touch_snapshot_t *snapshot, void *user_ctx);
+
+/**
  * @brief Opaque handle identifying a registered touch observer
  */
 typedef uint32_t display_service_touch_observer_handle_t;
@@ -385,6 +396,23 @@ esp_err_t display_service_session_raw_frame_acquire(display_service_session_hand
 esp_err_t display_service_session_raw_frame_submit(display_service_session_handle_t session, void *frame_buffer);
 
 /**
+ * @brief Install the system gesture filter while holding the display lock
+ *
+ * @param[in] filter    Filter, or NULL to remove it
+ * @param[in] user_ctx  Borrowed until removal, may be NULL
+ */
+void display_service_set_touch_filter_locked(display_service_touch_filter_t filter, void *user_ctx);
+
+/**
+ * @brief Route touches exclusively to LVGL while a modal panel covers the screen
+ *
+ * @note Caller holds the display lock. Gestures spanning either transition are discarded.
+ *
+ * @param[in] modal  True while a system panel intercepts input
+ */
+void display_service_set_modal_touch_locked(bool modal);
+
+/**
  * @brief Copy the latest touch point snapshot for a valid session
  *
  * @param[in]  session   Session handle
@@ -407,6 +435,13 @@ esp_err_t display_service_session_get_touch_snapshot(display_service_session_han
  *       - false  No exclusive session is active
  */
 bool display_service_has_exclusive_session(void);
+
+/**
+ * @brief Check whether RAW owns the panel while holding the display lock
+ *
+ * @return true while an exclusive RAW session is active
+ */
+bool display_service_has_exclusive_raw_session_locked(void);
 
 /**
  * @brief Acquire the LVGL display service lock (1000 ms timeout)

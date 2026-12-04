@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS "test_home.c"
          "../../../src/home_screen.c"
+         "../../../src/voice_panel.c"
          "../../../src/lobster/home_lobster.c"
          "../../../src/lobster/lobster_meshes.c"
          "../../../src/lobster/lobster_playback.c"
@@ -19,6 +20,8 @@ set(wrapped_symbols
     esp_err_to_name
     heap_caps_malloc
     display_service_set_default_screen_locked
+    display_service_set_modal_touch_locked
+    display_service_has_exclusive_raw_session_locked
     display_service_has_exclusive_session
 )
 foreach(symbol ${wrapped_symbols})

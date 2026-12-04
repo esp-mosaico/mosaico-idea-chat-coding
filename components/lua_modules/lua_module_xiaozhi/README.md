@@ -25,6 +25,8 @@ ESP-Mosaico enables `CONFIG_APP_XIAOZHI_STACK_PSRAM` for the 32 KiB voice stack 
 
 With `udp_probe` negotiated, authenticated PING/PONG messages check the audio path during long tool calls. A failed round ends the conversation with `UDP probe timeout`. Servers that omit this capability use the original UDP audio format.
 
+For UDP replies, the worker buffers up to 48 compressed Opus packets, preferring PSRAM. Playback starts when three packets arrive, the 120 ms startup timer expires, or a stop arrives. The worker keeps receiving while the mixer makes room, and applies backpressure when the queue fills. It waits for the audio tail and queued playback before listening again. Ending the session locally discards queued packets.
+
 The cloud can discover tools while MQTT is idle. Changing the list of registered scripts or their descriptions refreshes the control connection. The built-in `read_device_status` tool and registered Lua scripts receive an `args` table and return a JSON-encodable inline result to the originating session. An unfinished script is cancelled when the conversation ends.
 
 The following device MCP tools use the configured ESP-Claw Agent.
@@ -34,6 +36,12 @@ The following device MCP tools use the configured ESP-Claw Agent.
 - `cancel_agent_task({task_id=...})` requests cancellation of a specific task. A `cancelling` status can be checked again. Completed actions cannot be undone.
 
 One Agent task can run for up to 5 minutes. Other voice turns and Lua tools can proceed after the receipt. Disabling voice or changing the discovery URL drains the connection and tasks and clears results. Task numbers and results are local to the running device and expire on reboot.
+
+## Full-screen system chat
+
+With System UI, tap **小智** or **AI** on Home, swipe down from the middle of the top edge inside an LVGL App, or press the board's `button_ai` once. The full-screen page starts or joins the native session. Scroll through the latest 20 turns, tool status and the most recent detached task result. Tap **查看上文** to page up and **回到最新** to follow again. It uses no foreground Lua job. The underlying App keeps running.
+
+Tap **结束对话** or press the key during a conversation to end the displayed session, including a shared one. The page keeps your reading position and continues to show background results after the session ends. Tap **新对话** or press the key again to start a new session. The back arrow closes the page and ends only a session started by the page. Accepted Agent tasks keep running. These shortcuts work independently of Router rules.
 
 ## Foreground conversation
 

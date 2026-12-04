@@ -62,6 +62,67 @@ typedef struct {
 typedef esp_err_t (*system_ui_agent_activity_cb_t)(system_ui_agent_activity_t *out, void *user_ctx);
 
 /**
+ * @brief Phase of a voice conversation displayed in the system panel
+ */
+typedef enum {
+    SYSTEM_UI_VOICE_CONNECTING, /*!< Opening the connection */
+    SYSTEM_UI_VOICE_PAIRING,    /*!< Waiting for device activation */
+    SYSTEM_UI_VOICE_LISTENING,  /*!< Ready for speech */
+    SYSTEM_UI_VOICE_WAITING,    /*!< Waiting for a reply */
+    SYSTEM_UI_VOICE_TOOL,       /*!< Running a device tool */
+    SYSTEM_UI_VOICE_SPEAKING,   /*!< Playing the reply */
+    SYSTEM_UI_VOICE_STOPPING,   /*!< Releasing the audio channel */
+    SYSTEM_UI_VOICE_ENDED,      /*!< Conversation finished */
+    SYSTEM_UI_VOICE_FAILED,     /*!< Conversation failed */
+} system_ui_voice_phase_t;
+
+#define SYSTEM_UI_VOICE_TURNS 20
+
+/** @brief Progress of a device tool or detached Agent task */
+typedef enum {
+    SYSTEM_UI_WORK_NONE,
+    SYSTEM_UI_WORK_RUNNING,
+    SYSTEM_UI_WORK_BACKGROUND,
+    SYSTEM_UI_WORK_CANCELLING,
+    SYSTEM_UI_WORK_DONE,
+    SYSTEM_UI_WORK_CANCELLED,
+    SYSTEM_UI_WORK_TIMEOUT,
+    SYSTEM_UI_WORK_FAILED,
+} system_ui_voice_work_t;
+
+/** @brief Panel-owned cursor, status and one changed voice turn */
+typedef struct {
+    system_ui_voice_phase_t phase; /*!< Current phase */
+    esp_err_t error;               /*!< Failure reason, or ESP_OK */
+    bool subtitles_unavailable;    /*!< Audio can proceed without subtitles */
+    uint32_t revision;             /*!< Input cursor, initially zero. Updated on success */
+    uint32_t first;                /*!< Oldest retained turn, or zero */
+    uint32_t turn;                 /*!< Changed turn, or zero if up to date */
+    bool more;                     /*!< Another change is ready */
+    char tool[64];                 /*!< Tool name without arguments */
+    system_ui_voice_work_t tool_phase;
+    uint32_t background_task;      /*!< Latest background Agent task, or zero */
+    system_ui_voice_work_t task_phase;
+    char user[768];                /*!< Recognized speech, UTF-8 */
+    char reply[2048];              /*!< Spoken reply, UTF-8 */
+    char result[4096];             /*!< Final task output, separate from speech */
+} system_ui_voice_snapshot_t;
+
+/**
+ * @brief Optional service controls for the system voice panel
+ *
+ * @note All three callbacks run under the display lock. Never wait or call LVGL.
+ *       Return ESP_ERR_NOT_FINISHED to retry. Read and end must reject a replaced
+ *       generation with ESP_ERR_INVALID_STATE. Keep user_ctx alive until UI quiescence.
+ */
+typedef struct {
+    esp_err_t (*open)(void *ctx, uint32_t *generation, bool *owned); /*!< Start or join, returning a nonzero generation and whether it was started here */
+    esp_err_t (*read)(void *ctx, uint32_t generation, system_ui_voice_snapshot_t *inout); /*!< Advance by at most one turn revision */
+    esp_err_t (*end)(void *ctx, uint32_t generation); /*!< Request shutdown of only the displayed conversation */
+    void *user_ctx;                                    /*!< Borrowed provider context */
+} system_ui_voice_config_t;
+
+/**
  * @brief Startup configuration for system_ui_start()
  */
 typedef struct {
@@ -72,6 +133,7 @@ typedef struct {
     uint32_t font_size;                             /*!< UI font size in pixels (0 uses default) */
     system_ui_agent_activity_cb_t get_agent_activity; /*!< Optional agent activity polling callback */
     void *agent_activity_ctx;                       /*!< User context passed to get_agent_activity */
+    system_ui_voice_config_t voice;                 /*!< Optional system voice panel and AI key */
 } system_ui_config_t;
 
 /**

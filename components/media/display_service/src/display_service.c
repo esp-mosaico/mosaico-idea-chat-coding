@@ -151,6 +151,9 @@ typedef struct {
     lv_obj_t *dummy_input_blocker;
     SemaphoreHandle_t dummy_mutex;
     const char *dummy_owner;
+    display_service_touch_filter_t touch_filter;
+    void *touch_filter_ctx;
+    bool modal_touch, touch_down, drain_touch;
     display_service_touch_snapshot_t touch_snapshot;
     display_service_touch_observer_t touch_observers[DISPLAY_SERVICE_MAX_TOUCH_OBSERVERS];
     display_service_state_observer_cb_t state_observer_cb;
@@ -562,6 +565,32 @@ static lv_display_t *display_service_register_adapter_display(const dev_display_
     return esp_lv_adapter_register_display(&disp_cfg);
 }
 
+void display_service_set_touch_filter_locked(display_service_touch_filter_t filter, void *user_ctx)
+{
+    s_display.touch_filter = filter;
+    s_display.touch_filter_ctx = user_ctx;
+}
+
+void display_service_set_modal_touch_locked(bool modal)
+{
+    if (s_display.modal_touch == modal) {
+        return;
+    }
+    s_display.modal_touch = modal;
+    s_display.touch_snapshot = (display_service_touch_snapshot_t) {
+        0
+    };
+    if (s_display.touch_down) {
+        // A key can change the panel with fingers still resting on the screen.
+        s_display.drain_touch = true;
+        for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i)) {
+            if (lv_indev_get_display(i) == s_display.display && lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER) {
+                lv_indev_wait_release(i);
+            }
+        }
+    }
+}
+
 static bool display_service_publish_touch_snapshot(const esp_lcd_touch_point_data_t *points, uint8_t count)
 {
     display_service_touch_snapshot_t snapshot = {
@@ -576,9 +605,25 @@ static bool display_service_publish_touch_snapshot(const esp_lcd_touch_point_dat
     struct display_service_session_t *session = display_service_active_exclusive_session();
     int32_t display_width = s_display.display != NULL ? lv_display_get_horizontal_resolution(s_display.display) : 0;
     int32_t display_height = s_display.display != NULL ? lv_display_get_vertical_resolution(s_display.display) : 0;
-    bool captured = display_service_process_exit_gesture(session, &snapshot, display_width, display_height);
-    if (captured) {
-        snapshot.count = 0;
+    s_display.touch_down = count != 0;
+    bool captured = s_display.drain_touch;
+    if (!count) {
+        s_display.drain_touch = false;
+    }
+    if (s_display.touch_filter && s_display.touch_filter(&snapshot, s_display.touch_filter_ctx)) {
+        captured = true;
+    }
+    if (captured || s_display.modal_touch) {
+        // The modal still receives LVGL input. RAW readers and the exit gesture see a release.
+        snapshot = (display_service_touch_snapshot_t) {
+            0
+        };
+    }
+    if (display_service_process_exit_gesture(session, &snapshot, display_width, display_height)) {
+        captured = true;
+        snapshot = (display_service_touch_snapshot_t) {
+            0
+        };
     }
 
     s_display.touch_snapshot = snapshot;
@@ -829,6 +874,9 @@ void display_service_stop(void)
     s_display.touch = NULL;
     memset(&s_display.info, 0, sizeof(s_display.info));
     memset(&s_display.touch_snapshot, 0, sizeof(s_display.touch_snapshot));
+    s_display.modal_touch = s_display.touch_down = s_display.drain_touch = false;
+    s_display.touch_filter = NULL;
+    s_display.touch_filter_ctx = NULL;
     s_display.dummy_owner = NULL;
     memset(s_display.touch_observers, 0, sizeof(s_display.touch_observers));
     s_display.state_observer_cb = NULL;
@@ -1089,6 +1137,11 @@ esp_err_t display_service_session_get_touch_snapshot(display_service_session_han
     *snapshot = s_display.touch_snapshot;
     display_service_unlock();
     return ESP_OK;
+}
+
+bool display_service_has_exclusive_raw_session_locked(void)
+{
+    return s_display.dummy_draw_enabled;
 }
 
 bool display_service_has_exclusive_session(void)

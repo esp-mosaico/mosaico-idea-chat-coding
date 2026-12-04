@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -612,7 +613,7 @@ esp_err_t xz_transport_poll(xz_transport_t t, xz_packet_t **out, uint32_t wait_m
         return ESP_OK;
     }
     size_t len = (size_t)n - UDP_HEADER;
-    p = malloc(sizeof(*p) + len);
+    p = heap_caps_malloc_prefer(sizeof(*p) + len, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
     if (!p) {
         return ESP_ERR_NO_MEM;
     }

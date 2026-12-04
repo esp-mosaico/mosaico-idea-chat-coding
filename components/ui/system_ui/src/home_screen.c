@@ -15,6 +15,8 @@
 #define SYSTEM_UI_HOME_CLOCK_CENTER_PCT 45
 #define SYSTEM_UI_HOME_DATE_Y_PCT 56
 #define SYSTEM_UI_HOME_COMPACT_TIME_WIDTH 104
+#define SYSTEM_UI_HOME_VOICE_WIDE_WIDTH 360
+#define SYSTEM_UI_HOME_VOICE_NARROW_WIDTH 300
 #define SYSTEM_UI_HOME_COMPACT_DATE_WIDTH 168
 #define SYSTEM_UI_HOME_COMPACT_TIME_X (-86)
 #define SYSTEM_UI_HOME_COMPACT_DATE_X 50
@@ -87,14 +89,15 @@ static void system_ui_home_clock_timer_cb(lv_timer_t *timer)
 void system_ui_home_update_locked(void)
 {
     char status[96];
+    bool narrow = s_ui.voice.open && s_ui.width < SYSTEM_UI_HOME_VOICE_NARROW_WIDTH;
     if (s_ui.network.sta_connected && s_ui.network.ap_ssid[0]) {
         snprintf(status, sizeof(status), "WIFI ON  |  AP %s", s_ui.network.ap_ssid);
     } else if (s_ui.network.sta_connected) {
-        snprintf(status, sizeof(status), "WIFI ON");
+        snprintf(status, sizeof(status), "%s", narrow ? "WiFi" : "WIFI ON");
     } else if (s_ui.network.ap_ssid[0]) {
         snprintf(status, sizeof(status), "WIFI OFF  |  AP %s", s_ui.network.ap_ssid);
     } else {
-        snprintf(status, sizeof(status), "WIFI OFF");
+        snprintf(status, sizeof(status), "%s", narrow ? "OFF" : "WIFI OFF");
     }
 
     if (s_ui.status_label) {
@@ -105,11 +108,22 @@ void system_ui_home_update_locked(void)
 
 static esp_err_t system_ui_home_create_status_bar_locked(const system_ui_home_layout_t *layout, int32_t reserved_width)
 {
-    int32_t status_w = (int32_t)s_ui.width - layout->pad * 2 - reserved_width;
+    int32_t left = layout->pad;
+    if (s_ui.voice.open) {
+        int32_t shortcut_w = s_ui.width >= SYSTEM_UI_HOME_VOICE_WIDE_WIDTH ? 84 : 44;
+        int32_t inset = shortcut_w + 6;
+        ESP_RETURN_ON_ERROR(system_ui_voice_shortcut_locked(left, layout->header_y - 2, shortcut_w, layout->status_h),
+                            SYSTEM_UI_TAG, "create voice shortcut failed");
+        left += inset;
+        if (!reserved_width && s_ui.width >= SYSTEM_UI_HOME_VOICE_WIDE_WIDTH) {
+            reserved_width = inset;
+        }
+    }
+    int32_t status_w = (int32_t)s_ui.width - left - layout->pad - reserved_width;
     lv_obj_t *bar = lv_obj_create(s_ui.home_tile);
     ESP_RETURN_ON_FALSE(bar != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create status bar failed");
     lv_obj_set_size(bar, status_w, layout->status_h);
-    lv_obj_align(bar, LV_ALIGN_TOP_LEFT, layout->pad, layout->header_y - 2);
+    lv_obj_align(bar, LV_ALIGN_TOP_LEFT, left, layout->header_y - 2);
     lv_obj_set_style_bg_opa(bar, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(bar, 0, 0);
     lv_obj_set_style_pad_all(bar, 0, 0);
@@ -120,7 +134,7 @@ static esp_err_t system_ui_home_create_status_bar_locked(const system_ui_home_la
     /* Keep network state centered at the top as one compact status group. */
     s_ui.status_label = lv_label_create(bar);
     ESP_RETURN_ON_FALSE(s_ui.status_label != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create status failed");
-    lv_obj_set_size(s_ui.status_label, system_ui_max_i32(80, status_w), layout->status_h);
+    lv_obj_set_size(s_ui.status_label, status_w, layout->status_h);
     lv_label_set_long_mode(s_ui.status_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_color(s_ui.status_label, system_ui_color(SYSTEM_UI_COLOR_MUTED), 0);
     lv_obj_set_style_text_align(s_ui.status_label, LV_TEXT_ALIGN_CENTER, 0);
@@ -147,6 +161,9 @@ static esp_err_t system_ui_create_home_tile_locked(void)
     bool compact_clock = false;
     const lv_font_t *font = s_ui.font ? s_ui.font : lv_font_get_default();
     int32_t line_height = lv_font_get_line_height(font);
+    if (s_ui.voice.open) {
+        layout.status_h = system_ui_max_i32(layout.status_h, system_ui_max_i32(line_height + 4, 34));
+    }
     int32_t content_w = (int32_t)s_ui.width - layout.pad * 2;
     int32_t compact_time_w = system_ui_min_i32(content_w, SYSTEM_UI_HOME_COMPACT_TIME_WIDTH);
     int32_t compact_clock_h = system_ui_max_i32(SYSTEM_UI_HOME_COMPACT_CLOCK_HEIGHT, line_height);

@@ -122,6 +122,8 @@ typedef enum {
     SYSTEM_UI_WORK_EVENT_STOP = 0,
     SYSTEM_UI_WORK_EVENT_LAUNCHER_SELECT,
     SYSTEM_UI_WORK_EVENT_NETWORK_STATUS,
+    SYSTEM_UI_WORK_EVENT_VOICE_KEY,
+    SYSTEM_UI_WORK_EVENT_VOICE_OPEN,
 } system_ui_work_event_type_t;
 
 #define SYSTEM_UI_WIFI_SSID_CAPACITY 33
@@ -158,6 +160,14 @@ typedef struct {
 typedef struct system_ui_home_lobster_t *system_ui_home_lobster_handle_t;
 #endif
 
+typedef struct system_ui_voice_panel *system_ui_voice_panel_handle_t;
+typedef struct system_ui_voice_key *system_ui_voice_key_handle_t;
+
+typedef struct {
+    bool down, captured, triggered;
+    lv_point_t start;
+} system_ui_voice_swipe_t;
+
 typedef struct {
     lv_obj_t *home_screen;
     lv_obj_t *home_tile;
@@ -167,6 +177,10 @@ typedef struct {
     lv_obj_t *time_label;
     lv_obj_t *date_label;
     lv_timer_t *home_clock_timer;
+    system_ui_voice_config_t voice;
+    system_ui_voice_panel_handle_t voice_panel;
+    system_ui_voice_key_handle_t voice_key;
+    system_ui_voice_swipe_t voice_swipe;
 #if CONFIG_SYSTEM_UI_HOME_LOBSTER
     system_ui_home_lobster_handle_t home_lobster;
     system_ui_agent_activity_cb_t get_agent_activity;
@@ -244,6 +258,14 @@ void system_ui_home_lobster_update_network_locked(void);
 esp_err_t system_ui_launcher_load_locked(void);
 esp_err_t system_ui_launcher_create_pages_locked(void);
 void system_ui_launcher_delete_locked(void);
+
+esp_err_t system_ui_voice_shortcut_locked(int32_t x, int32_t y, int32_t w, int32_t h);
+esp_err_t system_ui_voice_show_locked(bool toggle);
+void system_ui_voice_delete_locked(void);
+void system_ui_voice_scene_changed_locked(bool raw);
+bool system_ui_voice_filter_touch(const display_service_touch_snapshot_t *snapshot, void *ctx);
+esp_err_t system_ui_voice_key_init(void);
+esp_err_t system_ui_voice_key_deinit(uint32_t timeout_ms);
 
 esp_err_t system_ui_vibration_init(void);
 void system_ui_vibration_deinit(void);

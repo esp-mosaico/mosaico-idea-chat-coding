@@ -1,0 +1,876 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#include "system_ui_private.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_log.h"
+
+#define VOICE_POLL_MS 33
+#define VOICE_READ_BURST 4
+#define VOICE_CATCH_UP_MS 15
+#define VOICE_REVIEW_MS 250
+#define VOICE_NOTICE_MS 4500
+// ESP-Mosaico web dark theme. Dark text stays legible on the orange fill.
+#define VOICE_BASE 0x000000
+#define VOICE_PANEL 0x2a2a2a
+#define VOICE_INSET 0x191919
+#define VOICE_INK 0x111418
+#define VOICE_TEXT 0xffffff
+#define VOICE_MUTED 0x9aa4b2
+#define VOICE_PRIMARY 0xff4c01
+#define VOICE_ACCENT 0xff6a2b
+#define VOICE_DANGER 0xf0656a
+#define VOICE_SWIPE_EDGE_PCT 3
+#define VOICE_SWIPE_DISTANCE_PCT 20
+#define VOICE_COMPACT_SIDE 320
+#define VOICE_SMALL_FONT_SIZE 19
+#define VOICE_COMPACT_FONT_SIZE 17
+#define VOICE_FONT_CACHE 96
+#define VOICE_READING_WIDTH 640
+
+typedef struct {
+    uint32_t id;
+    lv_obj_t *user, *tool, *reply;
+} voice_row_t;
+
+typedef enum {
+    VOICE_REQUEST_NONE,
+    VOICE_REQUEST_START,
+    VOICE_REQUEST_END,
+    VOICE_REQUEST_BACK,
+} voice_request_t;
+
+// Only the view owns LVGL objects. Neither Lua nor the service lends it pointers.
+struct system_ui_voice_panel {
+    lv_obj_t *page, *title, *status, *dot, *body, *empty, *wave, *prompt, *hint;
+    lv_obj_t *nav, *nav_label, *action, *action_label, *stop;
+    lv_timer_t *timer;
+    lv_font_t *small_font;
+    const lv_font_t *text_font;
+    int32_t gap, margin, usable;
+    uint32_t generation, notice_since, latest, task_id;
+    system_ui_voice_work_t task_phase;
+    voice_request_t request;
+    bool owned, notice, restart_failed, narrow, history, older, out_of_memory;
+    voice_row_t rows[SYSTEM_UI_VOICE_TURNS];
+    voice_row_t task; // Inserted after task.id. Kept separate from spoken responses.
+    system_ui_voice_snapshot_t frame;
+};
+
+static const char *caption(const char *zh, const char *en)
+{
+    return s_ui.font ? zh : en;
+}
+
+static lv_obj_t *box(lv_obj_t *parent, int32_t w, int32_t h, uint32_t color, int32_t radius)
+{
+    lv_obj_t *obj = lv_obj_create(parent);
+    if (obj) {
+        lv_obj_remove_style_all(obj);
+        lv_obj_set_size(obj, w, h);
+        lv_obj_set_style_radius(obj, radius, 0);
+        lv_obj_set_style_bg_color(obj, system_ui_color(color), 0);
+        lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    }
+    return obj;
+}
+
+static lv_obj_t *label(lv_obj_t *parent, uint32_t color, lv_text_align_t align)
+{
+    lv_obj_t *obj = lv_label_create(parent);
+    if (obj) {
+        lv_obj_set_width(obj, LV_PCT(100));
+        lv_obj_set_style_text_align(obj, align, 0);
+        lv_obj_set_style_text_color(obj, system_ui_color(color), 0);
+        lv_label_set_text(obj, "");
+    }
+    return obj;
+}
+
+static bool update_text(lv_obj_t *obj, const char *value)
+{
+    if (!strcmp(lv_label_get_text(obj), value)) {
+        return false;
+    }
+    if (*value) {
+        lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_label_set_text(obj, value);
+    return true;
+}
+
+static void pressed(lv_event_t *event)
+{
+    bool toggle = lv_event_get_user_data(event) != NULL;
+    esp_err_t err = system_ui_voice_show_locked(toggle);
+    if (err != ESP_OK) {
+        ESP_LOGW(SYSTEM_UI_TAG, "Voice panel: %s", esp_err_to_name(err));
+    }
+}
+
+esp_err_t system_ui_voice_shortcut_locked(int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    lv_obj_t *button = box(s_ui.home_tile, w, h, VOICE_PRIMARY, h / 2);
+    if (!button) {
+        return ESP_ERR_NO_MEM;
+    }
+    lv_obj_set_pos(button, x, y);
+    system_ui_apply_font(button);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+    system_ui_add_click_feedback(button);
+    lv_obj_t *name = label(button, VOICE_INK, LV_TEXT_ALIGN_CENTER);
+    if (!name || !lv_obj_add_event_cb(button, pressed, LV_EVENT_CLICKED, NULL)) {
+        return ESP_ERR_NO_MEM;
+    }
+    lv_label_set_text(name, w >= 80 ? caption("小智", "AI") : "AI");
+    lv_obj_center(name);
+    return ESP_OK;
+}
+
+// Reserve only the middle third of the top edge in overlay-capable Apps.
+// Consume from first contact through release so even RAW games see no tap.
+bool system_ui_voice_filter_touch(const display_service_touch_snapshot_t *snapshot, void *ctx)
+{
+    system_ui_voice_swipe_t *swipe = ctx;
+    if (!snapshot->count) {
+        bool captured = swipe->captured;
+        *swipe = (system_ui_voice_swipe_t) {
+            0
+        };
+        return captured;
+    }
+    const display_service_touch_point_t *point = &snapshot->points[0];
+    int32_t width = s_ui.width, height = s_ui.height;
+    if (!swipe->down) {
+        swipe->down = true;
+        swipe->start = (lv_point_t) {
+            .x = point->x, .y = point->y
+        };
+        swipe->captured = s_ui.started && !s_ui.voice_panel &&
+                          display_service_has_exclusive_session() && !display_service_has_exclusive_raw_session_locked() &&
+                          snapshot->count == 1 && point->x >= width / 3 && point->x < width * 2 / 3 &&
+                          point->y < height * VOICE_SWIPE_EDGE_PCT / 100;
+    }
+    if (swipe->captured && !swipe->triggered && !s_ui.event_task_stop) {
+        if (snapshot->count != 1 || abs(point->x - swipe->start.x) > width / 6) {
+            swipe->triggered = true;
+        } else if (point->y - swipe->start.y >= height * VOICE_SWIPE_DISTANCE_PCT / 100) {
+            system_ui_work_event_t event = {.type = SYSTEM_UI_WORK_EVENT_VOICE_OPEN, .generation = s_ui.generation};
+            swipe->triggered = system_ui_post_work_event(&event, 0) == ESP_OK;
+        }
+    }
+    return swipe->captured;
+}
+
+static void back(lv_event_t *e)
+{
+    system_ui_voice_panel_handle_t p = lv_event_get_user_data(e);
+    p->request = VOICE_REQUEST_BACK;
+    lv_timer_ready(p->timer);
+}
+
+static void navigation(system_ui_voice_panel_handle_t p)
+{
+    int32_t bottom = lv_obj_get_scroll_bottom(p->body);
+    bool history = bottom + lv_obj_get_scroll_y(p->body) > p->gap;
+    bool older = bottom > p->gap;
+    if (history != p->history) {
+        p->history = history;
+        if (history) {
+            lv_obj_remove_flag(p->nav, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_align(p->action, LV_ALIGN_BOTTOM_RIGHT, -p->margin, -p->gap);
+        } else {
+            lv_obj_add_flag(p->nav, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_align(p->action, LV_ALIGN_BOTTOM_MID, 0, -p->gap);
+        }
+    }
+    if (history && p->older != older) {
+        p->older = older;
+        const char *text = older ? caption(p->narrow ? "最新" : "回到最新", "Latest") :
+                           caption(p->narrow ? "上文" : "查看上文", "Earlier");
+        update_text(p->nav_label, text);
+        lv_obj_set_style_text_color(p->nav_label, system_ui_color(older ? VOICE_ACCENT : VOICE_TEXT), 0);
+    }
+}
+
+static void navigate(lv_event_t *e)
+{
+    system_ui_voice_panel_handle_t p = lv_event_get_user_data(e);
+    navigation(p);
+    int32_t y = lv_obj_get_scroll_y(p->body);
+    int32_t offset = p->older ? lv_obj_get_scroll_bottom(p->body) : p->gap - lv_obj_get_height(p->body);
+    lv_obj_scroll_to_y(p->body, system_ui_max_i32(0, y + offset), LV_ANIM_OFF);
+    navigation(p);
+}
+
+static lv_obj_t *button(system_ui_voice_panel_handle_t p, int32_t w, int32_t h, uint32_t color, lv_event_cb_t cb)
+{
+    lv_obj_t *obj = box(p->page, w, h, color, h / 2);
+    if (!obj || !lv_obj_add_event_cb(obj, cb, LV_EVENT_CLICKED, p)) {
+        return NULL;
+    }
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    system_ui_add_click_feedback(obj);
+    return obj;
+}
+
+static bool header(system_ui_voice_panel_handle_t p, int32_t h)
+{
+    lv_obj_t *go_back = button(p, h, h, VOICE_PANEL, back);
+    int32_t w = system_ui_min_i32(154, p->usable - h - p->gap);
+    if (!p->narrow) {
+        w = system_ui_min_i32(w, p->usable / 2);
+    }
+    lv_obj_t *chip = box(p->page, w, h, VOICE_INSET, h / 2);
+    if (!go_back || !chip) {
+        return false;
+    }
+    lv_obj_align(go_back, LV_ALIGN_TOP_LEFT, p->margin, p->gap);
+    lv_obj_align(chip, LV_ALIGN_TOP_RIGHT, -p->margin, p->gap);
+    lv_obj_t *arrow = label(go_back, VOICE_TEXT, LV_TEXT_ALIGN_CENTER);
+    p->title = label(p->page, VOICE_TEXT, LV_TEXT_ALIGN_LEFT);
+    int32_t mark = system_ui_clamp_i32(h / 5, 5, 10);
+    p->dot = box(chip, mark, mark, VOICE_PRIMARY, mark);
+    p->status = label(chip, VOICE_TEXT, LV_TEXT_ALIGN_CENTER);
+    if (!arrow || !p->title || !p->dot || !p->status) {
+        return false;
+    }
+    lv_obj_set_style_text_font(arrow, lv_font_get_default(), 0);
+    lv_label_set_text(arrow, LV_SYMBOL_LEFT);
+    lv_obj_center(arrow);
+    int32_t title_width = p->usable - h - w - 2 * p->gap;
+    if (title_width < 40) {
+        lv_obj_add_flag(p->title, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_set_width(p->title, title_width);
+        lv_label_set_long_mode(p->title, LV_LABEL_LONG_CLIP);
+        lv_label_set_text(p->title, title_width >= 110 ? caption("小智对话", "Xiaozhi") : caption("小智", "AI"));
+        lv_obj_set_pos(p->title, p->margin + h + p->gap, p->gap + (h - lv_font_get_line_height(p->text_font)) / 2);
+    }
+    if (p->small_font) {
+        lv_obj_set_style_text_font(p->status, p->small_font, 0);
+    }
+    int32_t inset = 2 * mark;
+    if (w < 100) {
+        lv_obj_add_flag(p->dot, LV_OBJ_FLAG_HIDDEN);
+        inset = 0;
+    }
+    lv_obj_align(p->dot, LV_ALIGN_LEFT_MID, inset, 0);
+    lv_obj_set_width(p->status, w - 2 * inset - p->gap);
+    lv_label_set_long_mode(p->status, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_label_set_text(p->status, caption("正在连接", "Connecting"));
+    lv_obj_align(p->status, LV_ALIGN_CENTER, inset / 2, 0);
+    return true;
+}
+
+static bool footer(system_ui_voice_panel_handle_t p, int32_t h)
+{
+    int32_t w = (p->usable - p->gap) * (p->narrow ? 50 : 42) / 100;
+    p->nav = button(p, w, h, VOICE_PANEL, navigate);
+    p->action = button(p, p->usable - w - p->gap, h, VOICE_TEXT, pressed);
+    if (!p->nav || !p->action) {
+        return false;
+    }
+    lv_obj_align(p->nav, LV_ALIGN_BOTTOM_LEFT, p->margin, -p->gap);
+    lv_obj_add_flag(p->nav, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(p->action, LV_ALIGN_BOTTOM_MID, 0, -p->gap);
+    lv_obj_set_flex_flow(p->action, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(p->action, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(p->action, p->gap, 0);
+    p->nav_label = label(p->nav, VOICE_TEXT, LV_TEXT_ALIGN_CENTER);
+    p->stop = box(p->action, h / 3, h / 3, VOICE_PRIMARY, h / 12);
+    p->action_label = label(p->action, VOICE_INK, LV_TEXT_ALIGN_CENTER);
+    if (!p->nav_label || !p->stop || !p->action_label) {
+        return false;
+    }
+    lv_obj_remove_flag(p->stop, LV_OBJ_FLAG_CLICKABLE);
+    if (s_ui.width < 320) {
+        lv_obj_add_flag(p->stop, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_set_width(p->action_label, LV_SIZE_CONTENT);
+    lv_label_set_text(p->action_label, caption(p->narrow ? "结束" : "结束对话", "End"));
+    lv_label_set_text(p->nav_label, caption(p->narrow ? "上文" : "查看上文", "Earlier"));
+    lv_label_set_long_mode(p->nav_label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_center(p->nav_label);
+    return true;
+}
+
+static bool empty_state(system_ui_voice_panel_handle_t p, int32_t h)
+{
+    static const uint8_t heights[] = {21, 49, 76, 43, 100, 64, 30};
+    lv_obj_set_flex_flow(p->empty, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(p->empty, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(p->empty, p->gap, 0);
+    int32_t wave_h = system_ui_min_i32(80, h / 3);
+    p->wave = box(p->empty, 2 * wave_h, wave_h, VOICE_BASE, 0);
+    p->prompt = label(p->empty, VOICE_TEXT, LV_TEXT_ALIGN_CENTER);
+    p->hint = label(p->empty, VOICE_MUTED, LV_TEXT_ALIGN_CENTER);
+    if (!p->wave || !p->prompt || !p->hint) {
+        return false;
+    }
+    if (p->small_font) {
+        lv_obj_set_style_text_font(p->hint, p->small_font, 0);
+    }
+    lv_label_set_text(p->prompt, caption("正在连接小智", "Connecting"));
+    lv_obj_add_flag(p->hint, LV_OBJ_FLAG_HIDDEN);
+    int32_t width = system_ui_max_i32(3, wave_h / 7);
+    for (int i = 0; i < (int)sizeof(heights); ++i) {
+        lv_obj_t *bar = box(p->wave, width, wave_h * heights[i] / 100, VOICE_PRIMARY, width / 2);
+        if (!bar) {
+            return false;
+        }
+        lv_obj_align(bar, LV_ALIGN_CENTER, (i - 3) * (width + width / 2), 0);
+    }
+    return true;
+}
+
+static bool create_page(system_ui_voice_panel_handle_t p)
+{
+    int32_t side = system_ui_short_side_from(s_ui.width, s_ui.height);
+    p->gap = system_ui_clamp_i32(side / 36, 5, 16);
+    p->margin = system_ui_max_i32(p->gap * 3 / 2, ((int32_t)s_ui.width - VOICE_READING_WIDTH) / 2);
+    p->usable = (int32_t)s_ui.width - 2 * p->margin;
+    p->narrow = s_ui.width < 230;
+    p->text_font = s_ui.font ? s_ui.font : lv_font_get_default();
+#if LV_USE_TINY_TTF
+    if (s_ui.font_data) {
+        int32_t size = side < VOICE_COMPACT_SIDE ? VOICE_COMPACT_FONT_SIZE : VOICE_SMALL_FONT_SIZE;
+        p->small_font = lv_tiny_ttf_create_data_ex(s_ui.font_data, s_ui.font_data_size, size,
+                                                   LV_FONT_KERNING_NORMAL, VOICE_FONT_CACHE);
+        if (p->small_font && side < VOICE_COMPACT_SIDE) {
+            p->text_font = p->small_font;
+        }
+    }
+#endif
+    int32_t line = lv_font_get_line_height(p->text_font);
+    int32_t top = system_ui_max_i32(line + p->gap, system_ui_clamp_i32(side / 10, 34, 52));
+    int32_t bottom = top + p->gap / 2;
+    int32_t body_h = (int32_t)s_ui.height - top - bottom - 4 * p->gap;
+    p->page = box(lv_layer_sys(), LV_PCT(100), LV_PCT(100), VOICE_BASE, 0);
+    if (!p->page || body_h < line) {
+        return false;
+    }
+    lv_obj_add_flag(p->page, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_text_font(p->page, p->text_font, 0);
+    p->body = box(p->page, p->usable, body_h, VOICE_BASE, 0);
+    p->empty = box(p->page, p->usable, body_h, VOICE_BASE, 0);
+    if (!p->body || !p->empty || !header(p, top) || !footer(p, bottom) || !empty_state(p, body_h)) {
+        return false;
+    }
+    lv_obj_set_pos(p->body, p->margin, top + 2 * p->gap);
+    lv_obj_set_pos(p->empty, p->margin, top + 2 * p->gap);
+    lv_obj_add_flag(p->body, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(p->body, LV_OBJ_FLAG_SCROLL_CHAIN | LV_OBJ_FLAG_SCROLL_ELASTIC);
+    lv_obj_set_scroll_dir(p->body, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(p->body, LV_SCROLLBAR_MODE_ACTIVE);
+    lv_obj_set_style_bg_color(p->body, system_ui_color(VOICE_MUTED), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(p->body, LV_OPA_70, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(p->body, 3, LV_PART_SCROLLBAR);
+    return true;
+}
+
+static const char *work_caption(system_ui_voice_work_t phase, bool task)
+{
+    switch (phase) {
+    case SYSTEM_UI_WORK_RUNNING:    return task ? caption("后台处理中", "Running") : caption("执行中", "Running");
+    case SYSTEM_UI_WORK_BACKGROUND: return caption("已转后台", "Background");
+    case SYSTEM_UI_WORK_CANCELLING: return caption("正在取消", "Cancelling");
+    case SYSTEM_UI_WORK_DONE:       return caption("已完成", "Done");
+    case SYSTEM_UI_WORK_CANCELLED:  return caption("已取消", "Cancelled");
+    case SYSTEM_UI_WORK_TIMEOUT:    return caption("已超时", "Timed out");
+    default:                        return caption("执行失败", "Failed");
+    }
+}
+
+static const char *tool_caption(const char *name)
+{
+    if (!strcmp(name, "ask_agent")) {
+        return "ESP-Claw Agent";
+    }
+    if (!strcmp(name, "get_agent_result")) {
+        return caption("查询任务", "Get result");
+    }
+    if (!strcmp(name, "cancel_agent_task")) {
+        return caption("取消任务", "Cancel task");
+    }
+    if (!strcmp(name, "read_device_status")) {
+        return caption("读取设备状态", "Device status");
+    }
+    return name;
+}
+
+static void delete_row(voice_row_t *row)
+{
+    if (row->user) {
+        lv_obj_delete(row->user);
+    }
+    if (row->tool) {
+        lv_obj_delete(row->tool);
+    }
+    if (row->reply) {
+        lv_obj_delete(row->reply);
+    }
+    memset(row, 0, sizeof(*row));
+}
+
+static bool bubble(system_ui_voice_panel_handle_t p, lv_obj_t **slot, bool user, const char *text)
+{
+    if (!*text || (*slot && !strcmp(lv_label_get_text(*slot), text))) {
+        return true;
+    }
+    int32_t pad = p->gap;
+    if (!*slot) {
+        *slot = label(p->body, user ? VOICE_INK : VOICE_TEXT, LV_TEXT_ALIGN_LEFT);
+        if (!*slot) {
+            return false;
+        }
+        lv_obj_set_style_bg_color(*slot, system_ui_color(user ? VOICE_PRIMARY : VOICE_PANEL), 0);
+        lv_obj_set_style_bg_opa(*slot, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(*slot, pad * 3 / 2, 0);
+        lv_obj_set_style_pad_hor(*slot, pad, 0);
+        lv_obj_set_style_pad_ver(*slot, pad * 2 / 3, 0);
+    }
+    int32_t w = p->usable - 3 * pad;
+    // Short lines hug their text. LVGL wraps and measures long ones only once.
+    if (strlen(text) <= (size_t)w / 2 && !strchr(text, '\n')) {
+        lv_point_t size;
+        lv_text_get_size(&size, text, p->text_font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        int32_t natural = size.x + 2 * pad + 1;
+        if (natural <= p->usable - pad) {
+            // Allow one extra glyph before wrapping a short line.
+            w = natural;
+        } else if (natural < w + 4 * pad) {
+            // Leave room for a few words on the second line.
+            w -= 3 * pad;
+        }
+    }
+    lv_obj_set_width(*slot, w);
+    lv_obj_set_x(*slot, user ? p->usable - w : 0);
+    lv_label_set_text(*slot, text);
+    return true;
+}
+
+static bool work_label(system_ui_voice_panel_handle_t p, voice_row_t *row, const char *name,
+                       system_ui_voice_work_t phase, bool task)
+{
+    if (!row->tool) {
+        row->tool = label(p->body, VOICE_MUTED, LV_TEXT_ALIGN_LEFT);
+        if (!row->tool) {
+            return false;
+        }
+        if (p->small_font) {
+            lv_obj_set_style_text_font(row->tool, p->small_font, 0);
+        }
+        lv_obj_set_style_pad_hor(row->tool, p->gap / 2, 0);
+    }
+    char line[128];
+    snprintf(line, sizeof(line), "%s  ·  %s", name, work_caption(phase, task));
+    if (update_text(row->tool, line)) {
+        uint32_t color = phase >= SYSTEM_UI_WORK_TIMEOUT ? VOICE_DANGER : task ? VOICE_ACCENT : VOICE_MUTED;
+        lv_obj_set_style_text_color(row->tool, system_ui_color(color), 0);
+    }
+    return true;
+}
+
+static int32_t place(const voice_row_t *row, int32_t y, int32_t gap)
+{
+    lv_obj_t *items[] = {row->user, row->tool, row->reply};
+    for (size_t i = 0; i < sizeof(items) / sizeof(items[0]); ++i) {
+        if (items[i]) {
+            lv_obj_set_y(items[i], y);
+            y += lv_obj_get_height(items[i]) + gap;
+        }
+    }
+    return y;
+}
+
+static void relayout(system_ui_voice_panel_handle_t p)
+{
+    // Resolve wrapping before positioning. Revision order need not equal turn order.
+    lv_obj_update_layout(p->body);
+    uint32_t first = p->frame.first;
+    int32_t y = 0;
+    if (p->task_id && (!first || p->task.id < first)) {
+        y = place(&p->task, y, p->gap);
+    }
+    for (uint32_t i = 0; first && i < SYSTEM_UI_VOICE_TURNS && first + i <= p->latest; ++i) {
+        uint32_t id = first + i;
+        voice_row_t *row = &p->rows[id % SYSTEM_UI_VOICE_TURNS];
+        if (row->id == id) {
+            y = place(row, y, p->gap);
+        }
+        if (p->task_id && p->task.id == id) {
+            y = place(&p->task, y, p->gap);
+        }
+    }
+    lv_obj_update_layout(p->body);
+}
+
+static bool messages(system_ui_voice_panel_handle_t p)
+{
+    const system_ui_voice_snapshot_t *f = &p->frame;
+    bool task_changed = p->task_id != f->background_task || p->task_phase != f->task_phase;
+    if (!f->turn && !task_changed) {
+        return true;
+    }
+    lv_obj_t *body = p->body;
+    bool following = !lv_obj_is_scrolling(body) && lv_obj_get_scroll_bottom(body) <= p->gap;
+    int32_t pos = lv_obj_get_scroll_y(body);
+    for (size_t i = 0; i < SYSTEM_UI_VOICE_TURNS; ++i) {
+        if (p->rows[i].id && p->rows[i].id < f->first) {
+            delete_row(&p->rows[i]);
+        }
+    }
+    if (p->task_id != f->background_task) {
+        delete_row(&p->task);
+    }
+    // Anchor to a surviving bubble, including when a tool edits a prior turn.
+    lv_obj_t *anchor = NULL;
+    int32_t offset = 0;
+    for (uint32_t i = 0; !following && i < lv_obj_get_child_count(body); ++i) {
+        lv_obj_t *item = lv_obj_get_child(body, i);
+        int32_t dy = pos - lv_obj_get_y(item);
+        if (dy >= 0 && (!anchor || dy < offset)) {
+            anchor = item;
+            offset = dy;
+        }
+    }
+    if (f->turn) {
+        voice_row_t *row = &p->rows[f->turn % SYSTEM_UI_VOICE_TURNS];
+        row->id = f->turn;
+        if (f->turn > p->latest) {
+            p->latest = f->turn;
+        }
+        if (!bubble(p, &row->user, true, f->user) || !bubble(p, &row->reply, false, f->reply) ||
+                (*f->tool && !work_label(p, row, tool_caption(f->tool), f->tool_phase, false))) {
+            return false;
+        }
+    }
+    if (task_changed) {
+        if (p->task_id != f->background_task) {
+            p->task.id = p->latest;
+        }
+        p->task_id = f->background_task;
+        p->task_phase = f->task_phase;
+        if (p->task_id) {
+            char title[40];
+            snprintf(title, sizeof(title), "%s #%" PRIu32, caption("任务", "Task"), p->task_id);
+            if (!work_label(p, &p->task, title, p->task_phase, true) ||
+                    !bubble(p, &p->task.reply, false, f->result)) {
+                return false;
+            }
+        }
+    }
+    relayout(p);
+    int32_t limit = system_ui_max_i32(0, lv_obj_get_scroll_y(body) + lv_obj_get_scroll_bottom(body));
+    int32_t target = following ? limit : anchor ? lv_obj_get_y(anchor) + offset : 0;
+    target = system_ui_clamp_i32(target, 0, limit);
+    if (target != lv_obj_get_scroll_y(body)) {
+        lv_obj_scroll_to_y(body, target, LV_ANIM_OFF);
+    }
+    return true;
+}
+
+static void show_notice(system_ui_voice_panel_handle_t p, esp_err_t err)
+{
+    p->notice = true;
+    p->notice_since = lv_tick_get();
+    const char *hint = caption("请检查网络后重试", "Check your connection");
+    const char *state = caption("连接失败", "Error");
+    if (err == ESP_ERR_NOT_SUPPORTED) {
+        state = caption("未开启", "Disabled");
+        hint = caption("请在设备网页的「服务」中开启小智语音", "Enable Xiaozhi in Services");
+    } else if (err == ESP_ERR_INVALID_STATE) {
+        hint = caption("暂时无法连接，请稍后重试", "Please try again shortly");
+    } else if (err == ESP_ERR_TIMEOUT) {
+        state = caption("对话超时", "Timed out");
+    } else if (err == ESP_ERR_NO_MEM) {
+        state = caption("内存不足", "Memory");
+        hint = caption("请关闭其他任务后重试", "Close other tasks and retry");
+    }
+    lv_obj_set_style_bg_color(p->dot, system_ui_color(VOICE_DANGER), 0);
+    lv_obj_add_flag(p->wave, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(p->nav, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(p->stop, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(p->empty, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(p->action, LV_ALIGN_BOTTOM_MID, 0, -p->gap);
+    update_text(p->status, state);
+    update_text(p->prompt, hint);
+    update_text(p->hint, "");
+    update_text(p->action_label, caption("返回", "Back"));
+}
+
+static void controls(system_ui_voice_panel_handle_t p)
+{
+    bool review = p->frame.phase >= SYSTEM_UI_VOICE_ENDED;
+    const char *action = review ? caption(p->narrow ? "开始" : "新对话", "New") :
+                         caption(p->narrow ? "结束" : "结束对话", "End");
+    if (update_text(p->action_label, action)) {
+        lv_obj_set_style_bg_color(p->action, system_ui_color(review ? VOICE_PRIMARY : VOICE_TEXT), 0);
+        if (review || s_ui.width < 320) {
+            lv_obj_add_flag(p->stop, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(p->stop, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    uint32_t color = p->frame.phase == SYSTEM_UI_VOICE_FAILED ? VOICE_DANGER : review ? VOICE_MUTED : VOICE_PRIMARY;
+    lv_obj_set_style_bg_color(p->dot, system_ui_color(color), 0);
+    if (!lv_obj_has_flag(p->title, LV_OBJ_FLAG_HIDDEN)) {
+        const char *title = lv_obj_get_style_width(p->title, 0) >= 110 ? caption("小智对话", "Xiaozhi") : caption("小智", "AI");
+        if (!review && !p->owned) {
+            title = p->usable >= 390 ? caption("小智 · 共享", "Shared") : caption("共享", "AI");
+        }
+        update_text(p->title, title);
+    }
+}
+
+static void present(system_ui_voice_panel_handle_t p)
+{
+    static const struct {
+        const char *zh, *en;
+    } phases[] = {
+        [SYSTEM_UI_VOICE_CONNECTING] = {"正在连接", "Connecting"},
+        [SYSTEM_UI_VOICE_PAIRING] = {"等待绑定", "Pairing"},
+        [SYSTEM_UI_VOICE_LISTENING] = {"正在听", "Listening"},
+        [SYSTEM_UI_VOICE_WAITING] = {"等待回答", "Thinking"},
+        [SYSTEM_UI_VOICE_TOOL] = {"调用工具", "Using tool"},
+        [SYSTEM_UI_VOICE_SPEAKING] = {"正在说话", "Speaking"},
+        [SYSTEM_UI_VOICE_STOPPING] = {"正在结束", "Ending"},
+        [SYSTEM_UI_VOICE_ENDED] = {"已结束", "Ended"},
+        [SYSTEM_UI_VOICE_FAILED] = {"连接失败", "Error"},
+    };
+    const system_ui_voice_snapshot_t *f = &p->frame;
+    if (!p->out_of_memory && !messages(p)) {
+        p->out_of_memory = true;
+    }
+    const char *status = caption(phases[f->phase].zh, phases[f->phase].en);
+    if (f->phase == SYSTEM_UI_VOICE_FAILED) {
+        if (f->error == ESP_ERR_TIMEOUT) {
+            status = caption("对话超时", "Timed out");
+        } else if (f->error == ESP_ERR_NO_MEM) {
+            status = caption("内存不足", "Memory");
+        }
+    }
+    if (p->restart_failed && lv_tick_elaps(p->notice_since) < VOICE_NOTICE_MS) {
+        status = caption("启动失败", "Start failed");
+    } else {
+        p->restart_failed = false;
+    }
+    if (update_text(p->status, status)) {
+        controls(p);
+    }
+    if (f->phase == SYSTEM_UI_VOICE_PAIRING || f->subtitles_unavailable || p->out_of_memory) {
+        lv_obj_remove_flag(p->empty, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(p->wave, LV_OBJ_FLAG_HIDDEN);
+        update_text(p->prompt, f->phase == SYSTEM_UI_VOICE_PAIRING ?
+                    caption("在设备网页「服务」查看激活码，再到小智控制台绑定", "See Services for the activation code") :
+                    caption("内存不足，暂时无法显示字幕", "Subtitles unavailable"));
+        update_text(p->hint, "");
+    } else if (p->latest || p->task_id) {
+        lv_obj_add_flag(p->empty, LV_OBJ_FLAG_HIDDEN);
+        navigation(p);
+    } else if (f->phase >= SYSTEM_UI_VOICE_ENDED) {
+        lv_obj_remove_flag(p->empty, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(p->wave, LV_OBJ_FLAG_HIDDEN);
+        update_text(p->prompt, f->phase == SYSTEM_UI_VOICE_ENDED ? caption("对话已结束", "Conversation ended") : status);
+        update_text(p->hint, caption("点击下方开始新对话", "Tap below to start again"));
+    } else {
+        lv_obj_remove_flag(p->empty, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(p->wave, LV_OBJ_FLAG_HIDDEN);
+        bool listening = f->phase == SYSTEM_UI_VOICE_LISTENING;
+        update_text(p->prompt, listening ? caption("请说话", "Speak now") : status);
+        update_text(p->hint, listening && !p->narrow ? caption("说完稍停，小智就会回答", "Pause for a reply") : "");
+    }
+}
+
+void system_ui_voice_delete_locked(void)
+{
+    system_ui_voice_panel_handle_t p = s_ui.voice_panel;
+    if (!p) {
+        return;
+    }
+    if (p->timer) {
+        lv_timer_delete(p->timer);
+    }
+    if (p->page) {
+        lv_obj_delete(p->page);
+    }
+#if LV_USE_TINY_TTF
+    if (p->small_font) {
+        lv_tiny_ttf_destroy(p->small_font);
+    }
+#endif
+    s_ui.voice_panel = NULL;
+    free(p);
+    display_service_set_modal_touch_locked(false);
+}
+
+// Clear the viewport only after a *new* session is admitted. End, a failed
+// retry, or a final task update must not throw away the reader's place.
+static void reset_history(system_ui_voice_panel_handle_t p)
+{
+    lv_obj_clean(p->body);
+    lv_obj_scroll_to_y(p->body, 0, LV_ANIM_OFF);
+    memset(p->rows, 0, sizeof(p->rows));
+    memset(&p->task, 0, sizeof(p->task));
+    memset(&p->frame, 0, sizeof(p->frame));
+    p->latest = p->task_id = 0;
+    p->task_phase = SYSTEM_UI_WORK_NONE;
+    p->out_of_memory = false;
+    navigation(p);
+}
+
+static bool handle_request(system_ui_voice_panel_handle_t p, const system_ui_voice_config_t *ops)
+{
+    voice_request_t request = p->request;
+    if (request == VOICE_REQUEST_START) {
+        uint32_t generation = 0;
+        bool owned = false;
+        esp_err_t err = ops->open(ops->user_ctx, &generation, &owned);
+        if (err == ESP_ERR_NOT_FINISHED) {
+            return false;
+        }
+        p->request = VOICE_REQUEST_NONE;
+        if (err != ESP_OK) {
+            if (!p->generation) {
+                show_notice(p, err);
+            } else {
+                p->restart_failed = true;
+                p->notice_since = lv_tick_get();
+            }
+            return false;
+        }
+        p->restart_failed = false;
+        if (p->generation != generation) {
+            reset_history(p);
+        }
+        p->generation = generation;
+        p->owned = owned;
+        controls(p);
+    } else if (request == VOICE_REQUEST_END || request == VOICE_REQUEST_BACK) {
+        // End includes a shared session. Back releases only a session started here.
+        bool active = p->generation && p->frame.phase < SYSTEM_UI_VOICE_STOPPING;
+        if (active && (request == VOICE_REQUEST_END || p->owned)) {
+            esp_err_t err = ops->end(ops->user_ctx, p->generation);
+            if (err == ESP_ERR_NOT_FINISHED) {
+                return false;
+            }
+            if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+                ESP_LOGW(SYSTEM_UI_TAG, "End conversation failed: %s", esp_err_to_name(err));
+                p->request = VOICE_REQUEST_NONE;
+                return false;
+            }
+        }
+        if (request == VOICE_REQUEST_BACK) {
+            system_ui_voice_delete_locked();
+            return false;
+        }
+        p->request = VOICE_REQUEST_NONE;
+        // Keep reading the same generation, including replies and Agent results
+        // published after the microphone closes.
+        p->frame.phase = p->generation ? SYSTEM_UI_VOICE_STOPPING : SYSTEM_UI_VOICE_ENDED;
+        if (!p->generation) {
+            present(p);
+        }
+    }
+    return p->generation != 0;
+}
+
+static void refresh(lv_timer_t *timer)
+{
+    system_ui_voice_panel_handle_t p = lv_timer_get_user_data(timer);
+    const system_ui_voice_config_t *ops = &s_ui.voice;
+    if (p->notice) {
+        if (p->request == VOICE_REQUEST_BACK || lv_tick_elaps(p->notice_since) >= VOICE_NOTICE_MS) {
+            system_ui_voice_delete_locked();
+        }
+        return;
+    }
+    if (!handle_request(p, ops)) {
+        return;
+    }
+    // Consume a few pending revisions before LVGL redraws. Bound both the
+    // count and elapsed time so touch can still run during history replay.
+    uint32_t start = lv_tick_get();
+    for (unsigned i = 0; i < VOICE_READ_BURST; ++i) {
+        esp_err_t err = ops->read(ops->user_ctx, p->generation, &p->frame);
+        if (err == ESP_ERR_NOT_FINISHED) {
+            return;
+        }
+        if (err == ESP_ERR_INVALID_STATE) {
+            // Disabled or superseded. Never expose the replacement's subtitles or end it.
+            system_ui_voice_delete_locked();
+            return;
+        }
+        if (err != ESP_OK || (unsigned)p->frame.phase > SYSTEM_UI_VOICE_FAILED) {
+            show_notice(p, err != ESP_OK ? err : ESP_ERR_INVALID_STATE);
+            return;
+        }
+        present(p);
+        if (!p->frame.more || lv_tick_elaps(start) >= VOICE_CATCH_UP_MS) {
+            break;
+        }
+    }
+    bool review = p->frame.phase >= SYSTEM_UI_VOICE_ENDED;
+    lv_timer_set_period(timer, p->frame.more ? VOICE_CATCH_UP_MS : review ? VOICE_REVIEW_MS : VOICE_POLL_MS);
+}
+
+void system_ui_voice_scene_changed_locked(bool raw)
+{
+    system_ui_voice_panel_handle_t p = s_ui.voice_panel;
+    if (!p) {
+        return;
+    }
+    if (raw) {
+        display_service_set_modal_touch_locked(false);
+        // Respect the new owner. Never stop someone else's session on implicit dismissal.
+        if (p->owned) {
+            lv_obj_add_flag(p->page, LV_OBJ_FLAG_HIDDEN);
+            p->request = VOICE_REQUEST_BACK;
+            lv_timer_ready(p->timer);
+        } else {
+            system_ui_voice_delete_locked();
+        }
+        return;
+    }
+}
+
+esp_err_t system_ui_voice_show_locked(bool toggle)
+{
+    if (!s_ui.started || !s_ui.voice.open || display_service_has_exclusive_raw_session_locked()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    system_ui_voice_panel_handle_t p = s_ui.voice_panel;
+    if (p) {
+        if (toggle && p->request != VOICE_REQUEST_BACK && p->frame.phase != SYSTEM_UI_VOICE_STOPPING) {
+            p->request = p->notice ? VOICE_REQUEST_BACK :
+                         p->frame.phase >= SYSTEM_UI_VOICE_ENDED ? VOICE_REQUEST_START : VOICE_REQUEST_END;
+            lv_timer_set_period(p->timer, VOICE_POLL_MS);
+            lv_timer_ready(p->timer);
+        }
+        return ESP_OK;
+    }
+    p = calloc(1, sizeof(*p));
+    if (!p) {
+        return ESP_ERR_NO_MEM;
+    }
+    p->request = VOICE_REQUEST_START;
+    s_ui.voice_panel = p;
+    if (!create_page(p) || !(p->timer = lv_timer_create(refresh, VOICE_POLL_MS, p))) {
+        system_ui_voice_delete_locked();
+        return ESP_ERR_NO_MEM;
+    }
+    display_service_set_modal_touch_locked(true);
+    lv_timer_ready(p->timer);
+    return ESP_OK;
+}

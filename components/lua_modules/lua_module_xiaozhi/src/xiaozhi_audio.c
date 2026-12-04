@@ -143,8 +143,22 @@ esp_err_t xz_audio_capture(xz_audio_t a, xz_transport_t t, bool *sent)
     return xz_transport_audio(t, a->encoded, output.encoded_bytes, sent);
 }
 
-esp_err_t xz_audio_play(xz_audio_t a, uint8_t *data, size_t bytes)
+esp_err_t xz_audio_play(xz_audio_t a, uint8_t *data, size_t bytes, bool wait)
 {
+    if (!wait) {
+        audio_mixer_track_status_t status;
+        esp_err_t err = audio_mixer_track_get_status(a->output, &status);
+        if (err != ESP_OK) {
+            return err;
+        }
+        // This worker is the track's only writer. Let it poll the network
+        // while the mixer makes room, without advancing the Opus decoder.
+        size_t nominal = a->output_samples * XZ_FRAME_MS / OPUS_MAX_FRAME_MS *
+                         a->output_channels * sizeof(int16_t);
+        if (status.queued_bytes && status.capacity_bytes - status.queued_bytes < nominal) {
+            return ESP_ERR_NOT_FINISHED;
+        }
+    }
     esp_audio_dec_in_raw_t raw = {.buffer = data, .len = bytes};
     esp_audio_dec_out_frame_t frame = {.buffer = (uint8_t *)a->pcm, .len = a->output_samples * sizeof(int16_t)};
     esp_audio_dec_info_t info = {0};

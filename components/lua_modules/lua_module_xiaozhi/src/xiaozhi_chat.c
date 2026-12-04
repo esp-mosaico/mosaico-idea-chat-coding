@@ -116,6 +116,78 @@ void xz_chat_complete(claw_xiaozhi_handle_t s, uint32_t id, const char *phase)
     xSemaphoreGive(s->mutex);
 }
 
+static uint32_t first_turn(const xz_chat_t *chat)
+{
+    return chat->latest >= XZ_CHAT_TURNS ? chat->latest - XZ_CHAT_TURNS + 1 : 1;
+}
+
+// An older turn may be edited after a later one, e.g. on tool completion.
+// Both native and Lua readers use the same cursor without copying the ring.
+static const xz_turn_t *next_turn(const xz_chat_t *chat, uint32_t after)
+{
+    const xz_turn_t *next = NULL;
+    if (chat->revision == after) {
+        return NULL;
+    }
+    for (size_t i = 0; i < XZ_CHAT_TURNS; ++i) {
+        const xz_turn_t *row = &chat->turns[i];
+        if (row->revision > after && (!next || row->revision < next->revision)) {
+            next = row;
+        }
+    }
+    return next;
+}
+
+esp_err_t claw_xiaozhi_try_read(claw_xiaozhi_handle_t s, uint32_t generation, uint32_t after,
+                                claw_xiaozhi_update_t *out, const claw_xiaozhi_text_t *text)
+{
+    if (!s || !generation || !out || !text || !text->user || !text->reply || !text->result ||
+            text->user_size < sizeof("…") || text->reply_size < sizeof("…") || text->result_size < sizeof("…")) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!xSemaphoreTake(s->mutex, 0)) {
+        return ESP_ERR_NOT_FINISHED;
+    }
+    if (generation != s->status.generation || !s->enabled) {
+        xSemaphoreGive(s->mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    *out = (claw_xiaozhi_update_t) {
+        .status = s->status, .subtitles_unavailable = !s->chat
+    };
+    text->user[0] = text->reply[0] = 0;
+    xz_chat_t *chat = s->chat;
+    if (chat && chat->latest) {
+        const xz_turn_t *last = slot(chat, chat->latest);
+        out->waiting = chat->waiting;
+        out->calling_tool = last->phase && !strcmp(last->phase, "running");
+        out->first = first_turn(chat);
+        const xz_turn_t *row = next_turn(chat, after);
+        out->revision = row ? row->revision : chat->revision;
+        out->more = out->revision < chat->revision;
+        if (row) {
+            out->turn = row->id;
+            append_text(text->user, text->user_size, row->user);
+            append_text(text->reply, text->reply_size, row->reply);
+            strlcpy(out->tool, row->tool, sizeof(out->tool));
+            out->tool_phase = row->phase;
+        }
+    }
+    const xz_agent_result_t *r = xz_agent_background_locked(s);
+    if (r) {
+        out->background_task = r->id;
+        out->task_phase = xz_agent_phase_name(r->phase);
+    }
+    if (!r || r->phase < XZ_AGENT_DONE) {
+        text->result[0] = 0;
+    } else if (text->completed_task != r->id) {
+        text->result[0] = 0;
+        append_text(text->result, text->result_size, r->text);
+    }
+    xSemaphoreGive(s->mutex);
+    return ESP_OK;
+}
+
 static chat_view_t *check_view(lua_State *L)
 {
     chat_view_t *v = luaL_checkudata(L, 1, XZ_VIEW);
@@ -190,16 +262,10 @@ static int poll_view(lua_State *L)
         unavailable = s->running && !chat;
         if (chat && chat->latest) {
             waiting = chat->waiting;
-            first = chat->latest >= XZ_CHAT_TURNS ? chat->latest - XZ_CHAT_TURNS + 1 : 1;
+            first = first_turn(chat);
             newest_revision = chat->revision;
             uint32_t after = status.generation == v->generation ? v->cursor : 0;
-            const xz_turn_t *next = NULL;
-            for (size_t i = 0; i < XZ_CHAT_TURNS; ++i) {
-                const xz_turn_t *row = &chat->turns[i];
-                if (row->revision > after && (!next || row->revision < next->revision)) {
-                    next = row;
-                }
-            }
+            const xz_turn_t *next = next_turn(chat, after);
             if (next) {
                 v->row = *next;
             }

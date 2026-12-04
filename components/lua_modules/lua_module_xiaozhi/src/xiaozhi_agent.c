@@ -259,12 +259,12 @@ void xz_agent_cancel_locked(xz_agent_job_t j)
     }
 }
 
-static void snapshot(xz_agent_job_t j, xz_agent_result_t *out)
+static void snapshot(const xz_agent_result_t *r, xz_agent_result_t *out)
 {
-    out->id = j->result.id;
-    out->phase = j->result.phase;
+    out->id = r->id;
+    out->phase = r->phase;
     // Only publish the last, terminal output.
-    strlcpy(out->text, out->phase >= XZ_AGENT_DONE ? j->result.text : "", sizeof(out->text));
+    strlcpy(out->text, out->phase >= XZ_AGENT_DONE ? r->text : "", sizeof(out->text));
 }
 
 esp_err_t xz_agent_get(claw_xiaozhi_handle_t s, uint32_t id, bool cancel, xz_agent_result_t *out)
@@ -280,7 +280,7 @@ esp_err_t xz_agent_get(claw_xiaozhi_handle_t s, uint32_t id, bool cancel, xz_age
             if (cancel) {
                 xz_agent_cancel_locked(j);
             }
-            snapshot(j, out);
+            snapshot(&j->result, out);
             err = ESP_OK;
             break;
         }
@@ -298,17 +298,25 @@ void xz_agent_detach(claw_xiaozhi_handle_t s, uint32_t id)
     xSemaphoreGive(s->mutex);
 }
 
-bool xz_agent_view_locked(claw_xiaozhi_handle_t s, xz_agent_result_t *view)
+const xz_agent_result_t *xz_agent_background_locked(claw_xiaozhi_handle_t s)
 {
     for (size_t i = 0; i < XZ_AGENT_HISTORY && s->jobs[i]; ++i) {
-        xz_agent_job_t j = s->jobs[i];
-        if (j->detached) {
-            if (view->id == j->result.id && view->phase == j->result.phase) {
-                return false;
-            }
-            snapshot(j, view);
-            return true;
+        if (s->jobs[i]->detached) {
+            return &s->jobs[i]->result;
         }
+    }
+    return NULL;
+}
+
+bool xz_agent_view_locked(claw_xiaozhi_handle_t s, xz_agent_result_t *view)
+{
+    const xz_agent_result_t *r = xz_agent_background_locked(s);
+    if (r) {
+        if (r->id == view->id && r->phase == view->phase) {
+            return false;
+        }
+        snapshot(r, view);
+        return true;
     }
     if (view->id) {
         view->id = 0;
