@@ -100,7 +100,7 @@ typedef struct {
     bool more;                     /*!< Another change is ready */
     char tool[64];                 /*!< Tool name without arguments */
     system_ui_voice_work_t tool_phase;
-    uint32_t background_task;      /*!< Latest background Agent task, or zero */
+    uint32_t background_task;      /*!< Latest background voice task, or zero */
     system_ui_voice_work_t task_phase;
     char user[768];                /*!< Recognized speech, UTF-8 */
     char reply[2048];              /*!< Spoken reply, UTF-8 */

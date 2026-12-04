@@ -82,6 +82,8 @@ local tools = {
     cancel_agent_task = {"正在请求取消", "取消请求"},
     read_device_status = {"正在读取设备状态", "设备状态"}
 }
+tools.get_lua_result = tools.get_agent_result
+tools.cancel_lua_task = tools.cancel_agent_task
 local phases = {running = "后台处理中", background = "已转后台", cancelling = "正在取消",
     done = "已完成", failed = "执行失败", timeout = "执行超时", cancelled = "已取消",
     rejected = "启动失败", undelivered = "发送失败"}
@@ -140,7 +142,7 @@ local function remove(b)
     if b then b.name:delete() b.message:delete() end
 end
 
--- Keep delayed Agent results separate from Xiaozhi's spoken replies.
+-- Keep background results separate from Xiaozhi's spoken replies.
 local function update_task(task)
     if taskRow then remove(taskRow.reply) end
     taskRow = nil

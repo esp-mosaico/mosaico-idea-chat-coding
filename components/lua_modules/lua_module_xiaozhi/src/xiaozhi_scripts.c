@@ -1,0 +1,326 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#include "xiaozhi_internal.h"
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// Allow for two fully escaped IDs and the JSON-RPC envelope including modern serverInfo.
+#define XZ_CATALOGUE_BYTES (XZ_WIRE_LIMIT - 6 * (XZ_RPC_ID_BYTES + XZ_SESSION_BYTES) - 512)
+
+static const struct {
+    const char *name, *description, *arg;
+    bool required;
+} commands[] = {
+    {XZ_ASK_AGENT, "让本机 ESP-Claw Agent 执行新任务。返回 running 时先简短告知用户，收到 " XZ_AGENT_HINT " N 或用户追问再查结果，勿重复提交。", "text", true},
+    {XZ_GET_AGENT, "收到设备提示 " XZ_AGENT_HINT " N 时，必须用 task_id=N 查询并按实际状态和结果播报。用户可随时查询，省略编号查最近一次 Agent 任务。", "task_id", false},
+    {XZ_CANCEL_AGENT, "仅在用户明确要求停止时取消指定 ESP-Claw Agent 任务。先查询编号，已执行的操作无法撤回。", "task_id", true},
+    {XZ_GET_LUA, "查询 run_lua_async 的进度或结果。省略 task_id 查询最近一次 Lua 任务，重连后也可查询。", "task_id", false},
+    {XZ_CANCEL_LUA, "仅在用户明确要求停止时按 task_id 取消后台 Lua 任务。已执行的操作无法撤回。", "task_id", true},
+};
+
+bool xz_builtin_name(const char *name, size_t length)
+{
+    if (length == strlen(XZ_RUN_LUA) && !strncmp(name, XZ_RUN_LUA, length)) {
+        return true;
+    }
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
+        if (length == strlen(commands[i].name) && !strncmp(name, commands[i].name, length)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool identifier(const char *value)
+{
+    for (const char *p = value; *p; ++p) {
+        if (!isalnum((unsigned char) * p) && *p != '_' && *p != '.' && *p != '-') {
+            return false;
+        }
+    }
+    return *value != 0;
+}
+
+// A NULL value checks the declaration alone.
+static bool matches(const char *type, const cJSON *v)
+{
+    if (!strcmp(type, "integer")) {
+        return !v || (cJSON_IsNumber(v) && v->valueint == v->valuedouble);
+    }
+    if (!strcmp(type, "number")) {
+        return !v || (cJSON_IsNumber(v) && isfinite(v->valuedouble));
+    }
+    if (!strcmp(type, "string")) {
+        return !v || cJSON_IsString(v);
+    }
+    if (!strcmp(type, "boolean")) {
+        return !v || cJSON_IsBool(v);
+    }
+    if (!strcmp(type, "object")) {
+        return !v || cJSON_IsObject(v);
+    }
+    if (!strcmp(type, "array")) {
+        return !v || cJSON_IsArray(v);
+    }
+    return false;
+}
+
+bool xz_script_accepts(const xz_script_t *script, const cJSON *args)
+{
+    if (args && !cJSON_IsObject(args)) {
+        return false;
+    }
+    if (!script->strict) {
+        return true;
+    }
+    int present = 0;
+    for (size_t i = 0; i < script->parameters.count; ++i) {
+        const xz_parameter_t *p = &script->parameters.fields[i];
+        const cJSON *v = cJSON_GetObjectItemCaseSensitive(args, p->name);
+        if ((!v && p->required) || !matches(p->type, v)) {
+            return false;
+        }
+        present += v != NULL;
+    }
+    // Count all members to reject both duplicate and undeclared keys.
+    return present == cJSON_GetArraySize(args);
+}
+
+static bool add_name(cJSON *list, const char *name)
+{
+    cJSON *value = cJSON_CreateString(name);
+    if (!cJSON_AddItemToArray(list, value)) {
+        cJSON_Delete(value);
+        return false;
+    }
+    return true;
+}
+
+static cJSON *tool_schema(cJSON *list, const char *name, const char *description)
+{
+    cJSON *tool = cJSON_CreateObject();
+    if (!cJSON_AddItemToArray(list, tool)) {
+        cJSON_Delete(tool);
+        return NULL;
+    }
+    cJSON *schema = cJSON_AddObjectToObject(tool, "inputSchema");
+    if (!cJSON_AddStringToObject(tool, "name", name) || !cJSON_AddStringToObject(tool, "description", description) ||
+            !cJSON_AddStringToObject(schema, "type", "object") || !cJSON_AddObjectToObject(schema, "properties")) {
+        return NULL;
+    }
+    return schema;
+}
+
+static cJSON *property(cJSON *schema, const char *name, const char *type, const char *description, bool required)
+{
+    cJSON *prop = cJSON_AddObjectToObject(cJSON_GetObjectItemCaseSensitive(schema, "properties"), name);
+    if (!cJSON_AddStringToObject(prop, "type", type) ||
+            (description && !cJSON_AddStringToObject(prop, "description", description))) {
+        return NULL;
+    }
+    if (required) {
+        cJSON *names = cJSON_GetObjectItemCaseSensitive(schema, "required");
+        if (!names) {
+            names = cJSON_AddArrayToObject(schema, "required");
+        }
+        if (!add_name(names, name)) {
+            return NULL;
+        }
+    }
+    return prop;
+}
+
+static bool describe_script(cJSON *list, const xz_script_t *script)
+{
+    static const char hint[] = " 本调用等待结果。需后台执行时用 " XZ_RUN_LUA "。";
+    char description[sizeof(script->description) + sizeof(hint)];
+    snprintf(description, sizeof(description), "%s%s", script->description, script->parameters.async ? hint : "");
+    cJSON *schema = tool_schema(list, script->name, description);
+    if (!schema || (script->strict && !cJSON_AddFalseToObject(schema, "additionalProperties"))) {
+        return false;
+    }
+    for (size_t i = 0; i < script->parameters.count; ++i) {
+        const xz_parameter_t *p = &script->parameters.fields[i];
+        if (!property(schema, p->name, p->type, p->description, p->required)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool describe_async(cJSON *list, xz_script_t *const *scripts, size_t count)
+{
+    static const char intro[] = "在后台运行下列本机 Lua 脚本。script 填注册名，args 填对应参数对象。"
+                                "立即返回 task_id。running 表示已接单，勿重复提交。用户询问时用 get_lua_result 查询。";
+    size_t size = sizeof(intro);
+    for (size_t i = 0; i < count; ++i) {
+        const xz_script_t *s = scripts[i];
+        if (s->parameters.async) {
+            size += sizeof(s->name) + sizeof(s->description) + sizeof("\n （无参数）") +
+                    s->parameters.count * (sizeof(xz_parameter_t) + sizeof("\n  (, 必填) "));
+        }
+    }
+    if (size == sizeof(intro)) {
+        return true;
+    }
+    char *description = malloc(size);
+    if (!description) {
+        return false;
+    }
+    size_t used = strlcpy(description, intro, size);
+    for (size_t i = 0; i < count; ++i) {
+        const xz_script_t *s = scripts[i];
+        if (!s->parameters.async) {
+            continue;
+        }
+        int n = snprintf(description + used, size - used, "\n%s %s%s", s->name, s->description,
+                         s->parameters.count ? "" : "（无参数）");
+        if (n < 0 || (size_t)n >= size - used) {
+            free(description);
+            return false;
+        }
+        used += n;
+        for (size_t j = 0; j < s->parameters.count; ++j) {
+            const xz_parameter_t *p = &s->parameters.fields[j];
+            n = snprintf(description + used, size - used, "\n  %s (%s, %s) %s", p->name, p->type,
+                         p->required ? "必填" : "可选", p->description);
+            if (n < 0 || (size_t)n >= size - used) {
+                free(description);
+                return false;
+            }
+            used += n;
+        }
+    }
+    cJSON *schema = tool_schema(list, XZ_RUN_LUA, description);
+    free(description);
+    cJSON *selector = property(schema, "script", "string", "脚本注册名", true);
+    cJSON *names = cJSON_AddArrayToObject(selector, "enum");
+    if (!names || !cJSON_AddFalseToObject(schema, "additionalProperties") ||
+            !property(schema, "args", "object", "按所选脚本的说明填写。没有必填参数时可省略。", false)) {
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (scripts[i]->parameters.async && !add_name(names, scripts[i]->name)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static char *catalogue(xz_script_t *const *scripts, size_t count)
+{
+    cJSON *list = cJSON_CreateArray();
+    bool ok = list != NULL;
+    for (size_t i = 0; ok && i < sizeof(commands) / sizeof(commands[0]); ++i) {
+        cJSON *schema = tool_schema(list, commands[i].name, commands[i].description);
+        const char *type = !strcmp(commands[i].arg, "text") ? "string" : "integer";
+        ok = property(schema, commands[i].arg, type, NULL, commands[i].required) != NULL;
+    }
+    for (size_t i = 0; ok && i < count; ++i) {
+        ok = describe_script(list, scripts[i]);
+    }
+    char *json = ok && describe_async(list, scripts, count) ? cJSON_PrintUnformatted(list) : NULL;
+    cJSON_Delete(list);
+    return json;
+}
+
+static int compare_parameters(const void *a, const void *b)
+{
+    return strcmp(((const xz_parameter_t *)a)->name, ((const xz_parameter_t *)b)->name);
+}
+
+static esp_err_t publish_locked(claw_xiaozhi_handle_t s, xz_script_t *script)
+{
+    if (s->running || s->draining) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    size_t i = 0;
+    while (i < s->script_count && strcmp(s->scripts[i]->name, script->name)) {
+        ++i;
+    }
+    if (i == XZ_TOOL_LIMIT) {
+        return ESP_ERR_NO_MEM;
+    }
+    xz_script_t *next[XZ_TOOL_LIMIT];
+    memcpy(next, s->scripts, sizeof(next));
+    next[i] = script;
+    size_t count = s->script_count + (i == s->script_count);
+    char *json = catalogue(next, count);
+    if (!json) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (strlen(json) > XZ_CATALOGUE_BYTES) {
+        cJSON_free(json);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    // Brokers can cache discovery for the lifetime of the MQTT connection.
+    if (s->status.mqtt_connected && (!s->tools_json || strcmp(s->tools_json, json))) {
+        s->refresh_tools = true;
+        xSemaphoreGive(s->wake);
+    }
+    cJSON_free(s->tools_json);
+    s->tools_json = json;
+    free(s->scripts[i]);
+    s->scripts[i] = script;
+    s->script_count = count;
+    return ESP_OK;
+}
+
+esp_err_t xz_script_register(claw_xiaozhi_handle_t s, const char *name, const char *desc, const char *path,
+                             uint32_t ms, const xz_parameters_t *params)
+{
+    if (!s || !name || !identifier(name) || xz_builtin_name(name, strlen(name)) || !desc || !*desc ||
+            !path || *path != '/' || !ms || ms > XZ_TOOL_MAX_TIMEOUT_MS || (params && params->count > XZ_PARAM_LIMIT)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xz_script_t *script = calloc(1, sizeof(*script));
+    if (!script) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (strlcpy(script->name, name, sizeof(script->name)) >= sizeof(script->name) ||
+            strlcpy(script->description, desc, sizeof(script->description)) >= sizeof(script->description) ||
+            strlcpy(script->path, path, sizeof(script->path)) >= sizeof(script->path)) {
+        free(script);
+        return ESP_ERR_INVALID_ARG;
+    }
+    script->timeout_ms = ms;
+    if (params) {
+        script->strict = true;
+        script->parameters = *params;
+        xz_parameter_t *fields = script->parameters.fields;
+        qsort(fields, params->count, sizeof(*fields), compare_parameters);
+        for (size_t i = 0; i < params->count; ++i) {
+            if (!identifier(fields[i].name) || !matches(fields[i].type, NULL) || !*fields[i].description ||
+                    (i && !strcmp(fields[i - 1].name, fields[i].name))) {
+                free(script);
+                return ESP_ERR_INVALID_ARG;
+            }
+        }
+    }
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    esp_err_t err = publish_locked(s, script);
+    xSemaphoreGive(s->mutex);
+    if (err != ESP_OK) {
+        free(script);
+    }
+    return err;
+}
+
+esp_err_t claw_xiaozhi_register_script(claw_xiaozhi_handle_t s, const char *name, const char *desc, const char *path, uint32_t ms)
+{
+    return xz_script_register(s, name, desc, path, ms, NULL);
+}
+
+void xz_scripts_free(claw_xiaozhi_handle_t s)
+{
+    for (size_t i = 0; i < s->script_count; ++i) {
+        free(s->scripts[i]);
+    }
+    cJSON_free(s->tools_json);
+}
