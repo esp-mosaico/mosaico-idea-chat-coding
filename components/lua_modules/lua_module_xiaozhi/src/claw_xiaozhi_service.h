@@ -26,6 +26,8 @@ typedef struct {
     char transport_error[128];
     esp_err_t error;
     uint32_t generation, sent_frames, played_frames, lua_calls, agent_calls;
+    uint32_t agent_hint_id; /*!< Last task number sent as a prompt in this conversation, or zero. */
+    bool agent_hint_read;  /*!< A terminal MCP reply for that prompt was sent during its turn. */
     bool mqtt_connected; /*!< The service has an open MQTT control connection. */
 } claw_xiaozhi_status_t;
 

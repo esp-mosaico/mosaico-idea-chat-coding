@@ -9,8 +9,8 @@
 #include "audio_hub.h"
 #include "esp_opus_dec.h"
 #include "esp_opus_enc.h"
+#include "xiaozhi_quiet.h"
 
-#define INPUT_SAMPLES (XZ_INPUT_HZ * XZ_FRAME_MS / 1000)
 #define OPUS_MAX_FRAME_MS 120
 #define MAX_OUTPUT_RATE 48000
 
@@ -18,7 +18,8 @@ struct xz_audio {
     audio_capture_sub_handle_t input;
     audio_mixer_track_handle_t output;
     void *encoder, *decoder;
-    int16_t input_pcm[INPUT_SAMPLES];
+    int16_t input_pcm[XZ_INPUT_SAMPLES];
+    xz_quiet_t quiet;
     size_t buffered, output_samples;
     uint8_t output_channels;
     uint8_t *encoded;
@@ -120,18 +121,20 @@ esp_err_t xz_audio_open(xz_audio_t *out)
 void xz_audio_clear_input(xz_audio_t a)
 {
     a->buffered = 0;
+    memset(&a->quiet, 0, sizeof(a->quiet));
     audio_capture_sub_flush(a->input);
 }
 
-esp_err_t xz_audio_capture(xz_audio_t a, xz_transport_t t, bool *sent)
+esp_err_t xz_audio_capture(xz_audio_t a, xz_transport_t t, bool *sent, bool *quiet)
 {
-    *sent = false;
+    *sent = *quiet = false;
     uint8_t *pcm = (uint8_t *)a->input_pcm;
     a->buffered += audio_capture_sub_read(a->input, pcm + a->buffered, sizeof(a->input_pcm) - a->buffered, 0);
     if (a->buffered < sizeof(a->input_pcm)) {
         return ESP_OK;
     }
     a->buffered = 0;
+    *quiet = xz_quiet_frame(&a->quiet, a->input_pcm);
     esp_audio_enc_in_frame_t input = {.buffer = pcm, .len = sizeof(a->input_pcm)};
     esp_audio_enc_out_frame_t output = {.buffer = a->encoded, .len = a->capacity};
     if (esp_opus_enc_process(a->encoder, &input, &output) != ESP_AUDIO_ERR_OK || output.encoded_bytes > XZ_OPUS_BYTES) {

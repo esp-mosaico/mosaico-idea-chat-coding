@@ -51,7 +51,7 @@ static int status(lua_State *L)
             return result(L, err);
         }
     }
-    lua_createtable(L, 0, 9);
+    lua_createtable(L, 0, 11);
     lua_pushstring(L, snap.state); lua_setfield(L, -2, "state");
     lua_pushboolean(L, snap.mqtt_connected); lua_setfield(L, -2, "mqtt_connected");
     lua_pushstring(L, esp_err_to_name(snap.error)); lua_setfield(L, -2, "error");
@@ -62,17 +62,69 @@ static int status(lua_State *L)
     lua_pushinteger(L, snap.sent_frames); lua_setfield(L, -2, "sent_frames");
     lua_pushinteger(L, snap.played_frames); lua_setfield(L, -2, "played_frames");
     lua_pushinteger(L, snap.agent_calls); lua_setfield(L, -2, "agent_calls");
+    lua_pushinteger(L, snap.agent_hint_id); lua_setfield(L, -2, "agent_hint_id");
+    lua_pushboolean(L, snap.agent_hint_read); lua_setfield(L, -2, "agent_hint_read");
     lua_pushinteger(L, snap.lua_calls); lua_setfield(L, -2, "lua_calls");
     return 1;
 }
 
-static const char *string_field(lua_State *L, const char *key)
+static const char *string_at(lua_State *L, int index)
 {
-    lua_getfield(L, 1, key);
     size_t n;
-    const char *value = luaL_checklstring(L, -1, &n);
+    luaL_checktype(L, index, LUA_TSTRING);
+    const char *value = lua_tolstring(L, index, &n);
     luaL_argcheck(L, n && n == strlen(value), 1, "expected a nonempty string");
     return value;
+}
+
+static const char *string_field(lua_State *L, int index, const char *key)
+{
+    lua_getfield(L, index, key);
+    return string_at(L, -1);
+}
+
+static bool flag(lua_State *L, int index, const char *key)
+{
+    lua_getfield(L, index, key);
+    luaL_argcheck(L, lua_isnil(L, -1) || lua_isboolean(L, -1), 1, "expected a boolean");
+    bool value = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    return value;
+}
+
+// Stage declarations in VM-owned memory before acquiring a service lease.
+static xz_parameters_t *parameters(lua_State *L)
+{
+    bool async = flag(L, 1, "async");
+    lua_getfield(L, 1, "parameters");
+    if (lua_isnil(L, -1) && !async) {
+        return NULL;
+    }
+    int table = lua_gettop(L);
+    xz_parameters_t *params = lua_newuserdatauv(L, sizeof(*params), 0);
+    memset(params, 0, sizeof(*params));
+    params->async = async;
+    if (lua_isnil(L, table)) {
+        return params;
+    }
+    luaL_checktype(L, table, LUA_TTABLE);
+    lua_pushnil(L);
+    while (lua_next(L, table)) {
+        luaL_argcheck(L, params->count < XZ_PARAM_LIMIT, 1, "too many script parameters");
+        xz_parameter_t *p = &params->fields[params->count++];
+        int spec = lua_gettop(L);
+        luaL_checktype(L, spec, LUA_TTABLE);
+        const char *name = string_at(L, spec - 1);
+        const char *type = string_field(L, spec, "type");
+        const char *desc = string_field(L, spec, "description");
+        p->required = flag(L, spec, "required");
+        luaL_argcheck(L, strlcpy(p->name, name, sizeof(p->name)) < sizeof(p->name) &&
+                      strlcpy(p->type, type, sizeof(p->type)) < sizeof(p->type) &&
+                      strlcpy(p->description, desc, sizeof(p->description)) < sizeof(p->description),
+                      1, "script parameter declaration too long");
+        lua_settop(L, spec - 1);
+    }
+    return params;
 }
 
 static int register_script(lua_State *L)
@@ -82,12 +134,13 @@ static int register_script(lua_State *L)
         return claw_lua_module_error(L, "not_allowed", "Device tool registration requires a local configuration script");
     }
     luaL_checktype(L, 1, LUA_TTABLE);
-    const char *name = string_field(L, "name");
-    const char *description = string_field(L, "description");
-    const char *path = string_field(L, "path");
+    const char *name = string_field(L, 1, "name");
+    const char *description = string_field(L, 1, "description");
+    const char *path = string_field(L, 1, "path");
     lua_getfield(L, 1, "timeout_ms");
     lua_Integer timeout = luaL_optinteger(L, -1, XZ_TOOL_TIMEOUT_MS);
-    luaL_argcheck(L, timeout > 0 && timeout <= 120000, 1, "invalid timeout_ms");
+    luaL_argcheck(L, timeout > 0 && timeout <= XZ_TOOL_MAX_TIMEOUT_MS, 1, "invalid timeout_ms");
+    const xz_parameters_t *params = parameters(L);
     if (!claw_lua_runtime_path_access(L, path, false, false)) {
         return claw_lua_module_error(L, "invalid_path", "Script must be readable under a configured script root");
     }
@@ -96,7 +149,7 @@ static int register_script(lua_State *L)
     if (!s) {
         return claw_lua_module_error(L, "unavailable", "Xiaozhi voice is disabled");
     }
-    esp_err_t err = claw_xiaozhi_register_script(s, name, description, path, (uint32_t)timeout);
+    esp_err_t err = xz_script_register(s, name, description, path, (uint32_t)timeout, params);
     claw_service_ref_release(ref);
     return result(L, err);
 }

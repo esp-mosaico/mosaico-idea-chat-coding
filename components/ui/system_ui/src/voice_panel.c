@@ -397,10 +397,10 @@ static const char *tool_caption(const char *name)
     if (!strcmp(name, "ask_agent")) {
         return "ESP-Claw Agent";
     }
-    if (!strcmp(name, "get_agent_result")) {
+    if (!strcmp(name, "get_agent_result") || !strcmp(name, "get_lua_result")) {
         return caption("查询任务", "Get result");
     }
-    if (!strcmp(name, "cancel_agent_task")) {
+    if (!strcmp(name, "cancel_agent_task") || !strcmp(name, "cancel_lua_task")) {
         return caption("取消任务", "Cancel task");
     }
     if (!strcmp(name, "read_device_status")) {
@@ -776,7 +776,7 @@ static bool handle_request(system_ui_voice_panel_handle_t p, const system_ui_voi
             return false;
         }
         p->request = VOICE_REQUEST_NONE;
-        // Keep reading the same generation, including replies and Agent results
+        // Keep reading the same generation, including replies and task results
         // published after the microphone closes.
         p->frame.phase = p->generation ? SYSTEM_UI_VOICE_STOPPING : SYSTEM_UI_VOICE_ENDED;
         if (!p->generation) {

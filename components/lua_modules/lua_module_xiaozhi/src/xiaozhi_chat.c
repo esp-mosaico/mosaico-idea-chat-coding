@@ -17,7 +17,7 @@ typedef struct {
     claw_service_ref_handle_t ref;
     uint32_t owned, generation, cursor;
     xz_turn_t row;
-    xz_agent_result_t task;
+    xz_task_result_t task;
 } chat_view_t;
 
 static xz_turn_t *slot(xz_chat_t *chat, uint32_t id)
@@ -58,11 +58,15 @@ static bool tool_marker(claw_xiaozhi_handle_t s, const char *text)
         return false;
     }
     text += 2;
-    if (!strcmp(text, XZ_ASK_AGENT "...") || !strcmp(text, XZ_GET_AGENT "...") || !strcmp(text, XZ_CANCEL_AGENT "...")) {
+    size_t len = strlen(text);
+    if (len < 3 || strcmp(text + len - 3, "...")) {
+        return false;
+    }
+    if (xz_builtin_name(text, len - 3)) {
         return true;
     }
     for (size_t i = 0; i < s->script_count; ++i) {
-        const char *name = s->scripts[i].name;
+        const char *name = s->scripts[i]->name;
         size_t n = strlen(name);
         if (!strncmp(text, name, n) && !strcmp(text + n, "...")) {
             return true;
@@ -71,18 +75,30 @@ static bool tool_marker(claw_xiaozhi_handle_t s, const char *text)
     return false;
 }
 
-void xz_chat_text(claw_xiaozhi_handle_t s, bool user, const char *text)
+// A device prompt starts a separate reply without a user bubble.
+void xz_chat_begin(claw_xiaozhi_handle_t s, const char *utterance)
+{
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    if (s->chat) {
+        xz_turn_t *row = current(s->chat, true);
+        s->chat->waiting = true;
+        if (utterance) {
+            append_text(row->user, sizeof(row->user), utterance);
+        }
+    }
+    xSemaphoreGive(s->mutex);
+}
+
+void xz_chat_reply(claw_xiaozhi_handle_t s, const char *text)
 {
     if (!text || !*text) {
         return;
     }
     xSemaphoreTake(s->mutex, portMAX_DELAY);
-    if (s->chat && (user || !tool_marker(s, text))) {
-        xz_turn_t *row = current(s->chat, user);
-        s->chat->waiting = user;
-        if (user) {
-            append_text(row->user, sizeof(row->user), text);
-        } else if (!row->reply_full) {
+    if (s->chat && !tool_marker(s, text)) {
+        xz_turn_t *row = current(s->chat, false);
+        s->chat->waiting = false;
+        if (!row->reply_full) {
             row->reply_full = append_text(row->reply, sizeof(row->reply), text);
         }
     }
@@ -173,12 +189,12 @@ esp_err_t claw_xiaozhi_try_read(claw_xiaozhi_handle_t s, uint32_t generation, ui
             out->tool_phase = row->phase;
         }
     }
-    const xz_agent_result_t *r = xz_agent_background_locked(s);
+    const xz_task_result_t *r = xz_task_background_locked(s);
     if (r) {
         out->background_task = r->id;
-        out->task_phase = xz_agent_phase_name(r->phase);
+        out->task_phase = xz_task_phase_name(r->phase);
     }
-    if (!r || r->phase < XZ_AGENT_DONE) {
+    if (!r || r->phase < XZ_TASK_DONE) {
         text->result[0] = 0;
     } else if (text->completed_task != r->id) {
         text->result[0] = 0;
@@ -257,7 +273,7 @@ static int poll_view(lua_State *L)
         if (status.generation != v->generation) {
             v->task.id = 0;
         }
-        task_changed = xz_agent_view_locked(s, &v->task);
+        task_changed = xz_task_view_locked(s, &v->task);
         const xz_chat_t *chat = s->chat;
         unavailable = s->running && !chat;
         if (chat && chat->latest) {
@@ -293,7 +309,7 @@ static int poll_view(lua_State *L)
         if (v->task.id) {
             lua_createtable(L, 0, 3);
             lua_pushinteger(L, v->task.id); lua_setfield(L, -2, "id");
-            field(L, "phase", xz_agent_phase_name(v->task.phase));
+            field(L, "phase", xz_task_phase_name(v->task.phase));
             field(L, "result", v->task.text);
             memset(v->task.text, 0, sizeof(v->task.text));
         } else {

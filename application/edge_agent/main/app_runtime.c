@@ -498,6 +498,8 @@ static void voice_status_json(void *ctx, cJSON *json)
     cJSON_AddNumberToObject(json, "played_frames", status.played_frames);
     cJSON_AddNumberToObject(json, "lua_calls", status.lua_calls);
     cJSON_AddNumberToObject(json, "agent_calls", status.agent_calls);
+    cJSON_AddNumberToObject(json, "agent_hint_id", status.agent_hint_id);
+    cJSON_AddBoolToObject(json, "agent_hint_read", status.agent_hint_read);
 }
 static esp_err_t voice_control(void *ctx, bool start)
 {

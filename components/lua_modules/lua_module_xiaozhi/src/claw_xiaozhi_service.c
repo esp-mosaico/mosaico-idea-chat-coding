@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "xiaozhi_internal.h"
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include "claw_task.h"
@@ -14,6 +13,7 @@
 #include "esp_netif.h"
 #include "esp_wifi.h"
 
+#define XZ_STATUS_TIMEOUT_MS 5000
 #define XZ_CONNECT_MS 25000
 #define XZ_IDLE_MS 120000
 #define XZ_DRAIN_MS 10000
@@ -47,7 +47,7 @@ typedef struct {
     // The conversation worker owns these packets until playback or teardown.
     xz_packet_t *play[XZ_PLAY_SLOTS];
     unsigned head, queued;
-    bool joined, listening, finished, udp_audio;
+    bool joined, listening, awaiting_reply, finished, udp_audio;
 } conversation_t;
 
 void xz_state(claw_xiaozhi_handle_t s, const char *state, esp_err_t error)
@@ -101,6 +101,8 @@ static esp_err_t listen(conversation_t *c)
     cJSON_Delete(json);
     if (err == ESP_OK) {
         c->listening = true;
+        c->awaiting_reply = false;
+        xz_tools_on_listen(c->tools);
         xz_audio_clear_input(c->audio);
         xz_state(c->owner, "listening", ESP_OK);
     }
@@ -203,7 +205,11 @@ static esp_err_t received(conversation_t *c, const cJSON *msg)
     if (!strcmp(type, "goodbye")) {
         c->finished = true;
     } else if (!strcmp(type, "stt")) {
-        xz_chat_text(c->owner, true, xz_string(msg, "text"));
+        const char *text = xz_string(msg, "text");
+        if (text && *text) {
+            c->awaiting_reply = true;
+            xz_chat_begin(c->owner, xz_tools_hint_echo(c->tools, text) ? NULL : text);
+        }
     } else if (!strcmp(type, "tts")) {
         const char *state = xz_string(msg, "state");
         if (state && !strcmp(state, "start")) {
@@ -211,7 +217,7 @@ static esp_err_t received(conversation_t *c, const cJSON *msg)
             c->listening = false;
             xz_state(c->owner, "speaking", ESP_OK);
         } else if (state && !strcmp(state, "sentence_start")) {
-            xz_chat_text(c->owner, false, xz_string(msg, "text"));
+            xz_chat_reply(c->owner, xz_string(msg, "text"));
         } else if (state && !strcmp(state, "stop") && !c->listening) {
             if (!c->udp_audio) {
                 return finish_playback(c);
@@ -294,8 +300,11 @@ static esp_err_t run_conversation(conversation_t *c, const xz_endpoint_t *ep)
             err = xz_tools_poll(c->tools, c->net);
         }
         if (err == ESP_OK && c->listening && !c->finished && !atomic_load(&c->owner->ending)) {
-            bool sent = false;
-            err = xz_audio_capture(c->audio, c->net, &sent);
+            bool sent, quiet;
+            err = xz_audio_capture(c->audio, c->net, &sent, &quiet);
+            if (err == ESP_OK && quiet && !c->awaiting_reply) {
+                xz_tools_on_quiet(c->tools, c->net, c->session);
+            }
             if (sent) {
                 xSemaphoreTake(c->owner->mutex, portMAX_DELAY);
                 ++c->owner->status.sent_frames;
@@ -523,45 +532,6 @@ static void worker(void *ctx)
     claw_task_delete(NULL);
 }
 
-esp_err_t claw_xiaozhi_register_script(claw_xiaozhi_handle_t s, const char *name, const char *desc, const char *path, uint32_t ms)
-{
-    if (!s || !name || !*name || !desc || !*desc || !path || *path != '/' || !ms || ms > 120000 ||
-            strlen(name) >= XZ_TOOL_NAME || strlen(path) >= CLAW_LUA_JOB_PATH_SIZE || strlen(desc) >= sizeof(s->scripts[0].description) ||
-            !strcmp(name, XZ_ASK_AGENT) || !strcmp(name, XZ_GET_AGENT) || !strcmp(name, XZ_CANCEL_AGENT)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    for (const char *p = name; *p; ++p) {
-        if (!isalnum((unsigned char) * p) && *p != '_' && *p != '.' && *p != '-') {
-            return ESP_ERR_INVALID_ARG;
-        }
-    }
-    xSemaphoreTake(s->mutex, portMAX_DELAY);
-    esp_err_t err = ESP_OK;
-    size_t i = 0;
-    for (; i < s->script_count && strcmp(s->scripts[i].name, name); ++i) {}
-    if (s->running || s->draining) {
-        err = ESP_ERR_INVALID_STATE;
-    } else if (i == XZ_TOOL_LIMIT) {
-        err = ESP_ERR_NO_MEM;
-    } else {
-        xz_script_t *script = &s->scripts[i];
-        // Brokers may request the catalogue only once per control connection.
-        if (s->status.mqtt_connected && (i == s->script_count || strcmp(script->description, desc))) {
-            s->refresh_tools = true;
-            xSemaphoreGive(s->wake);
-        }
-        strcpy(script->name, name);
-        strcpy(script->description, desc);
-        strcpy(script->path, path);
-        script->timeout_ms = ms;
-        if (i == s->script_count) {
-            ++s->script_count;
-        }
-    }
-    xSemaphoreGive(s->mutex);
-    return err;
-}
-
 esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_handle_t *out)
 {
     if (!cfg || !cfg->lua || !cfg->agent || !cfg->status_script || !cfg->board || strlen(cfg->board) >= sizeof(((claw_xiaozhi_handle_t)0)->board) || !out) {
@@ -587,7 +557,12 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
         s->worker_stack_in_psram = cfg->worker_stack_in_psram;
         strcpy(s->board, cfg->board);
         strcpy(s->status.state, "disabled");
-        err = claw_xiaozhi_register_script(s, "read_device_status", "Read this device's chip, firmware and uptime.", cfg->status_script, 5000);
+        static const xz_parameters_t status_params = {
+            .async = true, .count = 1,
+            .fields = {{.name = "include_memory", .type = "boolean", .description = "设为 true 时附带内存使用情况，默认 false。"}}
+        };
+        err = xz_script_register(s, "read_device_status", "读取本机芯片、固件、重启原因和运行时间。", cfg->status_script,
+                                 XZ_STATUS_TIMEOUT_MS, &status_params);
     }
     if (err != ESP_OK) {
         if (s->ref) {
@@ -735,7 +710,7 @@ esp_err_t claw_xiaozhi_stop(claw_xiaozhi_handle_t s, uint32_t ms)
     xSemaphoreTake(s->mutex, portMAX_DELAY);
     s->enabled = false;
     s->draining = true;
-    xz_agent_cancel_locked(s->jobs[0]);
+    xz_tasks_cancel_locked(s);
     atomic_store(&s->ending, true);
     bool live = s->worker_live;
     strcpy(s->status.state, live ? "stopping" : "disabled");
@@ -749,7 +724,7 @@ esp_err_t claw_xiaozhi_stop(claw_xiaozhi_handle_t s, uint32_t ms)
     if (live && !xSemaphoreTake(s->done, pdMS_TO_TICKS(remain > 0 ? (uint32_t)((remain + 999) / 1000) : 0))) {
         return ESP_ERR_TIMEOUT;
     }
-    err = xz_agent_stop(s, deadline);
+    err = xz_tasks_stop(s, deadline);
     if (err != ESP_OK) {
         return err;
     }
@@ -820,6 +795,7 @@ esp_err_t claw_xiaozhi_delete(claw_xiaozhi_handle_t s)
     if (err != ESP_OK) {
         return err;
     }
+    xz_scripts_free(s);
     vSemaphoreDelete(s->done);
     vSemaphoreDelete(s->wake);
     vSemaphoreDelete(s->mutex);

@@ -18,6 +18,9 @@
 #define XZ_TOOL_LIMIT 8
 #define XZ_TOOL_NAME CLAW_XIAOZHI_TOOL_NAME
 #define XZ_TOOL_TIMEOUT_MS 15000
+#define XZ_TOOL_MAX_TIMEOUT_MS 120000
+#define XZ_PARAM_LIMIT 6
+#define XZ_RPC_ID_BYTES 128
 #define XZ_SESSION_BYTES 128
 #define XZ_IO_MS 3000
 #define XZ_NETWORK_TIMEOUT_MS 10000
@@ -29,20 +32,28 @@
 #define XZ_ASK_AGENT "ask_agent"
 #define XZ_GET_AGENT "get_agent_result"
 #define XZ_CANCEL_AGENT "cancel_agent_task"
-#define XZ_AGENT_HISTORY 4
+#define XZ_RUN_LUA "run_lua_async"
+#define XZ_GET_LUA "get_lua_result"
+#define XZ_CANCEL_LUA "cancel_lua_task"
+#define XZ_TASK_HISTORY 4
 #define XZ_AGENT_INLINE_MS 3000
+#define XZ_AGENT_HINT_MS 60000
+#define XZ_AGENT_HINT "agent done"
+
+typedef enum { XZ_AGENT, XZ_LUA, XZ_TASK_KINDS } xz_task_kind_t;
 
 typedef enum {
-    XZ_AGENT_RUNNING, XZ_AGENT_CANCELLING, XZ_AGENT_DONE, XZ_AGENT_FAILED, XZ_AGENT_TIMEOUT, XZ_AGENT_CANCELLED
-} xz_agent_phase_t;
+    XZ_TASK_RUNNING, XZ_TASK_CANCELLING, XZ_TASK_DONE, XZ_TASK_FAILED, XZ_TASK_TIMEOUT, XZ_TASK_CANCELLED
+} xz_task_phase_t;
 
 typedef struct {
     uint32_t id;
-    xz_agent_phase_t phase;
+    xz_task_phase_t phase;
+    char script[XZ_TOOL_NAME]; // Registered Lua name, empty for Agent tasks.
     char text[XZ_TOOL_RESULT_BYTES];
-} xz_agent_result_t;
+} xz_task_result_t;
 
-typedef struct xz_agent_job *xz_agent_job_t;
+typedef struct xz_task *xz_task_t;
 
 typedef struct {
     uint32_t id, revision;
@@ -58,8 +69,21 @@ typedef struct {
 } xz_chat_t;
 
 typedef struct {
+    char name[32], type[sizeof("boolean")], description[96];
+    bool required;
+} xz_parameter_t;
+
+typedef struct {
+    bool async;
+    size_t count;
+    xz_parameter_t fields[XZ_PARAM_LIMIT];
+} xz_parameters_t;
+
+typedef struct {
     char name[XZ_TOOL_NAME], description[160], path[CLAW_LUA_JOB_PATH_SIZE];
     uint32_t timeout_ms;
+    bool strict;
+    xz_parameters_t parameters;
 } xz_script_t;
 
 struct claw_xiaozhi_service {
@@ -76,10 +100,11 @@ struct claw_xiaozhi_service {
     claw_lua_runtime_handle_t lua;
     agent_host_handle_t agent;
     uint32_t last_task_id;
-    xz_agent_job_t jobs[XZ_AGENT_HISTORY]; // Newest first. Only jobs[0] can be active.
+    xz_task_t jobs[XZ_TASK_KINDS][XZ_TASK_HISTORY]; // Newest first, one active job per kind.
     char board[80];
-    xz_script_t scripts[XZ_TOOL_LIMIT];
+    xz_script_t *scripts[XZ_TOOL_LIMIT]; // Frozen during a conversation.
     size_t script_count;
+    char *tools_json; // Owned tools/list array, published with scripts under mutex.
 };
 
 typedef struct {
@@ -105,7 +130,8 @@ void xz_state(claw_xiaozhi_handle_t s, const char *state, esp_err_t error);
 void xz_activation(claw_xiaozhi_handle_t s, const char *code);
 esp_err_t xz_start(claw_xiaozhi_handle_t s, uint32_t *owned_generation);
 esp_err_t xz_end(claw_xiaozhi_handle_t s, uint32_t generation);
-void xz_chat_text(claw_xiaozhi_handle_t s, bool user, const char *text);
+void xz_chat_begin(claw_xiaozhi_handle_t s, const char *utterance);
+void xz_chat_reply(claw_xiaozhi_handle_t s, const char *text);
 uint32_t xz_chat_tool(claw_xiaozhi_handle_t s, const char *name, const char *phase);
 void xz_chat_complete(claw_xiaozhi_handle_t s, uint32_t turn, const char *phase);
 int xz_open_chat(lua_State *L);
@@ -121,7 +147,7 @@ esp_err_t xz_transport_hello(xz_transport_t t, const cJSON *hello);
 esp_err_t xz_transport_poll(xz_transport_t t, xz_packet_t **out, uint32_t wait_ms);
 esp_err_t xz_audio_open(xz_audio_t *out);
 void xz_audio_close(xz_audio_t a);
-esp_err_t xz_audio_capture(xz_audio_t a, xz_transport_t t, bool *sent);
+esp_err_t xz_audio_capture(xz_audio_t a, xz_transport_t t, bool *sent, bool *quiet);
 // With wait=false, defer decoding until a nominal frame fits in the mixer.
 esp_err_t xz_audio_play(xz_audio_t a, uint8_t *packet, size_t bytes, bool wait);
 esp_err_t xz_audio_drain(xz_audio_t a);
@@ -131,14 +157,28 @@ void xz_tools_close(xz_tools_t t);
 esp_err_t xz_tools_message(xz_tools_t t, xz_transport_t net, const char *session, const cJSON *rpc);
 esp_err_t xz_tools_discovery(claw_xiaozhi_handle_t owner, xz_transport_t net, const cJSON *msg);
 esp_err_t xz_tools_poll(xz_tools_t t, xz_transport_t net);
-const char *xz_agent_phase_name(xz_agent_phase_t phase);
-esp_err_t xz_agent_submit(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc, const char *text, uint32_t *id);
-esp_err_t xz_agent_get(claw_xiaozhi_handle_t s, uint32_t id, bool cancel, xz_agent_result_t *out);
-void xz_agent_detach(claw_xiaozhi_handle_t s, uint32_t id);
-bool xz_agent_view_locked(claw_xiaozhi_handle_t s, xz_agent_result_t *view);
-const xz_agent_result_t *xz_agent_background_locked(claw_xiaozhi_handle_t s);
-void xz_agent_cancel_locked(xz_agent_job_t job);
-esp_err_t xz_agent_stop(claw_xiaozhi_handle_t s, int64_t deadline);
+// The conversation worker owns the hint turn, including the transport writes.
+void xz_tools_on_listen(xz_tools_t t);
+void xz_tools_on_quiet(xz_tools_t t, xz_transport_t net, const char *session);
+bool xz_tools_hint_echo(xz_tools_t t, const char *text);
+esp_err_t xz_script_register(claw_xiaozhi_handle_t s, const char *name, const char *description, const char *path,
+                             uint32_t timeout_ms, const xz_parameters_t *parameters);
+void xz_scripts_free(claw_xiaozhi_handle_t s);
+bool xz_script_accepts(const xz_script_t *script, const cJSON *args);
+bool xz_builtin_name(const char *name, size_t length);
+const char *xz_task_phase_name(xz_task_phase_t phase);
+// A registered script takes JSON arguments. NULL selects the Agent and takes prompt text.
+esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc,
+                         const xz_script_t *script, const char *input, uint32_t *id);
+esp_err_t xz_task_get(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id, bool cancel, xz_task_result_t *out);
+xz_task_phase_t xz_lua_result(const claw_lua_job_snapshot_t *snap, esp_err_t err, char text[XZ_TOOL_RESULT_BYTES]);
+void xz_agent_detach(claw_xiaozhi_handle_t s, uint32_t id, bool receipted);
+void xz_agent_dismiss_hint(claw_xiaozhi_handle_t s, uint32_t id);
+uint32_t xz_agent_take_hint(claw_xiaozhi_handle_t s, const char *session);
+bool xz_task_view_locked(claw_xiaozhi_handle_t s, xz_task_result_t *view);
+const xz_task_result_t *xz_task_background_locked(claw_xiaozhi_handle_t s);
+void xz_tasks_cancel_locked(claw_xiaozhi_handle_t s);
+esp_err_t xz_tasks_stop(claw_xiaozhi_handle_t s, int64_t deadline);
 static inline bool xz_same_id(const cJSON *a, const cJSON *b)
 {
     if (cJSON_IsNumber(a) && cJSON_IsNumber(b)) {

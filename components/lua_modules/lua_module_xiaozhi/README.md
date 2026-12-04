@@ -15,7 +15,7 @@ return voice.status()
 | `end_conversation()` | Requests session shutdown. Poll `status().state` for `ready`. A healthy MQTT connection stays open. |
 | `status()` | Returns state, error, generation, uploaded and played Opus frame counts, and accepted Lua and Agent call counts for the session. `mqtt_connected` indicates an open MQTT control connection independently of the conversation state. A transport failure can also include `transport_error` with the protocol, TLS, socket and broker response codes. |
 | `open_chat()` | Opens an independent subtitle reader for the root job of a foreground App. Use a Lua `<close>` variable. |
-| `register_script({name, description, path, timeout_ms})` | Exposes a local file as a device MCP tool. A trusted console, service or Router script can register it while voice is enabled and idle. Register application-specific tools again after a firmware restart. |
+| `register_script({name, description, path, timeout_ms, parameters, async})` | Registers or replaces a named device MCP tool. Only the first three fields are required. Returns `true` or `nil, {code,message}`. Invalid Lua argument types raise errors. |
 
 The default Router rule invokes `/system/router_scripts/xiaozhi_start.lua` for the `manual / voice / start` trigger. From the serial console, run `auto emit_trigger manual voice start {}`. For an existing custom ruleset, add that match and a `run_script` action in the Rules page. The device opens a microphone subscription and a speaker track for the conversation.
 
@@ -27,7 +27,54 @@ With `udp_probe` negotiated, authenticated PING/PONG messages check the audio pa
 
 For UDP replies, the worker buffers up to 48 compressed Opus packets, preferring PSRAM. Playback starts when three packets arrive, the 120 ms startup timer expires, or a stop arrives. The worker keeps receiving while the mixer makes room, and applies backpressure when the queue fills. It waits for the audio tail and queued playback before listening again. Ending the session locally discards queued packets.
 
-The cloud can discover tools while MQTT is idle. Changing the list of registered scripts or their descriptions refreshes the control connection. The built-in `read_device_status` tool and registered Lua scripts receive an `args` table and return a JSON-encodable inline result to the originating session. An unfinished script is cancelled when the conversation ends.
+## Lua tools
+
+Xiaozhi can discover tools while MQTT is idle and call them during a conversation. Calling a script by its registered tool name waits for its JSON result. Ending the conversation cancels an unfinished direct call. The built-in `read_device_status` reports the chip, firmware, reset reason and uptime. Its optional boolean `include_memory` defaults to `false`.
+
+| Device MCP tool | Inputs and behavior |
+| --- | --- |
+| `run_lua_async` | Takes a registered `script` name and an optional `args` object. Returns `task_id`, `script` and `status` immediately. A `running` receipt confirms acceptance. |
+| `get_lua_result` | Takes an optional integer `task_id`. Omit it to check the latest Lua task. A `done` receipt includes the script's JSON value in `result`. Failed tasks include an `error` message. |
+| `cancel_lua_task` | Requires a Lua `task_id`. Cancellation is cooperative. Check again if the status is `cancelling`. Prior side effects cannot be undone. |
+
+For example, Xiaozhi can call `run_lua_async` with `{"script":"read_device_status","args":{"include_memory":true}}`. The tool description lists each eligible script and its parameters. The device accepts only listed names. It never takes a script path or source code from this tool.
+
+One background Lua task can run alongside an Agent task and direct calls, subject to runtime capacity. It survives the end of the conversation or a lost connection. Check its status before resubmitting. The newest four Lua tasks remain in memory across conversations. Terminal states are `done`, `failed`, `timeout` and `cancelled`. Keep the serialized result within 4095 bytes and the runtime inline limit. A result too large to deliver can fail after the script has already performed its actions.
+
+### Register a script
+
+Save this file as `countdown.lua` in the DATA root on a device with the `time` module.
+
+```lua
+assert(args.seconds >= 1 and args.seconds <= 60, "expected 1 to 60 seconds")
+require("time").sleep_ms(args.seconds * 1000)
+return {elapsed = args.seconds}
+```
+
+Run the following from the local console, Router or a service script while voice is enabled and idle.
+
+```lua
+local storage = require("storage")
+return require("xiaozhi").register_script({
+    name = "countdown",
+    description = "按秒倒计时",
+    path = storage.join_path(storage.get_root_dir(), "countdown.lua"),
+    timeout_ms = 65000,
+    async = true,
+    parameters = {
+        seconds = {type = "integer", description = "时长，1 到 60 秒", required = true},
+    },
+})
+```
+
+Set `async=true` to also list the script under `run_lua_async`. Xiaozhi can then submit `{"script":"countdown","args":{"seconds":10}}`. Only the nested object becomes Lua's global `args`. The direct tool takes `{"seconds":10}`.
+
+- Declare up to six named inputs with `type`, `description` and optional `required=true`. Supported types are `string`, `boolean`, `integer` (signed 32-bit), `number`, `object` and `array`. Describe defaults, units and ranges. Apply defaults and validate ranges and nested values in the script.
+- Declared inputs are checked on both call paths. Missing required inputs, wrong types, unknown keys and duplicate keys are rejected before execution. With `async=true` and no declarations the script accepts no inputs. Omitting both `async` and `parameters` preserves the original direct call and its untyped arguments.
+- Use a trusted local file. Names accept letters, digits, underscores, dots and hyphens. Script names and descriptions allow 63 and 159 bytes respectively. Parameter names and descriptions allow 31 and 95 bytes. The timeout defaults to 15000 ms and must be 1–120000 ms.
+- Up to eight scripts, including the built-in, share the tool catalogue. An oversized catalogue is rejected without replacing the previous registration. Changes to the published tools refresh the MQTT connection. Register custom scripts again after reboot.
+
+## Agent tools
 
 The following device MCP tools use the configured ESP-Claw Agent.
 
@@ -35,13 +82,19 @@ The following device MCP tools use the configured ESP-Claw Agent.
 - `get_agent_result({task_id=...})` returns the task number, status and available result. Omit the number to read the latest task. The newest four tasks remain in device memory across voice sessions. The final text limit is 4095 bytes.
 - `cancel_agent_task({task_id=...})` requests cancellation of a specific task. A `cancelling` status can be checked again. Completed actions cannot be undone.
 
+After sending a `running` receipt, the device can prompt Xiaozhi to read the result of the latest Agent task. It waits for `done` or `failed`, playback to finish, and 1.2 seconds of quiet microphone input. Within 60 seconds of accepting the task, it attempts one `listen` message with `state="detect"` and `text="agent done N"` in the original voice session. The prompt carries only the task number. A terminal lookup, cancellation, a newer Agent task or the end of the session suppresses the prompt.
+
+The device accepts only `get_agent_result` for that number during the prompt turn. A new user utterance takes precedence. Automatic speech depends on the server accepting the prompt and the model calling the tool. If you hear no result, ask Xiaozhi to check the task or read it on the chat page. Background Lua tasks do not send prompts.
+
+In `xiaozhi.status()` and the `xiaozhi` object in `GET /api/status`, `agent_hint_id` is the most recent task number sent as a prompt in this conversation, or zero. `agent_hint_read` becomes true when the device answers a matching lookup during the prompt turn. Playback is tracked separately by `played_frames`. These fields reset when a new conversation starts.
+
 One Agent task can run for up to 5 minutes. Other voice turns and Lua tools can proceed after the receipt. Disabling voice or changing the discovery URL drains the connection and tasks and clears results. Task numbers and results are local to the running device and expire on reboot.
 
 ## Full-screen system chat
 
 With System UI, tap **小智** or **AI** on Home, swipe down from the middle of the top edge inside an LVGL App, or press the board's `button_ai` once. The full-screen page starts or joins the native session. Scroll through the latest 20 turns, tool status and the most recent detached task result. Tap **查看上文** to page up and **回到最新** to follow again. It uses no foreground Lua job. The underlying App keeps running.
 
-Tap **结束对话** or press the key during a conversation to end the displayed session, including a shared one. The page keeps your reading position and continues to show background results after the session ends. Tap **新对话** or press the key again to start a new session. The back arrow closes the page and ends only a session started by the page. Accepted Agent tasks keep running. These shortcuts work independently of Router rules.
+Tap **结束对话** or press the key during a conversation to end the displayed session, including a shared one. The page keeps your reading position and continues to show background results after the session ends. Tap **新对话** or press the key again to start a new session. The back arrow closes the page and ends only a session started by the page. Accepted background tasks keep running. These shortcuts work independently of Router rules.
 
 ## Foreground conversation
 
@@ -49,7 +102,7 @@ On an LVGL board, open **小智对话** from Launcher or call `require("app").st
 
 - `chat:start()` starts a session or attaches to the running one. A disabled service returns `nil, {code,message}`.
 - `chat:poll()` returns `state`, `error`, `generation`, `owned`, `waiting`, `unavailable`, `first`, `sequence`, `more` and optionally `turn`. Clear displayed rows on a generation change or when `first == 0`. Drop IDs below `first`. Replace each changed row by `turn.id`. Poll again while `more` is true. Readers can coalesce changes.
-- Each row contains `user` from STT, `reply` assembled from TTS sentence starts, and the most recent device `tool` and `phase` if present. Phases are `running`, `background`, `done`, `failed`, `timeout`, `rejected`, `cancelled` and `undelivered`. The ring stores no tool arguments.
+- Each row contains `user` from STT, `reply` assembled from TTS sentence starts, and the most recent device `tool` and `phase` if present. When the server echoes an Agent prompt, its reply starts a new row with an empty `user`. Phases are `running`, `background`, `done`, `failed`, `timeout`, `rejected`, `cancelled` and `undelivered`. The ring stores no tool arguments.
 - `chat:poll()` also reports `transport_error` on a transport failure. Its optional `task={id,phase,result}` updates the latest background task independently of subtitles. Clear the task on generation change or `task == false`. The App displays the result automatically. Ask Xiaozhi to check the task to hear it.
 - `chat:end_conversation()` requests shutdown of the last observed generation, including a shared session. `chat:close()`, scope exit or VM cancellation only stops a generation started by this reader.
 

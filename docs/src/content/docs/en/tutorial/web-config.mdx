@@ -199,7 +199,7 @@ Orange bubbles on the right show what you said. Replies, tool status and the lat
 
 Tap **结束对话** or press **AI** during a conversation to stop the voice session. The page keeps the messages and your reading position. Background task results continue to appear. Once **已结束** appears, tap **新对话** or press **AI** again to start a new conversation.
 
-Tap the back arrow at the top left to return to the previous view. If voice is still active, Back ends only a session started by this page. Accepted Agent tasks continue. The page intercepts touches and the bottom-edge exit gesture. The underlying App keeps running, so games and timers can advance. The chat page is unavailable while an App owns the display in exclusive RAW mode.
+Tap the back arrow at the top left to return to the previous view. If voice is still active, Back ends only a session started by this page. Accepted background tasks continue. The page intercepts touches and the bottom-edge exit gesture. The underlying App keeps running, so games and timers can advance. The chat page is unavailable while an App owns the display in exclusive RAW mode.
 
 You can also open the **小智对话** App from Launcher. Both views share the same subtitles in device memory. Starting another session or disabling voice clears the subtitles.
 
@@ -207,13 +207,21 @@ Returning to Launcher ends a session started by the App. If the Web UI or Router
 
 When Xiaozhi calls the ESP-Claw Agent, tasks completed within 3 seconds return their answer directly. Longer tasks return a number and run in the background. The chat page displays the most recent background result. Work can continue after you end the conversation, return to Launcher or lose the voice connection. Ask Xiaozhi to check the last task to hear its result, or give a task number to check or cancel. Cancellation cannot undo completed actions.
 
-One Agent task can run at a time for up to 5 minutes. You can continue chatting and use Lua tools while it runs in the background. The device keeps the latest four tasks in memory. Turning off voice, changing the bootstrap URL or restarting the device ends tasks and clears results.
+During the first 60 seconds after accepting a background Agent task, the device can prompt Xiaozhi once to check and read out the result. This requires the original conversation to still be open, the latest Agent task to have finished, and a quiet pause in listening. Only the task number is sent in the prompt. Automatic speech depends on Xiaozhi responding to it. If you hear nothing, you can still ask for the result by number.
+
+To check delivery, look in `xiaozhi.status()` or the `xiaozhi` object returned by `GET /api/status`. `agent_hint_id` is the last task number sent in a prompt, or zero. `agent_hint_read` becomes true when the device replies to the matching query during that turn. Playback is counted separately in `played_frames`. Starting a new conversation resets these fields.
+
+To run Lua in the background, try asking Xiaozhi to “read the device status in the background, including memory.” The `run_lua_async` tool description lists available scripts, their purpose, parameter names, types and which parameters are required. The built-in `read_device_status` accepts an optional boolean `include_memory` that defaults to `false`. A background call returns a task number immediately. Xiaozhi can use `get_lua_result` to check a specific number or the latest Lua task and `cancel_lua_task` to request cancellation by number.
+
+To add a script, call `xiaozhi.register_script` from the local console, Router or a service script while voice is enabled and idle. Set `async=true` and declare the inputs in `parameters`. The background tool accepts registered names only. It cannot take a file path or Lua source code. Calling a script by its own tool name waits for the result. Ending the conversation cancels an unfinished direct call. See the registration example in <LinkToSource relativePath="components/lua_modules/lua_module_xiaozhi/README.md" />.
+
+One Agent task and one background Lua task can run concurrently. Agent tasks can run for up to 5 minutes. Lua uses the registered timeout, up to 2 minutes. Background tasks can continue after the conversation ends or disconnects. The device keeps the latest four records of each kind in memory. Turning off voice, changing the bootstrap URL or restarting the device ends tasks and clears results. Register custom scripts again after reboot.
 
 To reduce audio latency, the device tries to suspend Wi-Fi power saving while opening the voice connection. This increases power use during the session. The device tries to restore the previous setting when the session ends.
 
 When a connection fails, the Services page shows the device error and any TLS, socket or server response codes reported by the transport. If both sides enabled UDP audio probes, `UDP probe timeout` means the device received no valid probe response after retries. Check the network and select **Start conversation** again.
 
-Firmware business entry points are fixed to `lua_exec`, `lua_run` and `lua_jobs`. Skills provide instructions and scripts without dynamically adding business tools.
+The local ESP-Claw Agent has three Lua tools, `lua_exec`, `lua_run` and `lua_jobs`. Registering scripts for Xiaozhi leaves that list unchanged.
 
 <LinkCard href="@lang/reference-lua/lua-modules" title="Lua Modules Reference" description="Learn details about Lua modules" />
 
