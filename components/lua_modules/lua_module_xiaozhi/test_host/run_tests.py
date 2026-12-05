@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise Xiaozhi MCP discovery and jobs with the production Lua runtime."""
+"""Exercise voice admission, MCP discovery and jobs with the production Lua runtime."""
 import os
 from pathlib import Path
 import subprocess
@@ -30,14 +30,17 @@ def main():
         sources = sorted(p for p in LUA.glob('*.c') if p.name not in ('lua.c', 'luac.c', 'onelua.c'))
         sources += [RUNTIME / 'src' / f'claw_lua_{name}.c' for name in
                     ('runtime', 'vm', 'stdlib', 'ipc', 'value', 'result', 'buffer', 'development')]
-        sources += [XZ / f'{name}.c' for name in ('claw_xiaozhi_service', 'lua_module_xiaozhi', 'xiaozhi_tasks',
+        sources += [XZ / f'{name}.c' for name in ('claw_xiaozhi_service', 'lua_module_xiaozhi', 'xiaozhi_tasks', 'xiaozhi_settings',
                                                    'xiaozhi_chat', 'xiaozhi_scripts', 'xiaozhi_tools', 'xiaozhi_sessions')]
         sources += [IM / name for name in ('claw_im_catalog.c', 'claw_im_gateway.c', 'claw_im_session_command.c')]
         sources += [COMPONENTS / 'foundation/claw_utils/src/claw_service_ref.c',
+                    COMPONENTS / 'foundation/settings/settings_schema.c',
                     COMPONENTS / 'foundation/claw_utils/src/claw_utils_file.c',
                     COMPONENTS / 'foundation/claw_hw_registry/src/claw_hw_registry.c',
-                    HOST / 'host_platform.c', HOST / 'host_sync.c', CJSON / 'cJSON.c', HERE / 'test_tools.c']
+                    HOST / 'host_platform.c', HOST / 'host_sync.c', CJSON / 'cJSON.c',
+                    HERE / 'test_tools.c', HERE / 'test_worker.c']
         flags = ['-std=gnu11', '-D_GNU_SOURCE', '-DLUA_32BITS=1', '-g', '-Wall', '-Wextra', '-Werror',
+                 '-DCONFIG_APP_XIAOZHI_WAKE_WORD=1',
                  '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-ffunction-sections',
                  '-include', str(HOST / 'host_compat.h'), '-include', str(HERE / 'host.h')]
         subprocess.run([os.environ.get('CC', 'cc'), *flags, *('-I' + str(p) for p in includes), *map(str, sources),

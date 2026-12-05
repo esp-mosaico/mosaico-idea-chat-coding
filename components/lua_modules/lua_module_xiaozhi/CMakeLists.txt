@@ -8,3 +8,21 @@ if(CONFIG_APP_XIAOZHI)
         src/xiaozhi_audio.c src/xiaozhi_scripts.c src/xiaozhi_tools.c src/xiaozhi_tasks.c src/xiaozhi_sessions.c
         src/xiaozhi_chat.c src/lua_module_xiaozhi.c)
 endif()
+
+if(CONFIG_APP_XIAOZHI_WAKE_WORD)
+    # Keep the model with the firmware through OTA. No separate model partition.
+    idf_component_get_property(sr_dir espressif__esp-sr COMPONENT_DIR)
+    set(model "${CONFIG_APP_XIAOZHI_WAKE_MODEL}")
+    set(model_dir "${sr_dir}/model/wakenet_model/${model}")
+    set(staging "${CMAKE_CURRENT_BINARY_DIR}/wake_model")
+    set(packed "${CMAKE_CURRENT_BINARY_DIR}/xiaozhi_wn.bin")
+    set(packer "${sr_dir}/model/pack_model.py")
+    add_custom_command(OUTPUT "${packed}"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${staging}"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${model_dir}" "${staging}/${model}"
+        COMMAND "${PYTHON}" "${packer}" -m "${staging}" -o "${packed}"
+        DEPENDS "${packer}" "${model_dir}/wn9_data" "${model_dir}/wn9_index" "${model_dir}/_MODEL_INFO_"
+        VERBATIM)
+    target_add_binary_data(${COMPONENT_LIB} "${packed}" BINARY ALIGN 16)
+    target_sources(${COMPONENT_LIB} PRIVATE src/xiaozhi_wake.c)
+endif()

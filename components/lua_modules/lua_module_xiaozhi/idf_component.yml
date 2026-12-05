@@ -3,3 +3,7 @@ dependencies:
   espressif/esp_websocket_client: '^1.5'
   espressif/mqtt: '^1.0'
   espressif/esp_audio_codec: '^2.4'
+  espressif/esp-sr:
+    version: '2.6.2'
+    rules:
+      - if: $CONFIG{APP_XIAOZHI_WAKE_MODEL} != "none"

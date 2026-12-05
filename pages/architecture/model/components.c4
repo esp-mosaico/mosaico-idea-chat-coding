@@ -179,7 +179,7 @@ model {
         }
         service = native_service 'Xiaozhi voice' {
           description '联网后获取服务参数，跨会话复用 MQTT 控制连接。会话持有 UDP 或 WebSocket 通道和音频轨。UDP 播放队列最多缓存 48 个 Opus 包，随会话释放。结束语音后仍可读取最近 20 轮字幕。MCP 按本地注册信息公布 Lua 脚本及参数。小智委派使用 IM 的持久会话、名称和设备选择，追问可单次指定会话。服务持有跨语音会话的 Agent 和 Lua 后台任务，每类保留最近 4 项结果。Agent 任务受理后 60 秒内，原语音会话可在对话间隙提示小智按编号回查一次。'
-          metadata { source 'components/lua_modules/lua_module_xiaozhi/src/claw_xiaozhi_service.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_scripts.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tasks.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_sessions.c' }
+          metadata { source 'components/lua_modules/lua_module_xiaozhi/src/claw_xiaozhi_service.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_wake.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_scripts.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tasks.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_sessions.c' }
         }
       }
       scheduler = lua_module 'lua_module_scheduler' {

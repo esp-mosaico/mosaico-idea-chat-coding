@@ -56,7 +56,11 @@ export type CpuCounters = { total: number; idle: number[] };
 export type StatusInfo = {
   board?: string;
   firmware_version?: string;
-  xiaozhi?: { state: string; error: string; transport_error?: string; activation_code: string; generation: number; sent_frames: number; played_frames: number; lua_calls: number; agent_calls: number };
+  xiaozhi?: {
+    state: string; error: string; transport_error?: string; activation_code: string;
+    wake_active?: boolean; wake_error?: string;
+    generation: number; sent_frames: number; played_frames: number; lua_calls: number; agent_calls: number;
+  };
   memory?: {
     internal_total?: number;
     internal_free: number;

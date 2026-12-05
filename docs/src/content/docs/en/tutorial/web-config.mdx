@@ -191,7 +191,11 @@ The bottom of the page shows the Skills Lab account the device is signed in to a
 
 On audio boards built with `CONFIG_APP_XIAOZHI`, enable **Xiaozhi voice** and save. The bootstrap URL defaults to the official service. Select **Start conversation** to display the activation code here, then enter it in the Xiaozhi device console. The default Router rule accepts `auto emit_trigger manual voice start {}`. If your device has custom rules, add a `run_script` action for `/system/router_scripts/xiaozhi_start.lua` matching source `manual`, type `voice` and key `start`.
 
-Once enabled and online, the device fetches connection settings in the background. A paired MQTT device connects in advance, keeps its control connection between conversations and retries after a disconnect. Voice capture is off while idle. WebSocket-only services connect when a conversation starts. Disabling voice or changing the bootstrap URL releases the connection.
+Once enabled and online, the device fetches connection settings in the background. A paired MQTT device connects in advance, keeps its control connection between conversations and retries after a disconnect. Idle voice capture is off by default. WebSocket-only services connect when a conversation starts. Disabling voice or changing the bootstrap URL releases the connection.
+
+On ESP-Mosaico and other audio boards built with `CONFIG_APP_XIAOZHI_WAKE_WORD`, enable **Voice wake-up** and save. Once paired and online, the device continuously checks the microphone locally while idle. It does not upload idle audio. When **Listening locally for “你好小智”** appears, say **你好小智** (nǐ hǎo xiǎo zhì), wait for the short tone to end, then speak. Detection pauses during the conversation and resumes afterward. Changing just this switch leaves the conversation and background tasks running.
+
+When a wake word starts a session, the chat page opens automatically on screens that allow system overlays. Back closes this page and leaves voice active. Tap **结束对话** or press **AI** to end the conversation.
 
 On a voice device with System UI, tap **小智** (**AI** on smaller screens) on Home or swipe down from the middle of the top edge in an App to open the full-screen chat. On ESP-Mosaico you can also press the **AI** key. Speak when **正在听** appears. The page joins an existing conversation if one is active.
 

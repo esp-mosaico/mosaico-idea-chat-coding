@@ -15,7 +15,7 @@ import { SkillsLabAccount } from '../components/system/SkillsLabAccount';
 
 type ServiceForm = Pick<
   AppConfig,
-  'scheduler_enabled' | 'time_sync_enabled' | 'mcp_server_enabled' | 'xiaozhi_enabled' | 'xiaozhi_ota_url'
+  'scheduler_enabled' | 'time_sync_enabled' | 'mcp_server_enabled' | 'xiaozhi_enabled' | 'xiaozhi_wake_enabled' | 'xiaozhi_ota_url'
 >;
 const entries = [
   { key: 'xiaozhi_enabled', label: 'serviceXiaozhi', component: 'xiaozhi' },
@@ -30,6 +30,7 @@ export const ServicesPage: Component<{ onRestartRequest: () => void }> = (props)
     groups: ['services'],
     toForm: (config) => ({
       xiaozhi_enabled: config.xiaozhi_enabled ?? 'false',
+      xiaozhi_wake_enabled: config.xiaozhi_wake_enabled ?? 'false',
       xiaozhi_ota_url: config.xiaozhi_ota_url ?? '',
       scheduler_enabled: config.scheduler_enabled ?? 'true',
       time_sync_enabled: config.time_sync_enabled ?? 'true',
@@ -87,11 +88,20 @@ export const ServicesPage: Component<{ onRestartRequest: () => void }> = (props)
           )}
         </For>
         <Show when={componentAvailable('xiaozhi') && tab.form.xiaozhi_enabled === 'true'}>
+          <Show when={voice()?.wake_active !== undefined}>
+            <Switch label={t('serviceXiaozhiWake')} hint={t('serviceXiaozhiWakeHint')}
+              checked={tab.form.xiaozhi_wake_enabled === 'true'}
+              onChange={(checked) => tab.setForm('xiaozhi_wake_enabled', checked ? 'true' : 'false')} />
+          </Show>
           <TextInput label={t('serviceXiaozhiUrl')} value={tab.form.xiaozhi_ota_url}
             onInput={(event) => tab.setForm('xiaozhi_ota_url', event.currentTarget.value)} />
           <Show when={voice()}>{(status) => (
             <div aria-live="polite" class="space-y-2">
               <p>{t('serviceXiaozhiState')} · {status().state}{status().error !== 'ESP_OK' && ' · ' + status().error}</p>
+              <Show when={status().wake_active}><p>{t('serviceXiaozhiWakeActive')}</p></Show>
+              <Show when={status().wake_error}>
+                <Banner kind="error" message={t('serviceXiaozhiWake') + ' · ' + status().wake_error} />
+              </Show>
               <Show when={status().transport_error}><p class="break-words">{status().transport_error}</p></Show>
               <Show when={status().state !== 'disabled'}>
                 <div class="flex gap-2">

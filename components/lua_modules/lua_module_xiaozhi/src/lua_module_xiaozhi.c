@@ -51,9 +51,15 @@ static int status(lua_State *L)
             return result(L, err);
         }
     }
-    lua_createtable(L, 0, 11);
+    lua_createtable(L, 0, 13);
     lua_pushstring(L, snap.state); lua_setfield(L, -2, "state");
     lua_pushboolean(L, snap.mqtt_connected); lua_setfield(L, -2, "mqtt_connected");
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+    lua_pushboolean(L, snap.wake_active); lua_setfield(L, -2, "wake_active");
+    if (snap.wake_error != ESP_OK) {
+        lua_pushstring(L, esp_err_to_name(snap.wake_error)); lua_setfield(L, -2, "wake_error");
+    }
+#endif
     lua_pushstring(L, esp_err_to_name(snap.error)); lua_setfield(L, -2, "error");
     if (snap.transport_error[0]) {
         lua_pushstring(L, snap.transport_error); lua_setfield(L, -2, "transport_error");

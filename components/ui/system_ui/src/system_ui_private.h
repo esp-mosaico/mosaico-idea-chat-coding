@@ -124,6 +124,7 @@ typedef enum {
     SYSTEM_UI_WORK_EVENT_NETWORK_STATUS,
     SYSTEM_UI_WORK_EVENT_VOICE_KEY,
     SYSTEM_UI_WORK_EVENT_VOICE_OPEN,
+    SYSTEM_UI_WORK_EVENT_VOICE_ATTACH,
 } system_ui_work_event_type_t;
 
 #define SYSTEM_UI_WIFI_SSID_CAPACITY 33
@@ -153,6 +154,7 @@ typedef struct {
     uint32_t generation;
     union {
         system_ui_network_snapshot_t network_status;
+        uint32_t voice_generation;
     };
 } system_ui_work_event_t;
 
@@ -209,7 +211,7 @@ typedef struct {
     _Atomic(TaskHandle_t) event_task;
     display_service_session_handle_t display_session;
     uint32_t generation;
-    bool started;
+    atomic_bool started; // Publishes the provider and work queue to external event producers.
     atomic_bool event_task_stop;
     bool home_reload_pending;
     system_ui_network_snapshot_t network;
@@ -251,6 +253,7 @@ void system_ui_launcher_delete_locked(void);
 
 esp_err_t system_ui_voice_shortcut_locked(int32_t x, int32_t y, int32_t w, int32_t h);
 esp_err_t system_ui_voice_show_locked(bool toggle);
+esp_err_t system_ui_voice_attach_locked(uint32_t generation);
 void system_ui_voice_delete_locked(void);
 void system_ui_voice_scene_changed_locked(bool raw);
 bool system_ui_voice_filter_touch(const display_service_touch_snapshot_t *snapshot, void *ctx);

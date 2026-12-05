@@ -58,6 +58,22 @@ menu "App Config"
                 Build the on-demand voice service and its Lua module. Enable it separately
                 in Services. Opus uses the codec implementation directly.
 
+        config APP_XIAOZHI_WAKE_WORD
+            bool "Build local Xiaozhi wake word detection"
+            depends on APP_XIAOZHI && ESP_BOARD_DEV_AUDIO_CODEC_SUPPORT
+            depends on IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31 || IDF_TARGET_ESP32P4
+            default n
+            help
+                Embed the Mandarin "Ni hao Xiao Zhi" WakeNet9 model in the
+                application image. Idle microphone monitoring is opt-in in
+                Services. Check the application partition size on your board.
+
+        # Keep the manifest condition defined even when the prompt above is hidden.
+        config APP_XIAOZHI_WAKE_MODEL
+            string
+            default "wn9_nihaoxiaozhi_tts" if APP_XIAOZHI_WAKE_WORD
+            default "none"
+
         config APP_XIAOZHI_STACK_PSRAM
             bool "Place the Xiaozhi voice worker stack in PSRAM"
             depends on APP_XIAOZHI && SPIRAM && FREERTOS_TASK_CREATE_ALLOW_EXT_MEM

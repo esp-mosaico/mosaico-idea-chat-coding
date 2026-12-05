@@ -81,6 +81,7 @@ async function setup(width, page = 'basic', approval) {
     time_sync_enabled: 'true',
     mcp_server_enabled: 'true',
     xiaozhi_enabled: 'false',
+    xiaozhi_wake_enabled: 'false',
     xiaozhi_ota_url: 'https://voice.example.invalid/ota/',
     llm_backend_type: 'openai_compatible',
     llm_model: 'demo',
@@ -158,6 +159,7 @@ async function setup(width, page = 'basic', approval) {
         automation: { router: true, scheduler: true },
         xiaozhi: {
           state: values.xiaozhi_enabled !== 'true' ? 'disabled' : activationCode ? 'pairing' : 'ready',
+          wake_active: values.xiaozhi_enabled === 'true' && values.xiaozhi_wake_enabled === 'true' && !activationCode,
           activation_code: activationCode,
           error: 'ESP_OK',
         },
@@ -408,6 +410,13 @@ test('Services applies voice settings and shows the activation code for the acti
     button('Save Tab').click();
     await until(() => button('Start conversation'), 'voice settings applied');
     assert.equal(app.values.xiaozhi_enabled, 'true');
+    const wake = [...doc.querySelectorAll('label')].find((label) => label.textContent.startsWith('Voice wake-up'));
+    assert.equal(wake.querySelector('input').checked, false);
+    wake.querySelector('input').click();
+    await until(() => button('Save Tab') && !button('Save Tab').disabled, 'wake settings edited');
+    button('Save Tab').click();
+    await until(() => doc.body.textContent.includes('Listening locally'), 'wake detector active');
+    assert.equal(app.values.xiaozhi_wake_enabled, 'true');
     button('Start conversation').click();
     await until(() => doc.body.textContent.includes('123456'), 'device activation code visible');
     button('End conversation').click();

@@ -98,6 +98,9 @@ struct claw_xiaozhi_service {
     bool running; // A conversation was admitted. Idle MQTT does not count.
     bool refresh_tools; // Republish a changed catalogue on the next MQTT connection.
     bool worker_stack_in_psram; // Fixed at service creation.
+    void (*on_wake)(void *ctx, uint32_t generation);
+    void *wake_ctx;
+    uint32_t wake_revision; // Mutex-protected. Invalidates a pending detection on a settings change.
     atomic_bool ending;
     claw_xiaozhi_status_t status;
     xz_chat_t *chat; // Bounded PSRAM ring; all accesses under mutex.
@@ -159,7 +162,13 @@ esp_err_t xz_audio_capture(xz_audio_t a, xz_transport_t t, bool *sent, bool *qui
 // With wait=false, defer decoding until a nominal frame fits in the mixer.
 esp_err_t xz_audio_play(xz_audio_t a, uint8_t *packet, size_t bytes, bool wait);
 esp_err_t xz_audio_drain(xz_audio_t a);
-void xz_audio_clear_input(xz_audio_t a);
+esp_err_t xz_audio_clear_input(xz_audio_t a);
+esp_err_t xz_audio_ready_tone(xz_audio_t a);
+// The service worker owns the detector, including its SYSTEM microphone subscription.
+typedef struct xz_wake *xz_wake_t;
+esp_err_t xz_wake_open(SemaphoreHandle_t ready, xz_wake_t *out);
+esp_err_t xz_wake_poll(xz_wake_t w, bool *detected);
+void xz_wake_close(xz_wake_t w);
 esp_err_t xz_tools_open(claw_xiaozhi_handle_t owner, xz_tools_t *out);
 void xz_tools_close(xz_tools_t t);
 esp_err_t xz_tools_message(xz_tools_t t, xz_transport_t net, const char *session, const cJSON *rpc);

@@ -845,12 +845,22 @@ void system_ui_voice_scene_changed_locked(bool raw)
     }
 }
 
-esp_err_t system_ui_voice_show_locked(bool toggle)
+static esp_err_t show_panel(bool toggle, uint32_t attach)
 {
     if (!s_ui.started || !s_ui.voice.open || display_service_has_exclusive_raw_session_locked()) {
         return ESP_ERR_INVALID_STATE;
     }
     system_ui_voice_panel_handle_t p = s_ui.voice_panel;
+    if (p && attach) {
+        // Duplicate or delayed events must not toggle a live session, replace
+        // a newer view, or undo an explicit dismissal.
+        if ((p->generation && (int32_t)(attach - p->generation) <= 0) ||
+                p->request == VOICE_REQUEST_BACK || p->request == VOICE_REQUEST_END) {
+            return ESP_OK;
+        }
+        system_ui_voice_delete_locked();
+        p = NULL;
+    }
     if (p) {
         if (toggle && p->request != VOICE_REQUEST_BACK && p->frame.phase != SYSTEM_UI_VOICE_STOPPING) {
             p->request = p->notice ? VOICE_REQUEST_BACK :
@@ -864,7 +874,10 @@ esp_err_t system_ui_voice_show_locked(bool toggle)
     if (!p) {
         return ESP_ERR_NO_MEM;
     }
-    p->request = VOICE_REQUEST_START;
+    // refresh() reads only this generation and dismisses a superseded view.
+    // An attached session is shared. Back never stops it.
+    p->generation = attach;
+    p->request = attach ? VOICE_REQUEST_NONE : VOICE_REQUEST_START;
     s_ui.voice_panel = p;
     if (!create_page(p) || !(p->timer = lv_timer_create(refresh, VOICE_POLL_MS, p))) {
         system_ui_voice_delete_locked();
@@ -873,4 +886,14 @@ esp_err_t system_ui_voice_show_locked(bool toggle)
     display_service_set_modal_touch_locked(true);
     lv_timer_ready(p->timer);
     return ESP_OK;
+}
+
+esp_err_t system_ui_voice_show_locked(bool toggle)
+{
+    return show_panel(toggle, 0);
+}
+
+esp_err_t system_ui_voice_attach_locked(uint32_t generation)
+{
+    return generation ? show_panel(false, generation) : ESP_ERR_INVALID_ARG;
 }

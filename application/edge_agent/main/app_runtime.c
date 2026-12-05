@@ -422,6 +422,20 @@ static esp_err_t apply_startup_settings(app_runtime_handle_t rt, const app_start
 }
 
 #if CONFIG_APP_XIAOZHI
+#if CONFIG_APP_SYSTEM_UI_ENABLE && CONFIG_APP_XIAOZHI_WAKE_WORD
+static void voice_woken(void *ctx, uint32_t generation)
+{
+    app_runtime_handle_t rt = ctx;
+    if (claw_lifecycle_acquire(rt->lifecycle)) {
+        esp_err_t err = system_ui_present_voice(generation);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Voice overlay unavailable: %s", esp_err_to_name(err));
+        }
+        claw_lifecycle_release(rt->lifecycle);
+    }
+}
+#endif
+
 static void voice_status_json(void *ctx, cJSON *json)
 {
     claw_xiaozhi_status_t status;
@@ -432,6 +446,12 @@ static void voice_status_json(void *ctx, cJSON *json)
     cJSON_AddStringToObject(json, "state", status.state);
     cJSON_AddStringToObject(json, "activation_code", status.activation_code);
     cJSON_AddBoolToObject(json, "mqtt_connected", status.mqtt_connected);
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+    cJSON_AddBoolToObject(json, "wake_active", status.wake_active);
+    if (status.wake_error != ESP_OK) {
+        cJSON_AddStringToObject(json, "wake_error", esp_err_to_name(status.wake_error));
+    }
+#endif
     cJSON_AddStringToObject(json, "error", esp_err_to_name(status.error));
     if (status.transport_error[0]) {
         cJSON_AddStringToObject(json, "transport_error", status.transport_error);
@@ -485,6 +505,9 @@ static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings
         .gateway = claw_im_host_get_gateway(rt->core.im), .sessions = claw_im_host_get_session(rt->core.im),
         .catalog = claw_im_host_get_catalog(rt->core.im),
         .lua = rt->lua, .agent = rt->core.agent, .board = CONFIG_ESP_BOARD_NAME, .status_script = voice_script,
+#if CONFIG_APP_SYSTEM_UI_ENABLE && CONFIG_APP_XIAOZHI_WAKE_WORD
+        .on_wake = voice_woken, .wake_ctx = rt,
+#endif
 #ifdef CONFIG_APP_XIAOZHI_STACK_PSRAM
         .worker_stack_in_psram = true,
 #endif
