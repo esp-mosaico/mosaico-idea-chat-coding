@@ -195,6 +195,7 @@ typedef struct {
     const char *text;         /*!< Optional text payload (<= CLAW_IM_TEXT_BYTES) */
     const char *payload_json; /*!< Optional JSON payload (<= CLAW_IM_TEXT_BYTES) */
     int64_t timestamp_ms;     /*!< Event timestamp in milliseconds; 0 lets the consumer assign one */
+    uint32_t session_id;      /*!< Native adapter's validated target. Nonzero publishes a prompt, never an approval. */
 } claw_im_gateway_inbound_event_t;
 
 /**

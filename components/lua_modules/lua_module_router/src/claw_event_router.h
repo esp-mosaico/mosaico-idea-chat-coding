@@ -44,6 +44,7 @@ typedef struct {
     void *stop_ctx;                              /*!< Context pointer passed to stop_requested */
     void (*complete)(esp_err_t result, void *ctx); /*!< One-shot completion callback for an accepted action */
     void *complete_ctx;                          /*!< Context pointer passed to complete */
+    const char *event_id; /*!< Borrowed ID of the originating router event. */
 } claw_event_router_action_context_t;
 
 /**

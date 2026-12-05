@@ -32,6 +32,7 @@ typedef struct {
     int fail_start;
     unsigned decisions;
     unsigned session_deletes, catalog_deletes, routed_messages, published_events;
+    bool directed_message;
     unsigned cleared_requests, cleared_inputs, closed_sessions, forgotten_sessions, catalog_notifies;
     char catalog_path[HOST_PATH_BYTES], tg_root[HOST_PATH_BYTES], published_type[HOST_TYPE_BYTES];
     claw_im_gateway_inbound_handler_fn inbound_handler;
@@ -44,6 +45,10 @@ typedef struct {
 } host_probe_t;
 
 static host_probe_t s_probe;
+static const claw_im_gateway_inbound_event_t s_directed = {
+    .source = CLAW_IM_CHANNEL_XIAOZHI, .channel = CLAW_IM_CHANNEL_XIAOZHI, .chat_id = "voice", .message_id = "voice-9",
+    .session_id = HOST_SESSION_ID, .text = "yes", .content_type = "text",
+};
 
 void claw_test_case_setup(void)
 {
@@ -365,6 +370,11 @@ esp_err_t __wrap_claw_im_local_delete(claw_im_local_handle_t h)
 
 static esp_err_t publish(const claw_event_t *event, void *ctx)
 {
+    s_probe.directed_message = !strcmp(event->source, s_directed.source) &&
+                               event->session_id == s_directed.session_id && !event->request_id &&
+                               !strcmp(event->correlation_id, s_directed.message_id) &&
+                               !strcmp(event->chat_id, s_directed.chat_id) && !strcmp(event->text, s_directed.text) &&
+                               !strcmp(event->content_type, s_directed.content_type);
     ++s_probe.published_events;
     strlcpy(s_probe.published_type, event->event_type, sizeof(s_probe.published_type));
     return ESP_OK;
@@ -556,5 +566,10 @@ TEST_CASE("im host requires explicit paths and limits and routes inbound message
     TEST_ASSERT_EQUAL(ESP_OK, s_probe.inbound_handler(&reaction, s_probe.inbound_ctx));
     TEST_ASSERT_EQUAL(1, s_probe.published_events);
     TEST_ASSERT_EQUAL_STRING("reaction", s_probe.published_type);
+    TEST_ASSERT_EQUAL(ESP_OK, s_probe.inbound_handler(&s_directed, s_probe.inbound_ctx));
+    TEST_ASSERT_EQUAL(2, s_probe.published_events);
+    TEST_ASSERT_EQUAL(1, s_probe.routed_messages);
+    TEST_ASSERT_EQUAL_STRING("message", s_probe.published_type);
+    TEST_ASSERT_TRUE(s_probe.directed_message);
     destroy_host(host);
 }

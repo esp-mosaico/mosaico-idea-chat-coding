@@ -56,7 +56,7 @@ esp_err_t http_server_webim_error(httpd_req_t *req, esp_err_t err)
 
 static const char *reply_channel(const claw_im_session_info_t *info)
 {
-    return strcmp(info->channel, "local") == 0 ? "web" : info->channel;
+    return !strcmp(info->channel, "local") || !strcmp(info->channel, CLAW_IM_CHANNEL_XIAOZHI) ? "web" : info->channel;
 }
 
 // A browser session has no platform account. Keep its random sender key out of history.
@@ -148,7 +148,9 @@ static esp_err_t sessions_handler(httpd_req_t *req)
             if (err != ESP_OK) {
                 break;
             }
-            if (!info->title[0]) {
+            // A voice session without a title was explicitly created and selected.
+            // Keep it visible while its first message is pending.
+            if (!info->title[0] && strcmp(info->channel, CLAW_IM_CHANNEL_XIAOZHI)) {
                 cJSON *history = NULL;
                 esp_err_t read_err = claw_im_catalog_read_history(http_server_runtime()->catalog, info->session_id, 0, 30, &history);
                 if (read_err == ESP_OK && cJSON_GetNumberValue(cJSON_GetObjectItem(history, "total")) == 0 &&

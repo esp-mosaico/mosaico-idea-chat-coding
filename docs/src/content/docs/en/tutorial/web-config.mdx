@@ -205,7 +205,13 @@ You can also open the **小智对话** App from Launcher. Both views share the s
 
 Returning to Launcher ends a session started by the App. If the Web UI or Router started it, the header reads **小智 · 共享**. Returning to Launcher keeps that session running. Tap **结束对话** to stop it. A local Router script can open the UI with `require("app").start("xiaozhi_chat")`. It will not replace a busy foreground App.
 
-When Xiaozhi calls the ESP-Claw Agent, tasks completed within 3 seconds return their answer directly. Longer tasks return a number and run in the background. The chat page displays the most recent background result. Work can continue after you end the conversation, return to Launcher or lose the voice connection. Ask Xiaozhi to check the last task to hear its result, or give a task number to check or cancel. Cancellation cannot undo completed actions.
+Xiaozhi delegates tasks and follow-ups to ESP-Claw on demand. The first delegation creates a session named from the start of the message. The device keeps using the selected Claw session across voice conversations and reboots. If Claw asks a question, tell Xiaozhi your answer. Filter the Web chat list by **Xiaozhi voice** to view, rename or continue a session created by Xiaozhi. Ordinary voice chat stays in the current conversation’s subtitles.
+
+Ask Xiaozhi to list Claw sessions, find names containing “Trip”, switch to “Trip” or create a session named “Garden”. Say “Send just this message to Trip” to keep the current selection. Distinguish identical names by source or number. Sessions created in Web or another IM channel retain their name and source. Replies to a Xiaozhi delegation go to Xiaozhi. Web continuations of a voice session reply in Web.
+
+**Consider privacy on shared devices.** Xiaozhi can find and use public Web and IM sessions in the device catalog. Everyone using the device shares the same selection. Session names and delegated results are returned to the configured Xiaozhi service.
+
+Tasks completed within 3 seconds return their result immediately. Longer tasks continue in the background. A task number identifies one execution. The session name and number let you continue the conversation. The chat page displays the latest background result. Ask to check the last task, or check or cancel by task number. Cancellation preserves history and cannot undo completed actions. A busy session rejects new delegations. Permission approval requires an explicit request number on the device. Voice replies cannot authorize an operation.
 
 During the first 60 seconds after accepting a background Agent task, the device can prompt Xiaozhi once to check and read out the result. This requires the original conversation to still be open, the latest Agent task to have finished, and a quiet pause in listening. Only the task number is sent in the prompt. Automatic speech depends on Xiaozhi responding to it. If you hear nothing, you can still ask for the result by number.
 

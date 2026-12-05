@@ -25,6 +25,8 @@ extern "C" {
  */
 #define CLAW_SESSION_TITLE_SIZE 97
 
+#define CLAW_IM_CHANNEL_XIAOZHI "xiaozhi"
+
 /**
  * @brief Public metadata snapshot for one IM session catalog entry
  */
@@ -147,6 +149,10 @@ esp_err_t claw_im_catalog_note(claw_im_catalog_handle_t handle, uint32_t session
  */
 esp_err_t claw_im_catalog_list(claw_im_catalog_handle_t handle, const char *channel, size_t offset, size_t limit, cJSON **out);
 
+/** Like claw_im_catalog_list, matching a literal title substring before paging across channels.
+ *  NULL matches all titles. The caller owns *out. */
+esp_err_t claw_im_catalog_search(claw_im_catalog_handle_t handle, const char *query, size_t offset, size_t limit, cJSON **out);
+
 /**
  * @brief Look up a session catalog entry by its public session ID
  *
@@ -163,6 +169,13 @@ esp_err_t claw_im_catalog_list(claw_im_catalog_handle_t handle, const char *chan
  *       - Others                 Error from atomic file write while flushing dirty state
  */
 esp_err_t claw_im_catalog_get(claw_im_catalog_handle_t handle, const char *id, claw_im_session_info_t *out);
+
+/** Look up registered metadata by numeric ID. Like claw_im_catalog_get, this does not open the stream. */
+esp_err_t claw_im_catalog_get_by_session_id(claw_im_catalog_handle_t handle, uint32_t session_id, claw_im_session_info_t *out);
+
+/** Create a persistent session for a native channel. title may be NULL. Does not select or submit. */
+esp_err_t claw_im_catalog_create_chat(claw_im_catalog_handle_t handle, const char *channel, const char *chat_id,
+                                      const char *title, claw_im_session_info_t *out);
 
 /**
  * @brief Create a new persistent Web UI session and add it to the catalog

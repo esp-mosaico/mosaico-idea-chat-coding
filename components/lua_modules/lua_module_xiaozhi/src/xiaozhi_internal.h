@@ -30,6 +30,8 @@
 #define XZ_USER_BYTES 768
 #define XZ_REPLY_BYTES 2048
 #define XZ_ASK_AGENT "ask_agent"
+#define XZ_AGENT_SESSIONS "agent_sessions"
+#define XZ_VOICE_CHAT "voice"
 #define XZ_GET_AGENT "get_agent_result"
 #define XZ_CANCEL_AGENT "cancel_agent_task"
 #define XZ_RUN_LUA "run_lua_async"
@@ -43,12 +45,15 @@
 typedef enum { XZ_AGENT, XZ_LUA, XZ_TASK_KINDS } xz_task_kind_t;
 
 typedef enum {
-    XZ_TASK_RUNNING, XZ_TASK_CANCELLING, XZ_TASK_DONE, XZ_TASK_FAILED, XZ_TASK_TIMEOUT, XZ_TASK_CANCELLED
+    XZ_TASK_RUNNING, XZ_TASK_CANCELLING, XZ_TASK_DONE, XZ_TASK_FAILED, XZ_TASK_TIMEOUT, XZ_TASK_CANCELLED, XZ_TASK_BUSY
 } xz_task_phase_t;
 
 typedef struct {
     uint32_t id;
     xz_task_phase_t phase;
+    uint32_t claw_session_id, request_id;
+    char approval_tool[XZ_TOOL_NAME];
+    char title[CLAW_SESSION_TITLE_SIZE];
     char script[XZ_TOOL_NAME]; // Registered Lua name, empty for Agent tasks.
     char text[XZ_TOOL_RESULT_BYTES];
 } xz_task_result_t;
@@ -99,6 +104,9 @@ struct claw_xiaozhi_service {
     xiaozhi_settings_t settings;
     claw_lua_runtime_handle_t lua;
     agent_host_handle_t agent;
+    claw_im_session_handle_t sessions;
+    claw_im_catalog_handle_t catalog;
+    claw_im_gateway_handle_t gateway;
     uint32_t last_task_id;
     xz_task_t jobs[XZ_TASK_KINDS][XZ_TASK_HISTORY]; // Newest first, one active job per kind.
     char board[80];
@@ -169,7 +177,11 @@ bool xz_builtin_name(const char *name, size_t length);
 const char *xz_task_phase_name(xz_task_phase_t phase);
 // A registered script takes JSON arguments. NULL selects the Agent and takes prompt text.
 esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc,
-                         const xz_script_t *script, const char *input, uint32_t *id);
+                         const xz_script_t *script, const char *input, uint32_t target, uint32_t *id);
+bool xz_uint(const cJSON *number, uint32_t min, uint32_t *out);
+esp_err_t xz_sessions_command(claw_xiaozhi_handle_t s, const cJSON *args, cJSON **out);
+esp_err_t xz_session_prepare(claw_xiaozhi_handle_t s, uint32_t target, const char *prompt, claw_im_session_info_t *info);
+esp_err_t xz_im_receive(const claw_im_gateway_message_t *message, void *ctx);
 esp_err_t xz_task_get(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id, bool cancel, xz_task_result_t *out);
 xz_task_phase_t xz_lua_result(const claw_lua_job_snapshot_t *snap, esp_err_t err, char text[XZ_TOOL_RESULT_BYTES]);
 void xz_agent_detach(claw_xiaozhi_handle_t s, uint32_t id, bool receipted);

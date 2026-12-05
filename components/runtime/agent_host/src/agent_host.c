@@ -34,8 +34,9 @@ typedef struct pending_t {
 typedef struct {
     uint32_t id, turn_id, request_id, last_turn_id;
     bool open, closing, deleted, publishing_request, receive_failed;
-    bool restricted, active_route_valid, operation_pending;
+    bool restricted, ephemeral, active_route_valid, operation_pending;
     agent_host_operation_t *operation;
+    bool exclusive, interrupt_on_start;
     bool turn_did_work;
     agent_host_turn_result_t turn_failure;
     claw_execution_source_t owner_source;
@@ -458,6 +459,13 @@ static void process_event(agent_host_handle_t h, session_t *s, const claw_agent_
                 }
                 s->pending_count--;
                 free(p);
+                if (s->interrupt_on_start) {
+                    s->interrupt_on_start = false;
+                    esp_err_t err = claw_agent_session_interrupt(s->id);
+                    if (err != ESP_OK) {
+                        ESP_LOGW(TAG, "Deferred interrupt failed: %s", esp_err_to_name(err));
+                    }
+                }
             }
         } else {
             memset(&s->active, 0, sizeof(s->active));
@@ -555,6 +563,9 @@ static void process_event(agent_host_handle_t h, session_t *s, const claw_agent_
         reset_output(s);
         clear_request(s);
         s->turn_id = 0;
+        if (!s->head || event->kind == CLAW_AGENT_EVENT_KIND_CLOSED) {
+            s->exclusive = s->interrupt_on_start = false;
+        }
         if (view.turn_id && (event->kind == CLAW_AGENT_EVENT_KIND_CLOSED ||
                              event->data.turn_ended.turn_id == view.turn_id)) {
             finish_activity_locked(h, s);
@@ -898,6 +909,7 @@ esp_err_t agent_host_session_create(agent_host_handle_t h, const claw_execution_
     session_t *s = allocate_session(h, ctx);
     esp_err_t err = s ? claw_agent_session_create(persistence, &s->id) : ESP_ERR_NO_MEM;
     if (err == ESP_OK) {
+        s->ephemeral = persistence == CLAW_AGENT_SESSION_PERSISTENCE_EPHEMERAL;
         *out_id = s->id;
     } else if (s) {
         remove_session(h, s);
@@ -1004,8 +1016,21 @@ static esp_err_t copy_route(const claw_execution_context_t *ctx, agent_host_repl
     return ESP_OK;
 }
 
+bool agent_host_session_is_private(agent_host_handle_t h, uint32_t id)
+{
+    if (!h || !id) {
+        return true;
+    }
+    lock(h);
+    session_t *s = find(h, id);
+    bool hidden = s && (s->restricted || s->ephemeral || s->deleted);
+    unlock(h);
+    return hidden;
+}
+
+typedef enum { SUBMIT_QUEUE, SUBMIT_INTERRUPT, SUBMIT_EXCLUSIVE } submit_mode_t;
 static esp_err_t submit(agent_host_handle_t h, const claw_execution_context_t *ctx, uint32_t id,
-                        const char *text, bool interrupt)
+                        const char *text, submit_mode_t mode)
 {
     if (!h || !valid_context(ctx) || !text) {
         return ESP_ERR_INVALID_ARG;
@@ -1025,14 +1050,18 @@ static esp_err_t submit(agent_host_handle_t h, const claw_execution_context_t *c
     if (err == ESP_OK && (h->stopping || !s || !s->open || s->closing || s->deleted)) {
         err = ESP_ERR_INVALID_STATE;
     }
-    if (err == ESP_OK && s->input_operation) {
+    if (err == ESP_OK && mode == SUBMIT_EXCLUSIVE && (s->restricted || s->ephemeral)) {
+        err = ESP_ERR_NOT_ALLOWED;
+    }
+    if (err == ESP_OK && (s->input_operation || s->exclusive ||
+                          (mode == SUBMIT_EXCLUSIVE && (s->turn_id || s->request_id || s->pending_count)))) {
         err = ESP_ERR_NOT_FINISHED;
     }
     if (err == ESP_OK && s->pending_count >= h->config.max_pending_inputs) {
         err = ESP_ERR_NO_MEM;
     }
     // TURN_STARTED cannot consume a route until the Rust actor accepts this input.
-    if (err == ESP_OK && interrupt) {
+    if (err == ESP_OK && mode == SUBMIT_INTERRUPT) {
         err = claw_agent_session_interrupt(id);
     }
     if (err == ESP_OK) {
@@ -1046,6 +1075,7 @@ static esp_err_t submit(agent_host_handle_t h, const claw_execution_context_t *c
         }
         s->tail = p;
         s->pending_count++;
+        s->exclusive = mode == SUBMIT_EXCLUSIVE;
         p = NULL;
     }
     unlock(h);
@@ -1059,14 +1089,49 @@ static esp_err_t submit(agent_host_handle_t h, const claw_execution_context_t *c
 esp_err_t agent_host_session_submit(agent_host_handle_t h, const claw_execution_context_t *ctx,
                                     uint32_t id, const char *text)
 {
-    return submit(h, ctx, id, text, false);
+    return submit(h, ctx, id, text, SUBMIT_QUEUE);
+}
+
+esp_err_t agent_host_session_submit_exclusive(agent_host_handle_t h, const claw_execution_context_t *ctx,
+                                              uint32_t id, const char *text)
+{
+    if (!ctx || !ctx->channel || !ctx->chat_id || !ctx->correlation_id || !*ctx->correlation_id || ctx->request_id) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return submit(h, ctx, id, text, SUBMIT_EXCLUSIVE);
+}
+
+esp_err_t agent_host_session_cancel_exclusive(agent_host_handle_t h, const claw_execution_context_t *ctx, uint32_t id)
+{
+    if (!h || !ctx || !ctx->channel || !ctx->chat_id || !ctx->correlation_id) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    lock(h);
+    session_t *s = find(h, id);
+    esp_err_t err = authorize(s, ctx, id);
+    if (err == ESP_OK && (!s || !s->exclusive || !s->open || s->closing || s->deleted)) {
+        err = ESP_ERR_NOT_FOUND;
+    }
+    if (err == ESP_OK) {
+        const agent_host_reply_route_t *route = s->head ? &s->head->route : &s->active;
+        if (strcmp(ctx->channel, route->channel) || strcmp(ctx->chat_id, route->chat_id) ||
+                strcmp(ctx->correlation_id, route->correlation_id)) {
+            err = ESP_ERR_NOT_FOUND;
+        } else if (s->head) {
+            s->interrupt_on_start = true;
+        } else {
+            err = claw_agent_session_interrupt(id);
+        }
+    }
+    unlock(h);
+    return err;
 }
 
 esp_err_t agent_host_session_input(agent_host_handle_t h, const claw_execution_context_t *ctx,
                                    uint32_t id, uint32_t request_id, const char *text)
 {
     return request_id ? agent_host_session_respond(h, ctx, id, request_id, text)
-           : submit(h, ctx, id, text, true);
+           : submit(h, ctx, id, text, SUBMIT_INTERRUPT);
 }
 
 esp_err_t agent_host_session_input_async(agent_host_handle_t h, const claw_execution_context_t *ctx,
@@ -1087,7 +1152,7 @@ esp_err_t agent_host_session_input_async(agent_host_handle_t h, const claw_execu
     if (err == ESP_OK && (h->stopping || !s || !s->open || s->closing || s->deleted)) {
         err = ESP_ERR_INVALID_STATE;
     }
-    if (err == ESP_OK && s->input_operation) {
+    if (err == ESP_OK && (s->input_operation || (!request_id && s->exclusive))) {
         err = ESP_ERR_NOT_FINISHED;
     }
     if (err == ESP_OK && request_id && (s->publishing_request || s->request_id != request_id)) {

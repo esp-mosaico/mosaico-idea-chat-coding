@@ -312,6 +312,19 @@ esp_err_t agent_host_session_list(agent_host_handle_t handle, const claw_executi
 esp_err_t agent_host_session_submit(agent_host_handle_t handle, const claw_execution_context_t *ctx,
                                     uint32_t id, const char *text);
 
+/** Excludes ephemeral and restricted sessions from a shared catalog. Does not open a session. */
+bool agent_host_session_is_private(agent_host_handle_t handle, uint32_t id);
+
+/** Submit to an idle public session. Busy returns ESP_ERR_NOT_FINISHED without interrupting.
+ * Other prompts are excluded until this turn ends. Explicit approval responses remain possible.
+ * Call from a worker with a unique correlation_id, outside the router and host callbacks. */
+esp_err_t agent_host_session_submit_exclusive(agent_host_handle_t handle, const claw_execution_context_t *ctx,
+                                              uint32_t id, const char *text);
+
+/** Interrupt only the exclusive prompt with this reply route. Stale routes return ESP_ERR_NOT_FOUND. */
+esp_err_t agent_host_session_cancel_exclusive(agent_host_handle_t handle, const claw_execution_context_t *ctx,
+                                              uint32_t id);
+
 /**
  * @brief Submit input to an open session, interrupting first or answering a pending request
  *

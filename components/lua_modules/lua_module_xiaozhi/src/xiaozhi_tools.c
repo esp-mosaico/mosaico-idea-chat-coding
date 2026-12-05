@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_log.h"
+#include "claw_im_session_command.h"
 #include "esp_timer.h"
 #include "esp_app_desc.h"
 
@@ -20,6 +21,8 @@
 struct xz_tools {
     claw_xiaozhi_handle_t owner;
     cJSON *id;
+    cJSON *session_call_id, *session_args, *session_reply;
+    char session_peer[XZ_SESSION_BYTES];
     char rpc_session[XZ_SESSION_BYTES];
     claw_execution_context_t ctx;
     char chat[28], correlation[48];
@@ -102,6 +105,9 @@ void xz_tools_close(xz_tools_t t)
         // The owner stays live after a timed-out stop until the VM has actually exited.
         (void)lua_has_exited(t, portMAX_DELAY);
         vSemaphoreDelete(t->lua_finished);
+        cJSON_Delete(t->session_call_id);
+        cJSON_Delete(t->session_args);
+        cJSON_Delete(t->session_reply);
         free(t);
     }
 }
@@ -174,27 +180,99 @@ static esp_err_t tool_result(xz_transport_t net, const char *session, const cJSO
     return send_result(net, session, id, modern, result);
 }
 
-static esp_err_t task_receipt(xz_transport_t net, const char *session, const cJSON *id, bool modern,
+static esp_err_t json_result(xz_transport_t net, const char *session, const cJSON *id, bool modern,
+                             bool failed, const cJSON *body)
+{
+    char *json = cJSON_PrintUnformatted(body);
+    esp_err_t err = json ? tool_result(net, session, id, modern, failed, json) : ESP_ERR_NO_MEM;
+    cJSON_free(json);
+    return err;
+}
+
+static esp_err_t session_command(xz_tools_t t, xz_transport_t net, const char *session, const cJSON *id,
+                                 bool modern, const cJSON *args)
+{
+    const char *action = xz_string(args, "action");
+    bool change = action && (!strcmp(action, "create") || !strcmp(action, "select"));
+    if (change && t->session_call_id && !strcmp(session, t->session_peer) && xz_same_id(id, t->session_call_id)) {
+        if (cJSON_GetArraySize(args) != cJSON_GetArraySize(t->session_args) || !cJSON_Compare(args, t->session_args, true)) {
+            return rpc_error(net, session, id, -32602, "Request ID already used with different arguments");
+        }
+        return json_result(net, session, id, modern, false, t->session_reply);
+    }
+    if (change && xz_task_get(t->owner, XZ_AGENT, 0, false, &t->result) == ESP_OK &&
+            !t->result.claw_session_id && t->result.phase < XZ_TASK_DONE) {
+        return tool_result(net, session, id, modern, true, "Agent is resolving the current session");
+    }
+    cJSON *saved_id = change ? cJSON_Duplicate(id, true) : NULL;
+    cJSON *saved_args = change ? cJSON_Duplicate(args, true) : NULL;
+    if (change && (!saved_id || !saved_args)) {
+        cJSON_Delete(saved_args);
+        cJSON_Delete(saved_id);
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON *body = NULL;
+    esp_err_t err = xz_sessions_command(t->owner, args, &body);
+    xz_chat_tool(t->owner, XZ_AGENT_SESSIONS, err == ESP_OK ? "done" : "failed");
+    if (err != ESP_OK) {
+        cJSON_Delete(saved_id);
+        cJSON_Delete(saved_args);
+        if (err == ESP_ERR_INVALID_ARG) {
+            return rpc_error(net, session, id, -32602, "Expected list(query?, cursor?), select(claw_session_id) or create(title?)");
+        }
+        return tool_result(net, session, id, modern, true, esp_err_to_name(err));
+    }
+    err = json_result(net, session, id, modern, false, body);
+    if (change) {
+        // A retransmission after a lost reply must not create another session.
+        cJSON_Delete(t->session_call_id);
+        cJSON_Delete(t->session_args);
+        cJSON_Delete(t->session_reply);
+        strlcpy(t->session_peer, session, sizeof(t->session_peer));
+        t->session_call_id = saved_id;
+        t->session_args = saved_args;
+        t->session_reply = body;
+    } else {
+        cJSON_Delete(body);
+    }
+    return err;
+}
+
+static esp_err_t task_receipt(claw_xiaozhi_handle_t owner, xz_transport_t net, const char *session, const cJSON *id, bool modern,
                               const xz_task_result_t *task)
 {
     cJSON *body = cJSON_CreateObject();
     bool lua = task->script[0] != 0;
     bool ok = cJSON_AddNumberToObject(body, "task_id", task->id) &&
               (!lua || cJSON_AddStringToObject(body, "script", task->script)) &&
-              cJSON_AddStringToObject(body, "status", xz_task_phase_name(task->phase));
-    if (task->phase == XZ_TASK_RUNNING) {
+              cJSON_AddStringToObject(body, "status", task->request_id ? "needs_approval" : xz_task_phase_name(task->phase));
+    if (ok && !lua) {
+        claw_im_session_info_t info;
+        const char *title = task->title;
+        if (task->claw_session_id &&
+                claw_im_catalog_get_by_session_id(owner->catalog, task->claw_session_id, &info) == ESP_OK) {
+            title = info.title;
+        }
+        ok = (task->claw_session_id ? cJSON_AddNumberToObject(body, "claw_session_id", task->claw_session_id) :
+              cJSON_AddNullToObject(body, "claw_session_id")) && cJSON_AddStringToObject(body, "title", title) &&
+             cJSON_AddStringToObject(body, "result", task->text);
+    }
+    if (task->request_id) {
+        ok = ok && cJSON_AddNumberToObject(body, "request_id", task->request_id) &&
+             cJSON_AddStringToObject(body, "tool", task->approval_tool) &&
+             cJSON_AddStringToObject(body, "message", "需要在设备端确认权限。语音无法批准，请勿通过 ask_agent 发送确认。");
+    } else if (task->phase == XZ_TASK_RUNNING) {
         ok = ok && cJSON_AddStringToObject(body, "message", lua ?
                                            "已接单，正在后台处理。请先告知用户，等用户询问进度时再查结果。" :
                                            "请简短告知用户后台处理中，可追问进度，勿承诺自动播报。收到 " XZ_AGENT_HINT " N 或用户追问时，"
                                            "调用 " XZ_GET_AGENT " 查询该编号，按状态和结果播报。勿重复提交或猜测结果。");
     } else if (lua && task->phase == XZ_TASK_DONE) {
         ok = ok && cJSON_AddRawToObject(body, "result", task->text);
-    } else if (task->text[0]) {
-        ok = ok && cJSON_AddStringToObject(body, lua ? "error" : "result", task->text);
+    } else if (lua && task->text[0]) {
+        ok = ok && cJSON_AddStringToObject(body, "error", task->text);
     }
-    char *json = ok ? cJSON_PrintUnformatted(body) : NULL;
-    esp_err_t err = json ? tool_result(net, session, id, modern, false, json) : ESP_ERR_NO_MEM;
-    cJSON_free(json);
+    bool error = !lua && (task->phase == XZ_TASK_FAILED || task->phase == XZ_TASK_BUSY || task->phase == XZ_TASK_TIMEOUT);
+    esp_err_t err = ok ? json_result(net, session, id, modern, error, body) : ESP_ERR_NO_MEM;
     cJSON_Delete(body);
     return err;
 }
@@ -222,7 +300,7 @@ static esp_err_t task_command(xz_tools_t t, xz_transport_t net, const char *sess
         return tool_result(net, session, id, modern, true, err == ESP_ERR_NOT_FOUND ?
                            "Task not found or no longer retained. Do not resubmit." : esp_err_to_name(err));
     }
-    err = task_receipt(net, session, id, modern, &t->result);
+    err = task_receipt(t->owner, net, session, id, modern, &t->result);
     if (err == ESP_OK && kind == XZ_AGENT && (cancel || t->result.phase >= XZ_TASK_DONE)) {
         xz_agent_dismiss_hint(t->owner, t->result.id);
         if (!cancel && t->hinted_task == t->result.id) {
@@ -260,7 +338,7 @@ static esp_err_t run_async(xz_tools_t t, xz_transport_t net, const char *session
     uint32_t task = 0;
     char *json = inputs ? cJSON_PrintUnformatted(inputs) : NULL;
     esp_err_t err = inputs && !json ? ESP_ERR_NO_MEM :
-                    xz_task_submit(t->owner, session, id, script, json ? json : "{}", &task);
+                    xz_task_submit(t->owner, session, id, script, json ? json : "{}", 0, &task);
     cJSON_free(json);
     if (err != ESP_OK) {
         xz_chat_tool(t->owner, name, "rejected");
@@ -274,7 +352,7 @@ static esp_err_t run_async(xz_tools_t t, xz_transport_t net, const char *session
     // A repeated RPC can refer to an already completed task.
     err = xz_task_get(t->owner, XZ_LUA, task, false, &t->result);
     if (err == ESP_OK) {
-        err = task_receipt(net, session, id, modern, &t->result);
+        err = task_receipt(t->owner, net, session, id, modern, &t->result);
     }
     const char *phase = t->result.phase == XZ_TASK_RUNNING ? "background" : xz_task_phase_name(t->result.phase);
     xz_chat_tool(t->owner, name, err == ESP_OK ? phase : "undelivered");
@@ -297,6 +375,9 @@ static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, con
     if (t->hinted_task && strcmp(name, XZ_GET_AGENT)) {
         return tool_result(net, session, id, modern, true, "Device notice only. Use " XZ_GET_AGENT ".");
     }
+    if (!strcmp(name, XZ_AGENT_SESSIONS)) {
+        return session_command(t, net, session, id, modern, args);
+    }
     if (!strcmp(name, XZ_GET_AGENT) || !strcmp(name, XZ_CANCEL_AGENT) || !strcmp(name, XZ_GET_LUA) || !strcmp(name, XZ_CANCEL_LUA)) {
         return task_command(t, net, session, id, modern, name, args);
     }
@@ -316,8 +397,12 @@ static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, con
         return rpc_error(net, session, id, -32602, "Arguments do not match the registered script");
     }
     const char *text = xz_string(args, "text");
-    if (agent && (!text || !*text || strlen(text) >= XZ_TOOL_RESULT_BYTES)) {
-        return rpc_error(net, session, id, -32602, "ask_agent requires bounded nonempty text");
+    const cJSON *target = cJSON_GetObjectItemCaseSensitive(args, "claw_session_id");
+    uint32_t sid = 0;
+    if (agent && (!text || !text[strspn(text, " \t\r\n")] || strlen(text) >= XZ_TOOL_RESULT_BYTES ||
+                  claw_im_session_command_matches(text) || cJSON_GetArraySize(args) != 1 + !!target ||
+                  (target && !xz_uint(target, 1, &sid)))) {
+        return rpc_error(net, session, id, -32602, "Expected text and optional positive claw_session_id. Use agent_sessions for session commands.");
     }
     // MCP can precede hello. Answer on the initiating envelope even if hello arrives first.
     strlcpy(t->rpc_session, session, sizeof(t->rpc_session));
@@ -331,14 +416,19 @@ static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, con
     t->next_poll = 0;
     esp_err_t err;
     if (agent) {
-        err = xz_task_submit(t->owner, session, id, NULL, text, &t->agent_task);
+        err = xz_task_submit(t->owner, session, id, NULL, text, sid, &t->agent_task);
         if (err == ESP_ERR_NOT_FINISHED) {
-            char reason[128];
-            snprintf(reason, sizeof(reason), "Agent busy with task_id=%" PRIu32 ". New task rejected. Use get_agent_result.",
-                     t->agent_task);
+            err = xz_task_get(t->owner, XZ_AGENT, t->agent_task, false, &t->result);
             finish(t, false, "rejected");
             xz_chat_tool(t->owner, name, "rejected");
-            return tool_result(net, session, id, modern, true, reason);
+            if (err != ESP_OK) {
+                return err;
+            }
+            t->result.phase = XZ_TASK_BUSY;
+            t->result.request_id = 0;
+            strlcpy(t->result.text, "Agent busy. New input rejected. Use get_agent_result for this task.",
+                    sizeof(t->result.text));
+            return task_receipt(t->owner, net, session, id, modern, &t->result);
         }
     } else {
         char *json = args ? cJSON_PrintUnformatted(args) : NULL;
@@ -510,15 +600,14 @@ esp_err_t xz_tools_poll(xz_tools_t t, xz_transport_t net)
         }
         xz_task_phase_t phase = t->result.phase;
         if (phase == XZ_TASK_RUNNING || phase == XZ_TASK_CANCELLING) {
-            if (now < t->ctx.deadline_us) {
+            if (!t->result.claw_session_id || (now < t->ctx.deadline_us && !t->result.request_id)) {
                 return ESP_OK;
             }
-            err = task_receipt(net, t->rpc_session, t->id, t->modern_result, &t->result);
+            err = task_receipt(t->owner, net, t->rpc_session, t->id, t->modern_result, &t->result);
             xz_agent_detach(t->owner, t->agent_task, err == ESP_OK && phase == XZ_TASK_RUNNING);
             finish(t, false, "background");
         } else {
-            const char *answer = *t->result.text ? t->result.text : xz_task_phase_name(phase);
-            err = tool_result(net, t->rpc_session, t->id, t->modern_result, phase != XZ_TASK_DONE, answer);
+            err = task_receipt(t->owner, net, t->rpc_session, t->id, t->modern_result, &t->result);
             if (err != ESP_OK) {
                 xz_agent_detach(t->owner, t->agent_task, false);
             } else {

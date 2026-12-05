@@ -16,6 +16,7 @@ MANAGED = REPO / 'application/edge_agent/managed_components'
 LUA = MANAGED / 'espressif__lua/lua'
 CJSON = MANAGED / 'espressif__cjson/cJSON'
 XZ = HERE.parent / 'src'
+IM = COMPONENTS / 'lua_modules/lua_module_im/src'
 
 
 def main():
@@ -23,15 +24,17 @@ def main():
         temp = Path(directory)
         binary = temp / 'tools'
         (temp / 'sdkconfig.h').touch()
-        includes = [HOST / 'include', LUA, CJSON, XZ, temp, RUNTIME / 'include',
+        includes = [HOST / 'include', LUA, CJSON, XZ, IM, temp, RUNTIME / 'include',
                     COMPONENTS / 'runtime/agent_host/include', REPO / 'agent-framework/crates/claw-cabi/include']
         includes += [COMPONENTS / 'foundation' / name / 'include' for name in ('claw_utils', 'claw_hw_registry', 'settings')]
         sources = sorted(p for p in LUA.glob('*.c') if p.name not in ('lua.c', 'luac.c', 'onelua.c'))
         sources += [RUNTIME / 'src' / f'claw_lua_{name}.c' for name in
                     ('runtime', 'vm', 'stdlib', 'ipc', 'value', 'result', 'buffer', 'development')]
         sources += [XZ / f'{name}.c' for name in ('claw_xiaozhi_service', 'lua_module_xiaozhi', 'xiaozhi_tasks',
-                                                   'xiaozhi_chat', 'xiaozhi_scripts', 'xiaozhi_tools')]
+                                                   'xiaozhi_chat', 'xiaozhi_scripts', 'xiaozhi_tools', 'xiaozhi_sessions')]
+        sources += [IM / name for name in ('claw_im_catalog.c', 'claw_im_gateway.c', 'claw_im_session_command.c')]
         sources += [COMPONENTS / 'foundation/claw_utils/src/claw_service_ref.c',
+                    COMPONENTS / 'foundation/claw_utils/src/claw_utils_file.c',
                     COMPONENTS / 'foundation/claw_hw_registry/src/claw_hw_registry.c',
                     HOST / 'host_platform.c', HOST / 'host_sync.c', CJSON / 'cJSON.c', HERE / 'test_tools.c']
         flags = ['-std=gnu11', '-D_GNU_SOURCE', '-DLUA_32BITS=1', '-g', '-Wall', '-Wextra', '-Werror',

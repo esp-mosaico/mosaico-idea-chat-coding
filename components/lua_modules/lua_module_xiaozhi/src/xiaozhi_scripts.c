@@ -17,7 +17,14 @@ static const struct {
     const char *name, *description, *arg;
     bool required;
 } commands[] = {
-    {XZ_ASK_AGENT, "让本机 ESP-Claw Agent 执行新任务。返回 running 时先简短告知用户，收到 " XZ_AGENT_HINT " N 或用户追问再查结果，勿重复提交。", "text", true},
+    {
+        XZ_ASK_AGENT, "需要本机 Claw 时发送任务或追问。默认沿用当前会话，首次自动创建。指定 claw_session_id 仅作用于本轮。"
+        "done 只结束本轮。若 Claw 提问，转述给用户，再用原会话 ID 发送回答。running 时等设备提示或用户追问再查，勿重发。", "text", true
+    },
+    {
+        XZ_AGENT_SESSIONS, "list 按名称查本机 Claw 会话，可用 next_cursor 翻页。用名称与用户沟通，同名或不明确时先询问。"
+        "仅在用户要求时 select 切换默认会话或 create 新建并选中，均不发送消息。", "action", true
+    },
     {XZ_GET_AGENT, "收到设备提示 " XZ_AGENT_HINT " N 时，必须用 task_id=N 查询并按实际状态和结果播报。用户可随时查询，省略编号查最近一次 Agent 任务。", "task_id", false},
     {XZ_CANCEL_AGENT, "仅在用户明确要求停止时取消指定 ESP-Claw Agent 任务。先查询编号，已执行的操作无法撤回。", "task_id", true},
     {XZ_GET_LUA, "查询 run_lua_async 的进度或结果。省略 task_id 查询最近一次 Lua 任务，重连后也可查询。", "task_id", false},
@@ -219,8 +226,19 @@ static char *catalogue(xz_script_t *const *scripts, size_t count)
     bool ok = list != NULL;
     for (size_t i = 0; ok && i < sizeof(commands) / sizeof(commands[0]); ++i) {
         cJSON *schema = tool_schema(list, commands[i].name, commands[i].description);
-        const char *type = !strcmp(commands[i].arg, "text") ? "string" : "integer";
-        ok = property(schema, commands[i].arg, type, NULL, commands[i].required) != NULL;
+        const char *type = !strcmp(commands[i].arg, "task_id") ? "integer" : "string";
+        cJSON *arg = property(schema, commands[i].arg, type, NULL, commands[i].required);
+        ok = arg && cJSON_AddFalseToObject(schema, "additionalProperties");
+        if (ok && !strcmp(commands[i].name, XZ_ASK_AGENT)) {
+            ok = property(schema, "claw_session_id", "integer", "单次指定目标，省略时发给当前会话", false) != NULL;
+        } else if (ok && !strcmp(commands[i].name, XZ_AGENT_SESSIONS)) {
+            cJSON *actions = cJSON_AddArrayToObject(arg, "enum");
+            ok = actions && add_name(actions, "list") && add_name(actions, "select") && add_name(actions, "create") &&
+                 property(schema, "query", "string", "仅 list，可选名称片段", false) &&
+                 property(schema, "cursor", "integer", "仅 list，上一页的 next_cursor", false) &&
+                 property(schema, "claw_session_id", "integer", "仅 select，必填", false) &&
+                 property(schema, "title", "string", "仅 create，省略时由首条消息命名", false);
+        }
     }
     for (size_t i = 0; ok && i < count; ++i) {
         ok = describe_script(list, scripts[i]);

@@ -110,7 +110,7 @@ static esp_err_t load_items(claw_im_catalog_handle_t handle)
     if (err == ESP_OK && !text) {
         err = ESP_ERR_NO_MEM;
     }
-    if (err == ESP_OK && (fseek(file, 0, SEEK_SET) != 0 || fread(text, 1, size, file) != size)) {
+    if (err == ESP_OK && (fseek(file, 0, SEEK_SET) != 0 || fread(text, 1, size, file) != (size_t)size)) {
         err = ESP_FAIL;
     }
     if (err == ESP_OK && !memchr(text, 0, (size_t)size)) {
@@ -212,6 +212,11 @@ static void copy_info(const cJSON *item, claw_im_session_info_t *out)
     strlcpy(out->title, str(item, "title"), sizeof(out->title));
     strlcpy(out->alias, str(item, "alias"), sizeof(out->alias));
     strlcpy(out->delivery_state, str(item, "delivery_state"), sizeof(out->delivery_state));
+    const cJSON *agent = cJSON_GetObjectItemCaseSensitive(item, "agent_id");
+    if (agent) {
+        double id = cJSON_GetNumberValue(agent);
+        out->agent_id = id >= 0 && id <= UINT32_MAX && floor(id) == id ? (uint32_t)id : UINT32_MAX;
+    }
     out->activity = cJSON_GetNumberValue(cJSON_GetObjectItem(item, "activity_order"));
 }
 
@@ -280,9 +285,9 @@ esp_err_t claw_im_catalog_note(claw_im_catalog_handle_t handle, uint32_t session
     return err;
 }
 
-esp_err_t claw_im_catalog_get(claw_im_catalog_handle_t handle, const char *id, claw_im_session_info_t *out)
+static esp_err_t get_entry(claw_im_catalog_handle_t handle, const char *id, uint32_t session_id, claw_im_session_info_t *out)
 {
-    if (!id || !out) {
+    if ((!id && !session_id) || !out) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!handle || !handle->items) {
@@ -290,12 +295,22 @@ esp_err_t claw_im_catalog_get(claw_im_catalog_handle_t handle, const char *id, c
     }
     xSemaphoreTake(handle->lock, portMAX_DELAY);
     esp_err_t err = handle->dirty ? save_locked(handle) : ESP_OK;
-    cJSON *item = find_locked(handle, id, 0);
+    cJSON *item = find_locked(handle, id, session_id);
     if (err == ESP_OK && item) {
         copy_info(item, out);
     }
     xSemaphoreGive(handle->lock);
     return err != ESP_OK ? err : item ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
+esp_err_t claw_im_catalog_get(claw_im_catalog_handle_t handle, const char *id, claw_im_session_info_t *out)
+{
+    return get_entry(handle, id, 0, out);
+}
+
+esp_err_t claw_im_catalog_get_by_session_id(claw_im_catalog_handle_t handle, uint32_t session_id, claw_im_session_info_t *out)
+{
+    return get_entry(handle, NULL, session_id, out);
 }
 
 static int compare_activity(const void *a, const void *b)
@@ -306,9 +321,10 @@ static int compare_activity(const void *a, const void *b)
     return l != r ? (l > r ? -1 : 1) : strcmp(str(left, "session"), str(right, "session"));
 }
 
-esp_err_t claw_im_catalog_list(claw_im_catalog_handle_t handle, const char *channel, size_t offset, size_t limit, cJSON **out)
+static esp_err_t list_entries(claw_im_catalog_handle_t handle, const char *channel, const char *query,
+                              size_t offset, size_t limit, cJSON **out)
 {
-    if (!out || !limit || limit > 50) {
+    if (!out || !limit || limit > 50 || offset > SIZE_MAX - limit) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!handle || !handle->items) {
@@ -352,7 +368,8 @@ esp_err_t claw_im_catalog_list(claw_im_catalog_handle_t handle, const char *chan
                     live = true;
                 }
             }
-            if (live && (!channel || !channel[0] || strcmp(channel, "all") == 0 || strcmp(channel, str(item, "source")) == 0)) {
+            if (live && (!query || strstr(str(item, "title"), query)) &&
+                    (!channel || !channel[0] || strcmp(channel, "all") == 0 || strcmp(channel, str(item, "source")) == 0)) {
                 sorted[used++] = item;
             }
         }
@@ -382,9 +399,21 @@ esp_err_t claw_im_catalog_list(claw_im_catalog_handle_t handle, const char *chan
     return err;
 }
 
-esp_err_t claw_im_catalog_create_session(claw_im_catalog_handle_t handle, claw_im_session_info_t *out)
+esp_err_t claw_im_catalog_list(claw_im_catalog_handle_t handle, const char *channel, size_t offset, size_t limit, cJSON **out)
 {
-    if (!out) {
+    return list_entries(handle, channel, NULL, offset, limit, out);
+}
+
+esp_err_t claw_im_catalog_search(claw_im_catalog_handle_t handle, const char *query, size_t offset, size_t limit, cJSON **out)
+{
+    return list_entries(handle, NULL, query, offset, limit, out);
+}
+
+esp_err_t claw_im_catalog_create_chat(claw_im_catalog_handle_t handle, const char *channel, const char *chat_id,
+                                      const char *title, claw_im_session_info_t *out)
+{
+    if (!handle || !channel || !channel[0] || !chat_id || !chat_id[0] || !out ||
+            strlen(channel) >= sizeof(out->channel) || strlen(chat_id) >= sizeof(out->chat_id)) {
         return ESP_ERR_INVALID_ARG;
     }
     uint32_t id = 0;
@@ -392,15 +421,17 @@ esp_err_t claw_im_catalog_create_session(claw_im_catalog_handle_t handle, claw_i
     if (err != ESP_OK) {
         return err;
     }
-    err = claw_im_catalog_note(handle, id, "web", "web-ui", NULL);
+    err = claw_im_catalog_note(handle, id, channel, chat_id, title);
     if (err != ESP_OK) {
-        agent_host_session_delete(handle->agent, &s_agent_context, id);
-        return err;
+        esp_err_t cleanup = agent_host_session_delete(handle->agent, &s_agent_context, id);
+        return cleanup == ESP_OK ? err : cleanup;
     }
-    xSemaphoreTake(handle->lock, portMAX_DELAY);
-    copy_info(find_locked(handle, NULL, id), out);
-    xSemaphoreGive(handle->lock);
-    return ESP_OK;
+    return claw_im_catalog_get_by_session_id(handle, id, out);
+}
+
+esp_err_t claw_im_catalog_create_session(claw_im_catalog_handle_t handle, claw_im_session_info_t *out)
+{
+    return claw_im_catalog_create_chat(handle, "web", "web-ui", NULL, out);
 }
 
 esp_err_t claw_im_catalog_rename(claw_im_catalog_handle_t handle, const char *id, const char *title)
@@ -886,8 +917,11 @@ esp_err_t claw_im_catalog_submit(claw_im_catalog_handle_t handle, const claw_im_
     strcpy(event->source, "web");
     strcpy(event->event_type, "message");
     strcpy(event->content_type, "text");
-    strcpy(event->source_channel, info->channel);
-    strcpy(event->chat_id, info->chat_id);
+    // Voice receipts belong to individual MCP calls. A Web continuation replies
+    // to Web without changing the channel that created the catalog entry.
+    bool voice = !strcmp(info->channel, CLAW_IM_CHANNEL_XIAOZHI);
+    strcpy(event->source_channel, voice ? "web" : info->channel);
+    strcpy(event->chat_id, voice ? "web-ui" : info->chat_id);
     strcpy(event->message_id, message_id);
     strcpy(event->correlation_id, message_id);
     snprintf(event->event_id, sizeof(event->event_id), "web-%08" PRIx32 "-%08" PRIx32, esp_random(), esp_random());
