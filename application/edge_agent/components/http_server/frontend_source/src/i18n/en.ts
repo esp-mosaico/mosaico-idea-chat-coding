@@ -333,6 +333,9 @@ export const en = {
   servicesDescription:
     'Enable native services at startup. Module availability is configured separately. Changes take effect after restart.',
   serviceXiaozhi: 'Xiaozhi voice',
+  serviceXiaozhiWake: 'Voice wake-up',
+  serviceXiaozhiWakeHint: 'Once paired and online, the microphone listens locally while idle. Say “你好小智” (nǐ hǎo xiǎo zhì), then wait for the tone before speaking.',
+  serviceXiaozhiWakeActive: 'Listening locally for “你好小智”',
   serviceXiaozhiUrl: 'Voice service bootstrap URL',
   serviceVoiceStart: 'Start conversation',
   serviceVoiceEnd: 'End conversation',

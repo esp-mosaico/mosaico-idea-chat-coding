@@ -46,6 +46,7 @@ export type AppConfig = {
   wifi_ssid: string;
   xiaozhi_enabled: string;
   xiaozhi_ota_url: string;
+  xiaozhi_wake_enabled: string;
 };
 export const COMPONENT_FIELDS = {
   "http_policy": [
@@ -97,6 +98,7 @@ export const COMPONENT_FIELDS = {
   ],
   "xiaozhi": [
     "xiaozhi_enabled",
+    "xiaozhi_wake_enabled",
     "xiaozhi_ota_url"
   ],
   "wifi": [
@@ -155,6 +157,7 @@ export const GROUP_FIELDS = {
     "scheduler_enabled",
     "time_sync_enabled",
     "xiaozhi_enabled",
+    "xiaozhi_wake_enabled",
     "xiaozhi_ota_url"
   ],
   "time": [

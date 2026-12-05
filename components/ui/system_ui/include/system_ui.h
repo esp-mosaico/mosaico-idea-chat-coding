@@ -114,6 +114,14 @@ esp_err_t system_ui_set_callbacks(const system_ui_callbacks_t *callbacks, void *
 esp_err_t system_ui_update_network(const system_ui_network_state_t *state);
 
 /**
+ * @brief Queue an overlay for an already admitted voice session, without starting or ending one.
+ * @param generation Nonzero, monotonically increasing voice session number.
+ * @return ESP_OK if queued, ESP_ERR_INVALID_ARG for zero, ESP_ERR_INVALID_STATE if unavailable,
+ *         or ESP_ERR_TIMEOUT if the queue is full. The caller must exclude UI teardown.
+ */
+esp_err_t system_ui_present_voice(uint32_t generation);
+
+/**
  * @brief Trigger a short haptic click feedback pulse if supported by the board
  */
 void system_ui_click_feedback(void);

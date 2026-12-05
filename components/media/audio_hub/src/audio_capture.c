@@ -816,8 +816,8 @@ esp_err_t audio_capture_sub_flush(audio_capture_sub_handle_t sub)
     esp_err_t err = ESP_OK;
     if (sub->state != SUB_OPEN || sub->ring == NULL) {
         err = ESP_ERR_INVALID_STATE;
-    } else {
-        (void)xStreamBufferReset(sub->ring);
+    } else if (xStreamBufferReset(sub->ring) != pdPASS) {
+        err = ESP_FAIL;
     }
     xSemaphoreGive(sub->io_mtx);
     xSemaphoreGive(h->mtx);

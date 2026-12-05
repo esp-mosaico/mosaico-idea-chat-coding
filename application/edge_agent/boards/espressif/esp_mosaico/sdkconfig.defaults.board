@@ -38,6 +38,7 @@ CONFIG_SPI_FLASH_PLACE_FUNCTIONS_IN_IRAM=n
 # Voice discovery accesses NVS with flash auto-suspend. MQTT callbacks queue
 # events for the voice or Lua worker. All ESP-MQTT clients share the stack policy.
 CONFIG_APP_XIAOZHI_STACK_PSRAM=y
+CONFIG_APP_XIAOZHI_WAKE_WORD=y
 CONFIG_MQTT_TASK_STACK_ON_EXTERNAL_MEMORY=y
 
 # Keep I2S channel/controller state and its ISR dependencies in internal RAM.

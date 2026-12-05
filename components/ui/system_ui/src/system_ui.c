@@ -113,10 +113,13 @@ static void system_ui_event_task(void *arg)
             system_ui_handle_network_status_event(&event);
             break;
         case SYSTEM_UI_WORK_EVENT_VOICE_OPEN:
+        case SYSTEM_UI_WORK_EVENT_VOICE_ATTACH:
         case SYSTEM_UI_WORK_EVENT_VOICE_KEY:
             if (system_ui_lock() == ESP_OK) {
                 if (s_ui.started && event.generation == s_ui.generation) {
-                    esp_err_t err = system_ui_voice_show_locked(event.type == SYSTEM_UI_WORK_EVENT_VOICE_KEY);
+                    esp_err_t err = event.type == SYSTEM_UI_WORK_EVENT_VOICE_ATTACH ?
+                                    system_ui_voice_attach_locked(event.voice_generation) :
+                                    system_ui_voice_show_locked(event.type == SYSTEM_UI_WORK_EVENT_VOICE_KEY);
                     if (err == ESP_OK) {
                         system_ui_click_feedback();
                     } else {
@@ -420,6 +423,22 @@ esp_err_t system_ui_update_network(const system_ui_network_state_t *state)
     strlcpy(network->ap_ip, state->ap_ip ? state->ap_ip : "", sizeof(network->ap_ip));
     strlcpy(network->ap_password, state->ap_password ? state->ap_password : "", sizeof(network->ap_password));
     return system_ui_post_work_event(&event, pdMS_TO_TICKS(100));
+}
+
+esp_err_t system_ui_present_voice(uint32_t generation)
+{
+    if (!generation) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_ui.started || !s_ui.voice.read || s_ui.event_task_stop) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const system_ui_work_event_t event = {
+        .type = SYSTEM_UI_WORK_EVENT_VOICE_ATTACH,
+        .generation = s_ui.generation,
+        .voice_generation = generation,
+    };
+    return system_ui_post_work_event(&event, 0);
 }
 
 esp_err_t system_ui_lock(void)

@@ -15,6 +15,7 @@
 #define member cJSON_GetObjectItemCaseSensitive
 
 void host_advance_time(int64_t us);
+void test_voice_worker(claw_xiaozhi_handle_t s, xz_transport_t net);
 
 struct xz_transport {
     cJSON *reply;
@@ -679,14 +680,15 @@ int main(int argc, char **argv)
     hints(s, &net);
     conversation(s, &net);
     session_flow(s, &net);
-    cJSON_Delete(net.reply);
     assert(claw_xiaozhi_stop(s, WAIT_MS) == ESP_OK);
+    test_voice_worker(s, &net);
+    cJSON_Delete(net.reply);
     assert(claw_lua_runtime_stop(lua, WAIT_MS) == ESP_OK);
     assert(claw_im_gateway_stop(cfg.gateway, WAIT_MS) == ESP_OK);
     assert(claw_xiaozhi_delete(s) == ESP_OK);
     assert(claw_im_gateway_delete(cfg.gateway) == ESP_OK);
     assert(claw_im_catalog_delete(cfg.catalog) == ESP_OK);
     assert(claw_lua_runtime_delete(lua) == ESP_OK);
-    puts("Xiaozhi discovery and task lifecycle passed");
+    puts("Xiaozhi voice admission, discovery and task lifecycle passed");
     return 0;
 }

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "xiaozhi_internal.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "audio_hub.h"
@@ -118,11 +119,11 @@ esp_err_t xz_audio_open(xz_audio_t *out)
     return err;
 }
 
-void xz_audio_clear_input(xz_audio_t a)
+esp_err_t xz_audio_clear_input(xz_audio_t a)
 {
     a->buffered = 0;
     memset(&a->quiet, 0, sizeof(a->quiet));
-    audio_capture_sub_flush(a->input);
+    return audio_capture_sub_flush(a->input);
 }
 
 esp_err_t xz_audio_capture(xz_audio_t a, xz_transport_t t, bool *sent, bool *quiet)
@@ -145,6 +146,41 @@ esp_err_t xz_audio_capture(xz_audio_t a, xz_transport_t t, bool *sent, bool *qui
     }
     return xz_transport_audio(t, a->encoded, output.encoded_bytes, sent);
 }
+
+static esp_err_t write_output(xz_audio_t a, size_t total)
+{
+    size_t written = 0;
+    while (written < total) {
+        size_t n = audio_mixer_track_write(a->output, (uint8_t *)a->pcm + written, total - written);
+        if (!n) {
+            return ESP_ERR_TIMEOUT;
+        }
+        written += n;
+    }
+    return ESP_OK;
+}
+
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+esp_err_t xz_audio_ready_tone(xz_audio_t a)
+{
+    // Reuse decoder scratch at the mixer's rate. The silent tail lets the
+    // last tone frame reach the DAC before listen() discards pending input.
+    enum { TONE_MS = 80, TONE_HZ = 800, PEAK = 4096 };
+    const size_t count = a->output_samples * TONE_MS / OPUS_MAX_FRAME_MS;
+    const size_t total = a->output_samples * a->output_channels * sizeof(int16_t);
+    const float pi = 3.14159265f;
+    memset(a->pcm, 0, total);
+    for (size_t i = 0; i < count; ++i) {
+        float phase = pi * i / count;
+        int16_t sample = (int16_t)(PEAK * sinf(phase) * sinf(phase * (2 * TONE_HZ * TONE_MS / 1000)));
+        for (unsigned ch = 0; ch < a->output_channels; ++ch) {
+            a->pcm[i * a->output_channels + ch] = sample;
+        }
+    }
+    esp_err_t err = write_output(a, total);
+    return err == ESP_OK ? xz_audio_drain(a) : err;
+}
+#endif
 
 esp_err_t xz_audio_play(xz_audio_t a, uint8_t *data, size_t bytes, bool wait)
 {
@@ -174,15 +210,7 @@ esp_err_t xz_audio_play(xz_audio_t a, uint8_t *data, size_t bytes, bool wait)
             a->pcm[2 * i - 1] = a->pcm[2 * i - 2] = value;
         }
     }
-    size_t total = frame.decoded_size * a->output_channels, written = 0;
-    while (written < total) {
-        size_t n = audio_mixer_track_write(a->output, (uint8_t *)a->pcm + written, total - written);
-        if (!n) {
-            return ESP_ERR_TIMEOUT;
-        }
-        written += n;
-    }
-    return ESP_OK;
+    return write_output(a, frame.decoded_size * a->output_channels);
 }
 
 esp_err_t xz_audio_drain(xz_audio_t a)

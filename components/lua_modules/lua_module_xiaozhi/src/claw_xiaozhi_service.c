@@ -47,7 +47,7 @@ typedef struct {
     // The conversation worker owns these packets until playback or teardown.
     xz_packet_t *play[XZ_PLAY_SLOTS];
     unsigned head, queued;
-    bool joined, listening, awaiting_reply, finished, udp_audio;
+    bool joined, listening, awaiting_reply, finished, udp_audio, wake_prompt;
 } conversation_t;
 
 void xz_state(claw_xiaozhi_handle_t s, const char *state, esp_err_t error)
@@ -99,11 +99,19 @@ static esp_err_t listen(conversation_t *c)
               cJSON_AddStringToObject(json, "state", "start") && cJSON_AddStringToObject(json, "mode", "auto");
     esp_err_t err = ok ? xz_transport_json(c->net, json) : ESP_ERR_NO_MEM;
     cJSON_Delete(json);
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+    if (err == ESP_OK && c->wake_prompt && !atomic_load(&c->owner->ending)) {
+        c->wake_prompt = false;
+        err = xz_audio_ready_tone(c->audio);
+    }
+#endif
+    if (err == ESP_OK) {
+        err = xz_audio_clear_input(c->audio);
+    }
     if (err == ESP_OK) {
         c->listening = true;
         c->awaiting_reply = false;
         xz_tools_on_listen(c->tools);
-        xz_audio_clear_input(c->audio);
         xz_state(c->owner, "listening", ESP_OK);
     }
     return err;
@@ -410,9 +418,9 @@ static bool poll_idle(claw_xiaozhi_handle_t s, connection_t *link)
     return true;
 }
 
-static esp_err_t converse(claw_xiaozhi_handle_t s, const connection_t *link)
+static esp_err_t converse(claw_xiaozhi_handle_t s, const connection_t *link, bool by_voice)
 {
-    conversation_t c = {.owner = s, .net = link->mqtt, .udp_audio = link->ep->mqtt};
+    conversation_t c = {.owner = s, .net = link->mqtt, .udp_audio = link->ep->mqtt, .wake_prompt = by_voice};
     xz_state(s, "connecting", ESP_OK);
     esp_err_t err = run_conversation(&c, link->ep);
     // A server goodbye may overtake queued audio. Explicit End and errors
@@ -470,10 +478,88 @@ static void finish_conversation(claw_xiaozhi_handle_t s, esp_err_t err)
     }
 }
 
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+#define XZ_WAKE_RETRY_US (10 * 1000 * 1000)
+#define XZ_WAKE_REARM_US (500 * 1000)
+
+typedef struct {
+    xz_wake_t detector;
+    uint32_t revision;
+    int64_t retry_at;
+} wake_monitor_t;
+
+static esp_err_t start_locked(claw_xiaozhi_handle_t s, uint32_t *owned_generation);
+
+// Only the worker opens or closes SYSTEM input. No model or audio call holds
+// the admission mutex. A concurrent manual start or settings change wins.
+static bool monitor_wake(claw_xiaozhi_handle_t s, wake_monitor_t *m, bool available)
+{
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    uint32_t revision = s->wake_revision;
+    bool wanted = available && s->enabled && !s->running && !strcmp(s->settings.xiaozhi_wake_enabled, "true");
+    xSemaphoreGive(s->mutex);
+    if (!wanted && !m->detector && !m->retry_at && revision == m->revision) {
+        return false;
+    }
+    if (!wanted || revision != m->revision) {
+        xz_wake_close(m->detector);
+        *m = (wake_monitor_t) {
+            .revision = revision
+        };
+        xSemaphoreTake(s->mutex, portMAX_DELAY);
+        s->status.wake_active = false;
+        s->status.wake_error = ESP_OK;
+        xSemaphoreGive(s->mutex);
+        if (!wanted) {
+            return false;
+        }
+    }
+    if (esp_timer_get_time() < m->retry_at) {
+        return false;
+    }
+    bool opening = !m->detector, detected = false;
+    esp_err_t err = opening ? xz_wake_open(s->wake, &m->detector) : ESP_OK;
+    if (err == ESP_OK) {
+        err = xz_wake_poll(m->detector, &detected);
+    }
+    if (!opening && !detected && err == ESP_OK) {
+        return false;
+    }
+    if (detected || err != ESP_OK) {
+        xz_wake_close(m->detector);
+        m->detector = NULL;
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW("xiaozhi", "Wake detector: %s", esp_err_to_name(err));
+        m->retry_at = esp_timer_get_time() + XZ_WAKE_RETRY_US;
+    }
+    // The idle IP check is rate-limited. Confirm connectivity before admission.
+    detected = detected && network_ready();
+    uint32_t created = 0;
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    if (s->enabled && !s->running && s->wake_revision == revision) {
+        s->status.wake_active = m->detector != NULL;
+        s->status.wake_error = err;
+        if (err == ESP_OK && detected) {
+            s->status.wake_error = start_locked(s, &created);
+        }
+    }
+    xSemaphoreGive(s->mutex);
+    if (created && s->on_wake) {
+        s->on_wake(s->wake_ctx, created);
+    }
+    return created != 0;
+}
+#endif
+
 static void worker(void *ctx)
 {
     claw_xiaozhi_handle_t s = ctx;
     connection_t link = {0};
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+    wake_monitor_t monitor = {0};
+    int64_t next_ip_check = 0;
+#endif
     int64_t retry_at = 0;
     uint32_t backoff = XZ_RETRY_FIRST_MS;
     for (;;) {
@@ -485,8 +571,28 @@ static void worker(void *ctx)
         if (!enabled) {
             break;
         }
-        bool online = network_ready();
-        if (link.ep && (!online || (link.mqtt && (refresh || !xz_transport_connected(link.mqtt))))) {
+        bool online;
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+        // Microphone notifications can arrive every 20 ms. Keep IP checks
+        // at the normal idle cadence while the detector is running.
+        int64_t now = esp_timer_get_time();
+        online = monitor.detector && !requested && now < next_ip_check;
+        if (!online) {
+            online = network_ready();
+            next_ip_check = now + XZ_IDLE_POLL_MS * 1000;
+        }
+#else
+        online = network_ready();
+#endif
+        bool disconnected = link.ep && (!online || (link.mqtt && (refresh || !xz_transport_connected(link.mqtt))));
+        bool by_voice = false;
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+        // An endpoint exists only after discovery and any required pairing.
+        // Release input before a manual start or a blocking disconnect.
+        by_voice = monitor_wake(s, &monitor, link.ep && !disconnected && !requested);
+        requested |= by_voice;
+#endif
+        if (disconnected) {
             release_connection(s, &link);
         }
         if (requested && atomic_load(&s->ending)) {
@@ -507,7 +613,7 @@ static void worker(void *ctx)
         wifi_ps_type_t ps = suspend_power_save();
         esp_err_t err = link.ep ? ESP_OK : prepare_connection(s, &link, requested);
         if (err == ESP_OK && requested && !atomic_load(&s->ending)) {
-            err = converse(s, &link);
+            err = converse(s, &link, by_voice);
         }
         restore_power_save(ps);
         if (err != ESP_OK) {
@@ -520,11 +626,19 @@ static void worker(void *ctx)
         }
         if (requested) {
             finish_conversation(s, err);
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+            monitor.retry_at = esp_timer_get_time() + XZ_WAKE_REARM_US;
+#endif
         }
         // A concurrent start during idle discovery is served on the next pass.
     }
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+    xz_wake_close(monitor.detector);
+#endif
     release_connection(s, &link);
     xSemaphoreTake(s->mutex, portMAX_DELAY);
+    s->status.wake_active = false;
+    s->status.wake_error = ESP_OK;
     s->worker_live = s->running = false;
     s->status.activation_code[0] = 0;
     xSemaphoreGive(s->done);
@@ -559,6 +673,8 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
         s->catalog = cfg->catalog;
         s->gateway = cfg->gateway;
         s->worker_stack_in_psram = cfg->worker_stack_in_psram;
+        s->on_wake = cfg->on_wake;
+        s->wake_ctx = cfg->wake_ctx;
         strcpy(s->board, cfg->board);
         strcpy(s->status.state, "disabled");
         static const xz_parameters_t status_params = {
@@ -767,6 +883,12 @@ esp_err_t claw_xiaozhi_apply_settings(claw_xiaozhi_handle_t s, const xiaozhi_set
     bool enable = !strcmp(settings->xiaozhi_enabled, "true");
     xSemaphoreTake(s->mutex, portMAX_DELAY);
     bool same = !s->draining && s->enabled == enable && !strcmp(s->settings.xiaozhi_ota_url, settings->xiaozhi_ota_url);
+    if (same && strcmp(s->settings.xiaozhi_wake_enabled, settings->xiaozhi_wake_enabled)) {
+        // Discovery borrows the URL. Leave it, the conversation and detached jobs intact.
+        strcpy(s->settings.xiaozhi_wake_enabled, settings->xiaozhi_wake_enabled);
+        ++s->wake_revision;
+        xSemaphoreGive(s->wake);
+    }
     xSemaphoreGive(s->mutex);
     if (same) {
         return ESP_OK;

@@ -23,6 +23,9 @@ typedef struct {
     const char *board;
     const char *status_script;
     bool worker_stack_in_psram; /*!< Require an external voice stack and flash auto-suspend for NVS access. */
+    /** Optional, nonblocking notification on the worker after local wake admission. */
+    void (*on_wake)(void *ctx, uint32_t generation);
+    void *wake_ctx;
 } claw_xiaozhi_config_t;
 
 typedef struct {
@@ -34,6 +37,8 @@ typedef struct {
     uint32_t agent_hint_id; /*!< Last task number sent as a prompt in this conversation, or zero. */
     bool agent_hint_read;  /*!< A terminal MCP reply for that prompt was sent during its turn. */
     bool mqtt_connected; /*!< The service has an open MQTT control connection. */
+    bool wake_active;    /*!< Local detector holds the system microphone while idle. */
+    esp_err_t wake_error; /*!< Detector failure does not prevent manual conversation. */
 } claw_xiaozhi_status_t;
 
 #define CLAW_XIAOZHI_CHAT_TURNS 20

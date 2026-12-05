@@ -552,6 +552,27 @@ static void test_voice_panel(lv_display_t *display)
     advance(6000);
     TEST_ASSERT_TRUE(!s_modal && lv_screen_active() == app);
     test_history(indev, &voice);
+    // External sessions are displayed by generation, including when the
+    // previous transcript is still open. A late event cannot toggle voice.
+    uint32_t previous = voice.generation;
+    TEST_ASSERT_TRUE(system_ui_voice_attach_locked(previous) == ESP_OK);
+    advance(200);
+    voice.running = false;
+    advance(300);
+    voice.running = true;
+    ++voice.generation;
+    TEST_ASSERT_TRUE(system_ui_voice_attach_locked(voice.generation) == ESP_OK);
+    TEST_ASSERT_TRUE(system_ui_voice_attach_locked(previous) == ESP_OK);
+    TEST_ASSERT_TRUE(system_ui_voice_attach_locked(voice.generation) == ESP_OK);
+    advance(200);
+    TEST_ASSERT_TRUE(s_modal && voice.running && voice.generation == previous + 1);
+    send_pointer(indev, 42, 36, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 42, 36, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(!s_modal && voice.running);
+    voice.running = false;
+    TEST_ASSERT_TRUE(system_ui_voice_attach_locked(previous) == ESP_OK);
+    advance(200);
+    TEST_ASSERT_TRUE(!s_modal && !voice.running && voice.generation == previous + 1);
     TEST_ASSERT_TRUE(lv_screen_active() == app);
     lv_indev_delete(indev);
     s_display_exclusive = false;
