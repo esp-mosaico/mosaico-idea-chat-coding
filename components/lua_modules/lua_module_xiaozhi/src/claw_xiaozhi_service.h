@@ -6,6 +6,8 @@
 #pragma once
 
 #include "agent_host.h"
+#include "claw_im_session.h"
+#include "claw_im_gateway.h"
 #include "claw_lua_runtime.h"
 #include "claw_service_ref.h"
 #include "xiaozhi_settings.h"
@@ -15,6 +17,9 @@ typedef struct claw_xiaozhi_service *claw_xiaozhi_handle_t;
 typedef struct {
     claw_lua_runtime_handle_t lua;
     agent_host_handle_t agent;
+    claw_im_session_handle_t sessions;
+    claw_im_catalog_handle_t catalog;
+    claw_im_gateway_handle_t gateway;
     const char *board;
     const char *status_script;
     bool worker_stack_in_psram; /*!< Require an external voice stack and flash auto-suspend for NVS access. */
@@ -72,3 +77,12 @@ esp_err_t claw_xiaozhi_register_script(claw_xiaozhi_handle_t service, const char
 /** Close admission and drain within the caller's timeout. A timeout retains the owner for retry. */
 esp_err_t claw_xiaozhi_stop(claw_xiaozhi_handle_t service, uint32_t timeout_ms);
 esp_err_t claw_xiaozhi_delete(claw_xiaozhi_handle_t service);
+
+/** Native router hooks. Only a live, matching delegation may accept input.
+ * On ESP_OK the worker owns completion until it calls control->complete. */
+esp_err_t claw_xiaozhi_route_input(claw_xiaozhi_handle_t service, const claw_execution_context_t *ctx,
+                                   const char *text, const agent_host_input_control_t *control);
+/** Observe lifecycle before publishing. True consumes a voice-only approval or error. */
+bool claw_xiaozhi_agent_event(claw_xiaozhi_handle_t service, const agent_host_event_t *view, const char *outbound_id);
+/** Reports dropped and failed native inbound/outbound routes. */
+void claw_xiaozhi_route_finished(claw_xiaozhi_handle_t service, const claw_event_t *event, esp_err_t error);

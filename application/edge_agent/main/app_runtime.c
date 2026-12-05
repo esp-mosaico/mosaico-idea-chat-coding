@@ -109,9 +109,6 @@ struct app_runtime_t {
     claw_app_service_handle_t apps; // Shared App lifecycle of the Launcher, Lua app module and MCP
     claw_time_sync_service_handle_t time_sync;
     claw_mcp_service_handle_t mcp;
-#if CONFIG_APP_XIAOZHI
-    claw_xiaozhi_handle_t xiaozhi;
-#endif
     mcp_mdns_handle_t mcp_discovery;
     app_pkg_handle_t pkg;
     app_lua_modules_handle_t modules;
@@ -334,7 +331,7 @@ static esp_err_t install_lua_modules(app_runtime_handle_t rt, const app_startup_
         .router = rt->core.router,
         .im = rt->core.im,
 #if CONFIG_APP_XIAOZHI
-        .xiaozhi = claw_xiaozhi_get_ref(rt->xiaozhi),
+        .xiaozhi = claw_xiaozhi_get_ref(rt->core.xiaozhi),
 #endif
         .scheduler = rt->core.scheduler ? claw_scheduler_service_get_ref(rt->core.scheduler) : NULL,
                              .time_sync = rt->time_sync ? claw_time_sync_service_get_ref(rt->time_sync) : NULL,
@@ -450,7 +447,7 @@ static esp_err_t start_agent(app_runtime_handle_t rt, const llm_settings_t *llm)
 static esp_err_t apply_startup_settings(app_runtime_handle_t rt, const app_startup_settings_t *settings)
 {
 #if CONFIG_APP_XIAOZHI
-    ESP_RETURN_ON_ERROR(claw_xiaozhi_apply_settings(rt->xiaozhi, &settings->xiaozhi), TAG, "Configure Xiaozhi");
+    ESP_RETURN_ON_ERROR(claw_xiaozhi_apply_settings(rt->core.xiaozhi, &settings->xiaozhi), TAG, "Configure Xiaozhi");
 #endif
     if (rt->core.scheduler) {
         // Schedules are optional; the service stays disabled and the rest of the runtime keeps running.
@@ -483,7 +480,7 @@ static void voice_status_json(void *ctx, cJSON *json)
 {
     claw_xiaozhi_status_t status;
     app_runtime_handle_t rt = ctx;
-    if (claw_xiaozhi_status(rt->xiaozhi, &status) != ESP_OK) {
+    if (claw_xiaozhi_status(rt->core.xiaozhi, &status) != ESP_OK) {
         return;
     }
     cJSON_AddStringToObject(json, "state", status.state);
@@ -505,9 +502,9 @@ static esp_err_t voice_control(void *ctx, bool start)
 {
     app_runtime_handle_t rt = ctx;
     if (!start) {
-        return claw_xiaozhi_end_conversation(rt->xiaozhi);
+        return claw_xiaozhi_end_conversation(rt->core.xiaozhi);
     }
-    claw_service_ref_handle_t ref = claw_xiaozhi_get_ref(rt->xiaozhi);
+    claw_service_ref_handle_t ref = claw_xiaozhi_get_ref(rt->core.xiaozhi);
     if (!claw_service_ref_acquire(ref)) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -534,18 +531,20 @@ static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings
             ESP_LOGW(TAG, "audio_hub_start skipped: %s", esp_err_to_name(err));
         }
     }
+    ESP_RETURN_ON_ERROR(create_router_and_im(rt), TAG, "Create router and IM host");
 #if CONFIG_APP_XIAOZHI
     char voice_script[APP_FILE_PATH_LEN];
     ESP_RETURN_ON_ERROR(claw_paths_join(CLAW_PATH_SYSTEM, "router_scripts/xiaozhi_device_status.lua", voice_script, sizeof(voice_script)), TAG, "Voice script path");
     const claw_xiaozhi_config_t voice = {
+        .gateway = claw_im_host_get_gateway(rt->core.im), .sessions = claw_im_host_get_session(rt->core.im),
+        .catalog = claw_im_host_get_catalog(rt->core.im),
         .lua = rt->lua, .agent = rt->core.agent, .board = CONFIG_ESP_BOARD_NAME, .status_script = voice_script,
 #ifdef CONFIG_APP_XIAOZHI_STACK_PSRAM
         .worker_stack_in_psram = true,
 #endif
     };
-    ESP_RETURN_ON_ERROR(claw_xiaozhi_create(&voice, &rt->xiaozhi), TAG, "Create voice service");
+    ESP_RETURN_ON_ERROR(claw_xiaozhi_create(&voice, &rt->core.xiaozhi), TAG, "Create voice service");
 #endif
-    ESP_RETURN_ON_ERROR(create_router_and_im(rt), TAG, "Create router and IM host");
     ESP_RETURN_ON_ERROR(install_lua_modules(rt, settings), TAG, "Install Lua modules");
     ESP_RETURN_ON_ERROR(claw_lua_runtime_start(rt->lua), TAG, "Start Lua runtime");
     if (rt->mcp) {
@@ -619,8 +618,8 @@ static esp_err_t drain(void *ctx, int64_t deadline)
     ESP_RETURN_ON_ERROR(system_ui_quiesce(REMAINING()), TAG, "Drain System UI");
 #endif
 #if CONFIG_APP_XIAOZHI
-    if (rt->xiaozhi) {
-        ESP_RETURN_ON_ERROR(claw_xiaozhi_stop(rt->xiaozhi, REMAINING()), TAG, "Drain Xiaozhi");
+    if (rt->core.xiaozhi) {
+        ESP_RETURN_ON_ERROR(claw_xiaozhi_stop(rt->core.xiaozhi, REMAINING()), TAG, "Drain Xiaozhi");
     }
 #endif
     if (rt->time_sync) {
@@ -679,9 +678,9 @@ static esp_err_t drain(void *ctx, int64_t deadline)
         rt->modules = NULL;
     }
 #if CONFIG_APP_XIAOZHI
-    if (rt->xiaozhi) {
-        ESP_RETURN_ON_ERROR(claw_xiaozhi_delete(rt->xiaozhi), TAG, "Delete Xiaozhi");
-        rt->xiaozhi = NULL;
+    if (rt->core.xiaozhi) {
+        ESP_RETURN_ON_ERROR(claw_xiaozhi_delete(rt->core.xiaozhi), TAG, "Delete Xiaozhi");
+        rt->core.xiaozhi = NULL;
     }
 #endif
 #if CONFIG_APP_LUA_MODULE_AUDIO
@@ -793,7 +792,7 @@ LIVE_APPLY(time_sync, rt->time_sync ? claw_time_sync_service_apply_settings(rt->
 LIVE_APPLY(mcp_server, rt->mcp ? claw_mcp_service_apply_settings(rt->mcp, next) : ESP_ERR_NOT_SUPPORTED)
 LIVE_APPLY(skills_lab, configure_skills_lab(rt, next))
 #if CONFIG_APP_XIAOZHI
-LIVE_APPLY(xiaozhi, claw_xiaozhi_apply_settings(rt->xiaozhi, next))
+LIVE_APPLY(xiaozhi, claw_xiaozhi_apply_settings(rt->core.xiaozhi, next))
 #endif
 #undef LIVE_APPLY
 
@@ -920,7 +919,7 @@ agent_host_handle_t app_runtime_acquire_agent(app_runtime_handle_t rt)
 #if CONFIG_APP_XIAOZHI
 claw_xiaozhi_handle_t app_runtime_acquire_voice(app_runtime_handle_t rt)
 {
-    return rt && claw_lifecycle_acquire(rt->lifecycle) ? rt->xiaozhi : NULL;
+    return rt && claw_lifecycle_acquire(rt->lifecycle) ? rt->core.xiaozhi : NULL;
 }
 #endif
 

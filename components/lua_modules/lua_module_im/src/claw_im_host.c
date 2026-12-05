@@ -163,7 +163,7 @@ static esp_err_t im_host_inbound(const claw_im_gateway_inbound_event_t *inbound,
     if (!strcmp(event_type, CLAW_IM_APPROVAL_EVENT)) {
         return handle_button(handle, inbound);
     }
-    if (strcmp(event_type, IM_HOST_MESSAGE_EVENT) == 0 && inbound->text && inbound->text[0]) {
+    if (!inbound->session_id && strcmp(event_type, IM_HOST_MESSAGE_EVENT) == 0 && inbound->text && inbound->text[0]) {
         return claw_im_session_publish_message(handle->session, inbound->source, inbound->channel, inbound->chat_id,
                                                CLAW_AGENT_SESSION_PERSISTENCE_PERSISTENT, inbound->text,
                                                inbound->sender_id, inbound->message_id);
@@ -179,6 +179,13 @@ static esp_err_t im_host_inbound(const claw_im_gateway_inbound_event_t *inbound,
     strlcpy(event->chat_id, inbound->chat_id, sizeof(event->chat_id));
     if (inbound->sender_id) {
         strlcpy(event->sender_id, inbound->sender_id, sizeof(event->sender_id));
+    }
+    if (inbound->session_id) {
+        event->session_id = inbound->session_id;
+        if (strlcpy(event->correlation_id, inbound->message_id, sizeof(event->correlation_id)) >= sizeof(event->correlation_id)) {
+            free(event);
+            return ESP_ERR_INVALID_SIZE;
+        }
     }
     strlcpy(event->message_id, inbound->message_id, sizeof(event->message_id));
     if (inbound->content_type) {

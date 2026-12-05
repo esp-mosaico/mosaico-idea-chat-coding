@@ -76,11 +76,20 @@ Set `async=true` to also list the script under `run_lua_async`. Xiaozhi can then
 
 ## Agent tools
 
-The following device MCP tools use the configured ESP-Claw Agent.
+Xiaozhi delegates through the IM gateway and the device’s message and Agent output rules. The IM binding for channel `xiaozhi`, chat `voice` stores the device’s selection in NVS. The shared IM catalog owns the title and source. The Agent persists conversation history. Ordinary voice turns stay out of the catalog. A custom router configuration must forward incoming text to `agent_input` and Agent output to `im_send` on its original route. The default rules `im_any_message_agent` and `agent_out_message` do both.
 
-- `ask_agent({text=...})` starts a dedicated ephemeral session. The final answer is returned directly if available within 3 seconds. Otherwise a receipt with `task_id` and `status="running"` releases the voice turn. A lost connection or leaving the App also releases the turn. Look up the accepted task before submitting again.
-- `get_agent_result({task_id=...})` returns the task number, status and available result. Omit the number to read the latest task. The newest four tasks remain in device memory across voice sessions. The final text limit is 4095 bytes.
-- `cancel_agent_task({task_id=...})` requests cancellation of a specific task. A `cancelling` status can be checked again. Completed actions cannot be undone.
+| Device MCP tool | Behavior |
+| --- | --- |
+| `ask_agent({text, claw_session_id?})` | Send a task or a follow-up. Omit the ID to use the selected session, creating one on first use. An explicit ID targets only this turn. An unknown, private or deleted target fails. A busy session rejects the prompt without interrupting its turn. |
+| `agent_sessions({action, ...})` | `list` accepts a title substring `query` and a `cursor`. `select` requires `claw_session_id`. `create` accepts an optional `title` and selects the new session. Neither change submits a prompt. |
+| `get_agent_result({task_id?})` | Read a specific task or the latest one. The device retains the four latest Agent tasks across voice conversations. |
+| `cancel_agent_task({task_id})` | Request an interrupt for this turn only. Check again if the status is `cancelling`. History is retained. Completed actions cannot be undone. |
+
+Lists return `selected_claw_session_id`, up to four `sessions` with `claw_session_id`, `title`, `source` and `current`, and `next_cursor` (null at the end). Resolve duplicate names with the user before selecting by ID. An unnamed voice session takes its title from its first prompt. Web renames are visible to Xiaozhi.
+
+Task receipts include `claw_session_id`, `title`, `task_id`, `status` and `result`. A task taking more than 3 seconds returns `running`. Look up an accepted task after reconnecting. A `done` result ends one turn. If Claw asks a question, relay the answer with `ask_agent` and the original session ID, even after switching. A permission prompt returns `needs_approval` with the tool and `request_id`. Only a trusted local caller can use `require("agent").session.respond(claw_session_id, request_id, text)` for that request. The final text limit is 4095 bytes.
+
+Everyone using the device shares the selected session. Voice can use public Web and IM sessions in the catalog and returns their names and delegated results to the configured Xiaozhi server. Each persistent session keeps its original source. Voice turns reply to their own task. Web continuations of a voice session reply in Web.
 
 After sending a `running` receipt, the device can prompt Xiaozhi to read the result of the latest Agent task. It waits for `done` or `failed`, playback to finish, and 1.2 seconds of quiet microphone input. Within 60 seconds of accepting the task, it attempts one `listen` message with `state="detect"` and `text="agent done N"` in the original voice session. The prompt carries only the task number. A terminal lookup, cancellation, a newer Agent task or the end of the session suppresses the prompt.
 

@@ -63,6 +63,12 @@ esp_err_t app_bridges_agent_event(const agent_host_event_t *view, void *ctx)
     }
     agent_host_router_event_t *routed = NULL;
     esp_err_t err = agent_host_router_event_create(view, &routed);
+#if CONFIG_APP_XIAOZHI
+    if (claw_xiaozhi_agent_event(bridges->xiaozhi, view, routed ? routed->event.event_id : NULL)) {
+        agent_host_router_event_free(routed);
+        return ESP_OK;
+    }
+#endif
     if (err == ESP_ERR_NOT_SUPPORTED) {
         return ESP_OK;
     }
@@ -88,10 +94,15 @@ esp_err_t app_bridges_agent_event(const agent_host_event_t *view, void *ctx)
     if (err != ESP_OK && tracked) {
         (void)claw_im_session_clear_input_request(sessions, view->session_id, routed->event.request_id);
     }
-    agent_host_router_event_free(routed);
     if (view->event->kind == CLAW_AGENT_EVENT_KIND_OUTPUT_END && (err == CLAW_LUA_ERR_BUSY || err == ESP_ERR_NO_MEM)) {
-        return ESP_ERR_NOT_FINISHED;
+        err = ESP_ERR_NOT_FINISHED;
     }
+#if CONFIG_APP_XIAOZHI
+    if (err != ESP_OK && err != ESP_ERR_NOT_FINISHED && routed) {
+        claw_xiaozhi_route_finished(bridges->xiaozhi, &routed->event, err);
+    }
+#endif
+    agent_host_router_event_free(routed);
     return err;
 }
 
@@ -109,6 +120,16 @@ esp_err_t app_bridges_agent_input(void *ctx, const claw_event_router_input_t *in
         .deadline_us = action->execution->deadline_us,
         .complete = action->complete, .complete_ctx = action->complete_ctx
     };
+#if CONFIG_APP_XIAOZHI
+    const claw_execution_context_t *exec = action->execution;
+    if (exec->principal && !strcmp(exec->principal, APP_ROUTER_VOICE_PRINCIPAL)) {
+        if (exec->source != CLAW_EXECUTION_ROUTER || exec->event_hops || id != exec->session_id ||
+                input->request_id || exec->request_id) {
+            return ESP_ERR_NOT_ALLOWED;
+        }
+        return claw_xiaozhi_route_input(bridges->xiaozhi, exec, input->text, &control);
+    }
+#endif
     return agent_host_session_input_async(bridges->agent, action->execution, (uint32_t)id,
                                           input->request_id ? input->request_id : action->execution->request_id,
                                           input->text, &control);
@@ -133,7 +154,7 @@ esp_err_t app_bridges_send_message(void *ctx, const claw_event_router_message_t 
     const claw_im_gateway_control_t control = {
         .stop_requested = action->stop_requested, .ctx = action->stop_ctx, .deadline_us = execution->deadline_us
     };
-    const claw_im_gateway_message_t message = {
+    claw_im_gateway_message_t message = {
         .channel = channel, .chat_id = chat, .message = input->message, .message_id = input->message_id,
         .session_id = execution->session_id,
         .agent_output = execution->source == CLAW_EXECUTION_ROUTER && !execution->event_hops && execution->principal &&
@@ -141,6 +162,18 @@ esp_err_t app_bridges_send_message(void *ctx, const claw_event_router_message_t 
         .event_type = input->event_type, .link_url = input->link_url, .link_label = input->link_label,
         .control = &control
     };
+#if CONFIG_APP_XIAOZHI
+    if (!strcmp(channel, CLAW_IM_CHANNEL_XIAOZHI) ||
+            (execution->channel && !strcmp(execution->channel, CLAW_IM_CHANNEL_XIAOZHI))) {
+        if (execution->source != CLAW_EXECUTION_ROUTER || execution->event_hops || !execution->principal ||
+                strcmp(execution->principal, APP_ROUTER_AGENT_PRINCIPAL) || !execution->channel ||
+                strcmp(channel, execution->channel) || !execution->chat_id || strcmp(chat, execution->chat_id)) {
+            return ESP_ERR_NOT_ALLOWED;
+        }
+        message.session_id = execution->session_id;
+        message.message_id = action->event_id;
+    }
+#endif
     return claw_im_gateway_try_send_message_async(claw_im_host_get_gateway(bridges->im), &message, action->complete,
                                                   action->complete_ctx);
 }
@@ -155,6 +188,13 @@ void app_bridges_on_result(const claw_event_t *event, const claw_event_router_re
             execution->request_id != event->request_id) {
         return;
     }
+#if CONFIG_APP_XIAOZHI
+    if (!strcmp(execution->principal, APP_ROUTER_VOICE_PRINCIPAL) ||
+            (!strcmp(execution->principal, APP_ROUTER_AGENT_PRINCIPAL) &&
+             !strcmp(event->target_channel, CLAW_IM_CHANNEL_XIAOZHI))) {
+        claw_xiaozhi_route_finished(bridges->xiaozhi, event, result->last_error);
+    }
+#endif
     bool processed = result->last_error == ESP_OK && result->action_count && result->route != CLAW_EVENT_ROUTER_DROPPED;
     if (!strcmp(execution->principal, APP_ROUTER_SCHEDULER_PRINCIPAL) && !strcmp(event->source, "scheduler")) {
         if (!bridges->scheduler) {
@@ -178,6 +218,11 @@ void app_bridges_on_result(const claw_event_t *event, const claw_event_router_re
 esp_err_t app_bridges_publish_im(const claw_event_t *event, void *ctx)
 {
     app_bridges_t *bridges = ctx;
+#if CONFIG_APP_XIAOZHI
+    if (!strcmp(event->source, CLAW_IM_CHANNEL_XIAOZHI) && !strcmp(event->source_channel, CLAW_IM_CHANNEL_XIAOZHI)) {
+        return claw_event_router_publish_native(bridges->router, event, APP_ROUTER_VOICE_PRINCIPAL);
+    }
+#endif
     return claw_event_router_publish_native(bridges->router, event, NULL);
 }
 

@@ -31,6 +31,8 @@ IM handler calls `agent_host_session_respond_im` to verify the session, channel,
 chat, initiating sender, and request ID. Web IM uses a random per-tab sender key. Editable router rules cannot approve critical operations.
 A response or withdrawal clears the snapshot and the pending IM request.
 
+A native adapter can submit an exclusive prompt to an idle public session with a unique correlation ID. The host checks pending input, active turns and permission requests under the session lock. While this turn owns the session, other prompts report busy. Explicit permission responses remain available. A scoped interrupt must match the accepted channel, endpoint and correlation ID. If the input is still queued, the interrupt is deferred until its user turn starts. The session remains open.
+
 Lifecycle calls must be serialized by the host. Quiesce ingress and Lua jobs,
 stop this service while Rust is still running, then delete the Lua runtime and
 service before deinitializing Rust. Stop closes only streams opened by this

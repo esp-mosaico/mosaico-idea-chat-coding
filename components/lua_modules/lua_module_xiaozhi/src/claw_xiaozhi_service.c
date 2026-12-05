@@ -534,7 +534,8 @@ static void worker(void *ctx)
 
 esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_handle_t *out)
 {
-    if (!cfg || !cfg->lua || !cfg->agent || !cfg->status_script || !cfg->board || strlen(cfg->board) >= sizeof(((claw_xiaozhi_handle_t)0)->board) || !out) {
+    if (!cfg || !cfg->lua || !cfg->agent || !cfg->sessions || !cfg->catalog || !cfg->gateway ||
+            !cfg->status_script || !cfg->board || strlen(cfg->board) >= sizeof(((claw_xiaozhi_handle_t)0)->board) || !out) {
         return ESP_ERR_INVALID_ARG;
     }
     *out = NULL;
@@ -554,6 +555,9 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
     if (err == ESP_OK) {
         s->lua = cfg->lua;
         s->agent = cfg->agent;
+        s->sessions = cfg->sessions;
+        s->catalog = cfg->catalog;
+        s->gateway = cfg->gateway;
         s->worker_stack_in_psram = cfg->worker_stack_in_psram;
         strcpy(s->board, cfg->board);
         strcpy(s->status.state, "disabled");
@@ -564,7 +568,15 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
         err = xz_script_register(s, "read_device_status", "读取本机芯片、固件、重启原因和运行时间。", cfg->status_script,
                                  XZ_STATUS_TIMEOUT_MS, &status_params);
     }
+    if (err == ESP_OK) {
+        const claw_im_gateway_platform_ops_t ops = {.send_message = xz_im_receive};
+        const claw_im_gateway_platform_config_t platform = {
+            .channel = CLAW_IM_CHANNEL_XIAOZHI, .ops = &ops, .user_ctx = s
+        };
+        err = claw_im_gateway_register_platform(s->gateway, &platform);
+    }
     if (err != ESP_OK) {
+        xz_scripts_free(s);
         if (s->ref) {
             claw_service_ref_delete(s->ref);
         }
@@ -716,7 +728,11 @@ esp_err_t claw_xiaozhi_stop(claw_xiaozhi_handle_t s, uint32_t ms)
     strcpy(s->status.state, live ? "stopping" : "disabled");
     xSemaphoreGive(s->wake);
     xSemaphoreGive(s->mutex);
-    esp_err_t err = claw_service_ref_quiesce(s->ref, ms);
+    esp_err_t err = claw_im_gateway_set_platform_enabled(s->gateway, CLAW_IM_CHANNEL_XIAOZHI, false);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = claw_service_ref_quiesce(s->ref, ms);
     if (err != ESP_OK) {
         return err;
     }
@@ -759,6 +775,12 @@ esp_err_t claw_xiaozhi_apply_settings(claw_xiaozhi_handle_t s, const xiaozhi_set
     if (err != ESP_OK) {
         return err;
     }
+    if (enable) {
+        err = claw_im_gateway_set_platform_enabled(s->gateway, CLAW_IM_CHANNEL_XIAOZHI, true);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
     xSemaphoreTake(s->mutex, portMAX_DELAY);
     s->settings = *settings;
     if (enable) {
@@ -777,7 +799,11 @@ esp_err_t claw_xiaozhi_apply_settings(claw_xiaozhi_handle_t s, const xiaozhi_set
         }
     }
     xSemaphoreGive(s->mutex);
-    return err == ESP_OK ? claw_service_ref_set(s->ref, enable ? s : NULL) : err;
+    if (err != ESP_OK) {
+        esp_err_t cleanup = claw_im_gateway_set_platform_enabled(s->gateway, CLAW_IM_CHANNEL_XIAOZHI, false);
+        return cleanup == ESP_OK ? err : cleanup;
+    }
+    return claw_service_ref_set(s->ref, enable ? s : NULL);
 }
 
 esp_err_t claw_xiaozhi_delete(claw_xiaozhi_handle_t s)
@@ -791,7 +817,11 @@ esp_err_t claw_xiaozhi_delete(claw_xiaozhi_handle_t s)
     if (busy) {
         return ESP_ERR_INVALID_STATE;
     }
-    esp_err_t err = claw_service_ref_delete(s->ref);
+    esp_err_t err = claw_im_gateway_unregister_platform(s->gateway, CLAW_IM_CHANNEL_XIAOZHI);
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
+        return err;
+    }
+    err = claw_service_ref_delete(s->ref);
     if (err != ESP_OK) {
         return err;
     }
