@@ -32,6 +32,12 @@ With `udp_probe` negotiated, authenticated PING/PONG messages check the audio pa
 
 For UDP replies, the worker buffers up to 48 compressed Opus packets, preferring PSRAM. Playback starts when three packets arrive, the 120 ms startup timer expires, or a stop arrives. The worker keeps receiving while the mixer makes room, and applies backpressure when the queue fills. It waits for the audio tail and queued playback before listening again. Ending the session locally discards queued packets.
 
+## Desktop Apps
+
+On a board with the System UI Launcher, ask Xiaozhi to open an installed App by its display name. The native `desktop_apps` tool accepts `{"action":"list"}` and returns visible foreground Apps with their `app_id` and `display_name`. Pass a non-null `next_cursor` as `cursor` to read the next page. Then call it with `{"action":"open","app_id":"guess_number"}` for an installed App with that ID.
+
+The desktop service starts the installed entry with its manifest arguments. The reply includes a job ID and `started` or `already_running`. A different foreground owner returns `busy`. An unreadable entry file returns `app_unreadable` and leaves the current screen in place. Opening an App dismisses the matching voice overlay, and the App keeps running after the conversation ends. The registry is available again after reboot. The `last_opened_app` field in voice status identifies the most recent successful open in the current conversation. If a published script already owns the tool name at upgrade, the native tool advertises a numbered suffix.
+
 ## Lua tools
 
 Xiaozhi can discover tools while MQTT is idle and call them during a conversation. Calling a script by its registered tool name waits for its JSON result. Ending the conversation cancels an unfinished direct call. The built-in `read_device_status` reports the chip, firmware, reset reason and uptime. Its optional boolean `include_memory` defaults to `false`.

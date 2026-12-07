@@ -62,7 +62,8 @@ static bool tool_marker(claw_xiaozhi_handle_t s, const char *text)
     if (len < 3 || strcmp(text + len - 3, "...")) {
         return false;
     }
-    if (xz_builtin_name(text, len - 3)) {
+    if (xz_builtin_name(text, len - 3) || (s->apps && strlen(s->app_tool_name) == len - 3 &&
+                                           !strncmp(text, s->app_tool_name, len - 3))) {
         return true;
     }
     for (size_t i = 0; i < s->script_count; ++i) {

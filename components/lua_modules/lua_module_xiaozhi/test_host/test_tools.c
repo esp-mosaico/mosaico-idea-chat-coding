@@ -6,7 +6,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include "esp_timer.h"
+#include "lua_module_app.h"
 #include "lua_module_xiaozhi.h"
 #include "xiaozhi_internal.h"
 #include "xiaozhi_quiet.h"
@@ -677,6 +679,97 @@ static void session_flow(claw_xiaozhi_handle_t s, xz_transport_t net)
     s->running = false;
 }
 
+static void install_fixture(const char *root, const char *id, bool visible, const char *mode)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", root, id);
+    assert(mkdir(path, 0700) == 0);
+    snprintf(path, sizeof(path), "%s/%s/main.lua", root, id);
+    FILE *file = fopen(path, "w");
+    assert(file && fputs("assert(args.answer == 42); print('ready'); while true do end", file) >= 0 && fclose(file) == 0);
+    snprintf(path, sizeof(path), "%s/%s/launcher.json", root, id);
+    file = fopen(path, "w");
+    assert(file && fprintf(file, "{\"schema_version\":1,\"id\":\"%s\",\"display_name\":\"游戏\",\"entry\":\"main.lua\","
+                           "\"args\":{\"answer\":42},\"visible\":%s,\"run_mode\":\"%s\"}", id, visible ? "true" : "false", mode) > 0);
+    assert(!fclose(file));
+}
+
+static void opened(void *ctx, uint32_t generation)
+{
+    assert(generation == 1);
+    ++*(unsigned *)ctx;
+}
+
+static void desktop_flow(claw_xiaozhi_handle_t s, xz_transport_t net, const char *root)
+{
+    const char *name = s->app_tool_name;
+    const char *open = "{\"action\":\"open\",\"app_id\":\"game\"}";
+    assert(strcmp(name, XZ_DESKTOP_APPS)); // Upgrade retained a published script with the conventional name.
+    assert(xz_script_register(s, name, "reserved", "/x.lua", WAIT_MS, NULL) == ESP_ERR_INVALID_ARG);
+    xz_tools_t t;
+    s->status.generation = 1;
+    assert(xz_tools_open(s, &t) == ESP_OK);
+    assert(!strcmp(answer(call(t, net, 1, XZ_DESKTOP_APPS, "{}")), "42"));
+    assert(app_registry_init() == ESP_OK && app_registry_add_directory(root) == ESP_OK);
+    assert(strstr(answer(call(t, net, 2, name, "{\"action\":\"list\"}")), "\"apps\":[]"));
+    install_fixture(root, "game", true, "foreground");
+    install_fixture(root, "other", true, "foreground");
+    install_fixture(root, "secret", false, "foreground");
+    install_fixture(root, "worker", true, "background");
+    assert(app_registry_reload() == ESP_OK);
+    char entry[512], saved[512];
+    snprintf(entry, sizeof(entry), "%s/other/main.lua", root);
+    snprintf(saved, sizeof(saved), "%s/other/saved.lua", root);
+    assert(rename(entry, saved) == 0);
+    cJSON *failed = member(call(t, net, 80, name, "{\"action\":\"open\",\"app_id\":\"other\"}"), "result");
+    assert(cJSON_IsTrue(member(failed, "isError")));
+    assert(strstr(xz_string(cJSON_GetArrayItem(member(failed, "content"), 0), "text"), "app_unreadable"));
+    assert(!s->status.last_opened_app[0]);
+    assert(rename(saved, entry) == 0);
+    const char *list = answer(call(t, net, 3, name, "{\"action\":\"list\"}"));
+    assert(strstr(list, "game") && strstr(list, "other") && strstr(list, "游戏") && !strstr(list, "secret") && !strstr(list, "worker"));
+    for (unsigned i = 0; i < 7; ++i) {
+        char id[16];
+        snprintf(id, sizeof(id), "extra_%u", i);
+        install_fixture(root, id, true, "foreground");
+    }
+    assert(app_registry_reload() == ESP_OK);
+    cJSON *page = cJSON_Parse(answer(call(t, net, 10, name, "{\"action\":\"list\"}")));
+    assert(member(page, "next_cursor")->valueint == 8 && cJSON_GetArraySize(member(page, "apps")) == 8);
+    cJSON_Delete(page);
+    page = cJSON_Parse(answer(call(t, net, 11, name, "{\"action\":\"list\",\"cursor\":8}")));
+    assert(cJSON_IsNull(member(page, "next_cursor")) && cJSON_GetArraySize(member(page, "apps")) == 1);
+    cJSON_Delete(page);
+    assert(member(call(t, net, 4, name, "{\"action\":\"open\",\"app_id\":\"game\",\"replace\":true}"), "error"));
+    assert(cJSON_IsTrue(member(member(call(t, net, 5, name, "{\"action\":\"open\",\"app_id\":\"secret\"}"), "result"), "isError")));
+    assert(cJSON_IsTrue(member(member(call(t, net, 6, name, "{\"action\":\"open\",\"app_id\":\"worker\"}"), "result"), "isError")));
+    cJSON *body = cJSON_Parse(answer(call(t, net, 7, name, open)));
+    assert(body && !strcmp(xz_string(body, "status"), "started") && !strcmp(s->status.last_opened_app, "game"));
+    claw_lua_job_id_t job;
+    strlcpy(job, xz_string(body, "job_id"), sizeof(job));
+    cJSON_Delete(body);
+    assert(strstr(answer(call(t, net, 7, name, open)), "started"));
+    assert(member(call(t, net, 7, name, "{\"action\":\"open\",\"app_id\":\"other\"}"), "error"));
+    assert(cJSON_IsTrue(member(member(call(t, net, 8, name, "{\"action\":\"open\",\"app_id\":\"other\"}"), "result"), "isError")));
+    const char *again = answer(call(t, net, 9, name, open));
+    assert(strstr(again, "already_running") && strstr(again, job) && *(unsigned *)s->app_open_ctx == 2);
+    xz_tools_close(t);
+    // The job keeps its manifest args, display slot and lifetime beyond the voice call and its deadline.
+    host_advance_time((int64_t)XZ_TOOL_MAX_TIMEOUT_MS * 1000 + 1);
+    const claw_execution_context_t ctx = {.source = CLAW_EXECUTION_MCP, .principal = "xiaozhi", .session_id = 1};
+    claw_lua_job_snapshot_t snap;
+    assert(claw_lua_runtime_get(s->lua, job, &ctx, &snap) == ESP_OK && !claw_lua_job_status_terminal(snap.status));
+    assert(strstr(snap.json, "\"exclusive\":\"display\"") && strstr(snap.json, "app:game"));
+    claw_lua_runtime_snapshot_free(&snap);
+    assert(claw_lua_runtime_cancel(s->lua, job, &ctx) == ESP_OK);
+    assert(claw_lua_runtime_wait(s->lua, job, &ctx, WAIT_MS, &snap) == ESP_OK);
+    claw_lua_runtime_snapshot_free(&snap);
+    run_config(s, CLAW_EXECUTION_MCP, "local j,e=require('app').start('game'); assert(not j and e.code=='denied')");
+    app_registry_deinit();
+    cJSON_Delete(net->reply);
+    net->reply = NULL;
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -698,6 +791,11 @@ int main(int argc, char **argv)
     };
     claw_lua_runtime_handle_t lua;
     assert(claw_lua_runtime_create(&config, &lua) == ESP_OK);
+    claw_app_service_handle_t apps;
+    assert(claw_app_service_create(&(claw_app_service_config_t) {
+        .runtime = lua
+    }, &apps) == ESP_OK);
+    assert(lua_module_app_desc.install(lua, apps) == ESP_OK);
     struct agent_host_t agent = {0};
     struct xz_transport net = {0};
     claw_xiaozhi_handle_t s;
@@ -724,6 +822,8 @@ int main(int argc, char **argv)
     conversation(s, &net);
     session_flow(s, &net);
     published_scripts(s, &net, draft);
+    uint32_t revision;
+    assert(xz_script_publish(s, XZ_DESKTOP_APPS, "legacy", "return 42", WAIT_MS, NULL, &revision) == ESP_OK);
     assert(claw_xiaozhi_stop(s, WAIT_MS) == ESP_OK);
     test_voice_worker(s, &net);
     cJSON_Delete(net.reply);
@@ -734,16 +834,28 @@ int main(int argc, char **argv)
     snprintf(record, sizeof(record), "%s/0.tool", store);
     snprintf(backup, sizeof(backup), "%s/0.tool.bak", store);
     assert(rename(record, backup) == 0);
+    net.reply = NULL;
+    unsigned opens = 0;
+    cfg.apps = apps;
+    cfg.on_app_open = opened;
+    cfg.app_open_ctx = &opens;
     assert(claw_xiaozhi_create(&cfg, &s) == ESP_OK);
     xz_script_t *restored = xz_script_acquire(s, "published_echo");
     assert(restored && restored->revision == 3 && !strcmp(restored->source, "return 2 * args.n") &&
            restored->parameters.async && restored->parameters.count == 1);
     xz_script_release(restored);
     assert(!xz_script_acquire(s, "echo"));
+    assert(claw_lua_runtime_start(lua) == ESP_OK);
+    char apps_dir[256];
+    snprintf(apps_dir, sizeof(apps_dir), "%s/apps", argv[1]);
+    assert(mkdir(apps_dir, 0700) == 0);
+    desktop_flow(s, &net, apps_dir);
+    assert(claw_lua_runtime_stop(lua, WAIT_MS) == ESP_OK);
     assert(claw_im_gateway_stop(cfg.gateway, WAIT_MS) == ESP_OK);
     assert(claw_xiaozhi_delete(s) == ESP_OK);
     assert(claw_im_gateway_delete(cfg.gateway) == ESP_OK);
     assert(claw_im_catalog_delete(cfg.catalog) == ESP_OK);
+    assert(claw_app_service_delete(apps) == ESP_OK);
     assert(claw_lua_runtime_delete(lua) == ESP_OK);
     puts("Xiaozhi voice admission, discovery and task lifecycle passed");
     return 0;

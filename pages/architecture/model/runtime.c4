@@ -202,6 +202,7 @@ model {
   esp.main.automation_bridge -[calls]-> esp.lua_modules.app.service '传入原生入口身份与规则 ID'
   esp.lua_modules.app.service -[calls]-> esp.runtime.claw_lua_runtime.ipc '按清单授权后向活实例入队'
   esp.lua_modules.mcp_server.service -[calls]-> esp.lua_modules.app.service 'App 项目安装与共享启动'
+  esp.lua_modules.xiaozhi.service -[calls]-> esp.lua_modules.app.service '语音查询桌面应用，按 ID 打开已安装的前台实例'
   esp.lua_modules.im.api -[calls]-> esp.lua_modules.im.gateway 'im.send_message'
   esp.lua_modules.im.api -[calls]-> esp.lua_modules.im.sessions '聊天 Session 操作'
   esp.lua_modules.router.api -[calls]-> esp.lua_modules.router.service '规则 snapshot / replace、状态与直接取消'

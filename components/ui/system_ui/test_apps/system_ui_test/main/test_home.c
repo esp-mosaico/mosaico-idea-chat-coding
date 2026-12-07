@@ -574,6 +574,15 @@ static void test_voice_panel(lv_display_t *display)
     advance(200);
     TEST_ASSERT_TRUE(!s_modal && !voice.running && voice.generation == previous + 1);
     TEST_ASSERT_TRUE(lv_screen_active() == app);
+    TEST_ASSERT_TRUE(system_ui_voice_show_locked(false) == ESP_OK);
+    advance(200);
+    TEST_ASSERT_TRUE(s_modal && voice.running);
+    TEST_ASSERT_TRUE(system_ui_dismiss_voice(previous) == ESP_OK && s_modal);
+    TEST_ASSERT_TRUE(system_ui_dismiss_voice(voice.generation) == ESP_OK && !s_modal && voice.running);
+    unsigned before_click = clicks;
+    send_pointer(indev, 6, 240, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 6, 240, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(clicks == before_click + 1);
     lv_indev_delete(indev);
     s_display_exclusive = false;
     lv_screen_load(s_ui.home_screen);

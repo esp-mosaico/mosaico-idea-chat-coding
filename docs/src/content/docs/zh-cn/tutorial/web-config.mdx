@@ -221,6 +221,8 @@ ESP-Mosaico 和其他编译时启用 `CONFIG_APP_XIAOZHI_WAKE_WORD` 的音频板
 
 可通过 `xiaozhi.status()` 或 `GET /api/status` 返回的 `xiaozhi` 对象检查提醒。`agent_hint_id` 是最近一次已发送提醒的任务编号，未发送时为零。设备在该轮对话中回答了对应的查询后，`agent_hint_read` 变为 `true`。播放帧数由 `played_frames` 单独记录。开始新对话会重置这些字段。
 
+在带桌面的设备上，可以直接对小智说“打开”加上已安装应用的名称。例如，安装了“猜数字”后，说“打开猜数字”。小智会查找桌面应用，按它原有的设置打开当前安装的版本。语音对话结束后，应用会继续运行。如果其他应用占用前台，先退出那个应用。设备重启后仍可按名称打开已安装的桌面应用。
+
 想让小智在后台运行 Lua，可以说“在后台读取设备状态，包括内存”。`run_lua_async` 的工具说明会列出已开放的脚本及其用途、参数名、类型和是否必填。内置的 `read_device_status` 接受可选布尔参数 `include_memory`，默认值为 `false`。后台调用立即返回任务编号。小智可以用 `get_lua_result` 查询指定编号或最近一次 Lua 任务，用 `cancel_lua_task` 按编号请求取消。
 
 让 Claw 生成 Lua 文件后，可请它用 `xiaozhi.publish_script` 发布为小智工具。语音服务开启时即可发布，包括对话期间。设备保存脚本内容和参数，返回工具名和版本。设置 `async=true` 后，小智可在当前对话中用 `run_lua_async` 和新工具名立即启动脚本。小智重新获取工具列表后，也可直接按工具名调用并等待结果。示例见 <LinkToSource relativePath="components/lua_modules/lua_module_xiaozhi/README.md" />。

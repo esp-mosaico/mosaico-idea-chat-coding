@@ -32,6 +32,7 @@
 #define XZ_REPLY_BYTES 2048
 #define XZ_ASK_AGENT "ask_agent"
 #define XZ_AGENT_SESSIONS "agent_sessions"
+#define XZ_DESKTOP_APPS "desktop_apps"
 #define XZ_VOICE_CHAT "voice"
 #define XZ_GET_AGENT "get_agent_result"
 #define XZ_CANCEL_AGENT "cancel_agent_task"
@@ -105,6 +106,11 @@ struct claw_xiaozhi_service {
     bool worker_stack_in_psram; // Fixed at service creation.
     void (*on_wake)(void *ctx, uint32_t generation);
     void *wake_ctx;
+    claw_app_service_handle_t apps;
+    void (*on_app_open)(void *ctx, uint32_t generation);
+    void *app_open_ctx;
+    char app_tool_name[XZ_TOOL_NAME]; // Selected after restoring published scripts, immutable after creation.
+    bool app_tool_next_page; // Published under mutex with tools_json.
     uint32_t wake_revision; // Mutex-protected. Invalidates a pending detection on a settings change.
     atomic_bool ending;
     claw_xiaozhi_status_t status;
@@ -205,8 +211,18 @@ xz_script_t *xz_script_acquire(claw_xiaozhi_handle_t s, const char *name);
 void xz_script_release(xz_script_t *script);
 esp_err_t xz_tools_notify(xz_tools_t t, xz_transport_t net, const char *session);
 void xz_scripts_free(claw_xiaozhi_handle_t s);
+esp_err_t xz_init_app_tool(claw_xiaozhi_handle_t s);
+esp_err_t xz_add_tool_list(claw_xiaozhi_handle_t s, const cJSON *cursor, cJSON *result);
 bool xz_script_accepts(const xz_script_t *script, const cJSON *args);
 bool xz_builtin_name(const char *name, size_t length);
+typedef struct {
+    cJSON *rpc_id;
+    char session[XZ_SESSION_BYTES], app_id[APP_REGISTRY_ID_MAX_LEN + 1];
+    claw_lua_job_id_t job;
+    bool already_running;
+} xz_app_receipt_t;
+esp_err_t xz_desktop_command(claw_xiaozhi_handle_t s, const char *session, const cJSON *id, const cJSON *args,
+                             const claw_execution_context_t *ctx, xz_app_receipt_t *last, cJSON **out);
 const char *xz_task_phase_name(xz_task_phase_t phase);
 // A registered script takes JSON arguments. NULL selects the Agent and takes prompt text.
 esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc,

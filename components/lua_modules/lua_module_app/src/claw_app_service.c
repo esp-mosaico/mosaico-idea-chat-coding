@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "cJSON.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -17,6 +18,7 @@
 #define APP_SERVICE_LOCK_MS 1000
 #define APP_SERVICE_ID_BYTES 64
 #define APP_SERVICE_DESKTOP_PRINCIPAL "launcher"
+#define APP_ENTRY_READ_BYTES 512
 #define APP_REPLY_LIMIT 32
 #define APP_REPLY_TIMEOUT_US (30LL * 1000000)
 static const char command_type;
@@ -60,6 +62,7 @@ typedef struct {
     const char *id;
     char *directory, *entry, *args;
     app_instance_t *instance;
+    bool desktop_only;
 } app_lookup_t;
 static void instance_free(app_instance_t *instance)
 {
@@ -116,10 +119,57 @@ static void prune(claw_app_service_handle_t h)
     }
 }
 
+static bool desktop_entry(const app_registry_entry_t *entry)
+{
+    return entry->visible && !entry->background;
+}
+
+// A mounted volume can still list a damaged package. Validate the entire
+// entry before acknowledging a new voice launch or dismissing its overlay.
+static esp_err_t check_entry_readable(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        return CLAW_APP_ERR_ENTRY_UNREADABLE;
+    }
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        return CLAW_APP_ERR_ENTRY_UNREADABLE;
+    }
+    uint8_t buffer[APP_ENTRY_READ_BYTES];
+    off_t remaining = st.st_size;
+    while (remaining > 0) {
+        size_t chunk = remaining < (off_t)sizeof(buffer) ? (size_t)remaining : sizeof(buffer);
+        if (fread(buffer, 1, chunk, file) != chunk) {
+            break;
+        }
+        remaining -= chunk;
+    }
+    bool complete = remaining == 0 && !ferror(file);
+    return fclose(file) == 0 && complete ? ESP_OK : CLAW_APP_ERR_ENTRY_UNREADABLE;
+}
+
+typedef struct {
+    app_registry_entry_cb_t visit;
+    void *ctx;
+} desktop_visitor_t;
+
+static esp_err_t visit_desktop(const app_registry_entry_t *entry, void *ctx)
+{
+    const desktop_visitor_t *visitor = ctx;
+    return desktop_entry(entry) ? visitor->visit(entry, visitor->ctx) : ESP_OK;
+}
+
+esp_err_t claw_app_service_foreach_desktop(claw_app_service_handle_t h, app_registry_entry_cb_t visit, void *ctx)
+{
+    desktop_visitor_t visitor = {.visit = visit, .ctx = ctx};
+    return h && visit ? app_registry_foreach(visit_desktop, &visitor) : ESP_ERR_INVALID_ARG;
+}
+
 static esp_err_t lookup(const app_registry_entry_t *entry, void *ctx)
 {
     app_lookup_t *result = ctx;
-    if (strcmp(result->id, entry->app_id)) {
+    if (strcmp(result->id, entry->app_id) || (result->desktop_only && !desktop_entry(entry))) {
         return ESP_OK;
     }
     result->directory = strdup(entry->app_dir);
@@ -270,8 +320,8 @@ esp_err_t claw_app_service_list(claw_app_service_handle_t h, char **out_json)
     return err;
 }
 
-esp_err_t claw_app_service_start(claw_app_service_handle_t h, const char *id, const char *args_json,
-                                 bool replace, const claw_execution_context_t *context, claw_lua_job_id_t out_id)
+static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *args_json, bool replace,
+                       const claw_execution_context_t *context, claw_lua_job_id_t out_id, bool *already_running)
 {
     if (!h || !app_registry_id_is_valid(id) || !context || !out_id) {
         return ESP_ERR_INVALID_ARG;
@@ -285,7 +335,7 @@ esp_err_t claw_app_service_start(claw_app_service_handle_t h, const char *id, co
         instance->session_id = context->session_id;
         instance->principal = context->principal ? strdup(context->principal) : NULL;
     }
-    app_lookup_t entry = {.id = id, .instance = instance};
+    app_lookup_t entry = {.id = id, .instance = instance, .desktop_only = already_running != NULL};
     esp_err_t err = (instance && instance->principal) ? app_registry_foreach(lookup, &entry) : ESP_ERR_NO_MEM;
     if (err == ESP_OK && !entry.entry) {
         err = ESP_ERR_NOT_FOUND;
@@ -308,6 +358,11 @@ esp_err_t claw_app_service_start(claw_app_service_handle_t h, const char *id, co
             prune(h);
             err = ESP_OK;
             for (app_instance_t *i = h->instances; i; i = i->next) {
+                if (already_running && !strcmp(i->id, id)) {
+                    memcpy(out_id, i->job, sizeof(i->job));
+                    *already_running = true;
+                    break;
+                }
                 if (strcmp(i->id, id) && (instance->background || i->background)) {
                     continue;
                 }
@@ -316,6 +371,17 @@ esp_err_t claw_app_service_start(claw_app_service_handle_t h, const char *id, co
                 }
                 err = CLAW_LUA_ERR_BUSY;
                 break;
+            }
+            if (already_running && *already_running) {
+                xSemaphoreGive(h->commands_lock);
+                break;
+            }
+            if (err == ESP_OK && already_running) {
+                // The lifecycle lock serializes starts and installations. Let
+                // running Apps exchange commands while the storage is read.
+                xSemaphoreGive(h->commands_lock);
+                err = check_entry_readable(entry.entry);
+                xSemaphoreTake(h->commands_lock, portMAX_DELAY);
             }
             if (err == ESP_OK) {
                 err = claw_lua_ipc_submit(h->runtime, &request, context, &ipc, out_id, &instance->endpoint);
@@ -405,6 +471,24 @@ esp_err_t claw_app_service_status(claw_app_service_handle_t h, const char *job_i
     }
     *out_json = copy;
     return ESP_OK;
+}
+
+esp_err_t claw_app_service_start(claw_app_service_handle_t h, const char *id, const char *args_json,
+                                 bool replace, const claw_execution_context_t *context, claw_lua_job_id_t out_id)
+{
+    return start(h, id, args_json, replace, context, out_id, NULL);
+}
+
+esp_err_t claw_app_service_open_desktop(claw_app_service_handle_t h, const char *id, const claw_execution_context_t *context,
+                                        claw_lua_job_id_t out_id, bool *already_running)
+{
+    if (!context || !already_running) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *already_running = false;
+    claw_execution_context_t launch = *context;
+    launch.deadline_us = 0;
+    return start(h, id, NULL, false, &launch, out_id, already_running);
 }
 
 esp_err_t claw_app_service_publish(claw_app_service_handle_t h, const char *id)

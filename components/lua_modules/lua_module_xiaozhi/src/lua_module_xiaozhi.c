@@ -73,6 +73,9 @@ static int status(lua_State *L)
     lua_pushinteger(L, snap.agent_hint_id); lua_setfield(L, -2, "agent_hint_id");
     lua_pushboolean(L, snap.agent_hint_read); lua_setfield(L, -2, "agent_hint_read");
     lua_pushinteger(L, snap.lua_calls); lua_setfield(L, -2, "lua_calls");
+    if (snap.last_opened_app[0]) {
+        lua_pushstring(L, snap.last_opened_app); lua_setfield(L, -2, "last_opened_app");
+    }
     return 1;
 }
 

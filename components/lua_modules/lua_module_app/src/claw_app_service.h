@@ -22,6 +22,9 @@ extern "C" {
  */
 typedef struct claw_app_service_t *claw_app_service_handle_t;
 
+/** The installed App's entry file could not be read in full. */
+#define CLAW_APP_ERR_ENTRY_UNREADABLE ((esp_err_t)0x7e02)
+
 /**
  * @brief App service configuration
  */
@@ -136,6 +139,36 @@ esp_err_t claw_app_service_stop(claw_app_service_handle_t handle, const char *ap
  */
 esp_err_t claw_app_service_status(claw_app_service_handle_t handle, const char *job_id,
                                   const claw_execution_context_t *context, char **out_json);
+
+/**
+ * @brief Visit visible foreground Apps eligible for desktop voice launch
+ * @param[in] handle  App service
+ * @param[in] visit   Visitor invoked under the registry lock with a borrowed entry
+ * @param[in] ctx     Optional visitor context
+ * @return
+ *       - ESP_OK               Iteration completed
+ *       - ESP_ERR_INVALID_ARG  Missing handle or visitor
+ *       - Others               Error from the registry or visitor
+ */
+esp_err_t claw_app_service_foreach_desktop(claw_app_service_handle_t handle, app_registry_entry_cb_t visit, void *ctx);
+
+/**
+ * @brief Open a visible foreground App with its manifest arguments or return its live instance
+ * @param[in]  handle           App service
+ * @param[in]  app_id           Installed desktop App ID
+ * @param[in]  context          Caller identity retained by the independently running App
+ * @param[out] out_id           Job ID on success
+ * @param[out] already_running  True when reusing the running instance
+ * @return
+ *       - ESP_OK               Started or already running
+ *       - ESP_ERR_INVALID_ARG  Invalid ID or required parameter missing
+ *       - ESP_ERR_NOT_FOUND    No visible foreground entry with this ID
+ *       - CLAW_LUA_ERR_BUSY    Another foreground owner is active
+ *       - CLAW_APP_ERR_ENTRY_UNREADABLE   The installed entry cannot be read
+ *       - Others               Registry, allocation, lock or submission error
+ */
+esp_err_t claw_app_service_open_desktop(claw_app_service_handle_t handle, const char *app_id,
+                                        const claw_execution_context_t *context, claw_lua_job_id_t out_id, bool *already_running);
 
 /**
  * @brief Publish a staged App package in the DATA root when the App is not running
