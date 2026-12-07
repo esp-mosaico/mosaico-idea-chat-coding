@@ -15,7 +15,8 @@ return voice.status()
 | `end_conversation()` | Requests session shutdown. Poll `status().state` for `ready`. A healthy MQTT connection stays open. |
 | `status()` | Returns state, error, generation, uploaded and played Opus frame counts, and accepted Lua and Agent call counts for the session. `mqtt_connected` indicates an open MQTT control connection independently of the conversation state. A transport failure can also include `transport_error` with the protocol, TLS, socket and broker response codes. |
 | `open_chat()` | Opens an independent subtitle reader for the root job of a foreground App. Use a Lua `<close>` variable. |
-| `register_script({name, description, path, timeout_ms, parameters, async})` | Registers or replaces a named device MCP tool. Only the first three fields are required. Returns `true` or `nil, {code,message}`. Invalid Lua argument types raise errors. |
+| `publish_script({name, description, path, timeout_ms, parameters, async})` | Publishes a standalone local Lua text file as a device MCP tool. Returns `{name,revision}` after saving, or `nil, {code,message}`. The published version survives reboot. |
+| `register_script({name, description, path, timeout_ms, parameters, async})` | Registers or replaces a temporary named device MCP tool. Only the first three fields are required. Returns `true` or `nil, {code,message}`. Invalid Lua argument types raise errors. |
 
 The default Router rule invokes `/system/router_scripts/xiaozhi_start.lua` for the `manual / voice / start` trigger. From the serial console, run `auto emit_trigger manual voice start {}`. For an existing custom ruleset, add that match and a `run_script` action in the Rules page. The device opens a microphone subscription and a speaker track for the conversation.
 
@@ -45,7 +46,7 @@ For example, Xiaozhi can call `run_lua_async` with `{"script":"read_device_statu
 
 One background Lua task can run alongside an Agent task and direct calls, subject to runtime capacity. It survives the end of the conversation or a lost connection. Check its status before resubmitting. The newest four Lua tasks remain in memory across conversations. Terminal states are `done`, `failed`, `timeout` and `cancelled`. Keep the serialized result within 4095 bytes and the runtime inline limit. A result too large to deliver can fail after the script has already performed its actions.
 
-### Register a script
+### Publish a script for Xiaozhi
 
 Save this file as `countdown.lua` in the DATA root on a device with the `time` module.
 
@@ -55,11 +56,11 @@ require("time").sleep_ms(args.seconds * 1000)
 return {elapsed = args.seconds}
 ```
 
-Run the following from the local console, Router or a service script while voice is enabled and idle.
+When asked to make a script callable by Xiaozhi, save the finished Lua file and call the following through `lua_exec` while voice is enabled. Publication works during a conversation. Tell Xiaozhi the returned name and declared inputs so it can call the new script in that conversation.
 
 ```lua
 local storage = require("storage")
-return require("xiaozhi").register_script({
+return require("xiaozhi").publish_script({
     name = "countdown",
     description = "按秒倒计时",
     path = storage.join_path(storage.get_root_dir(), "countdown.lua"),
@@ -71,12 +72,14 @@ return require("xiaozhi").register_script({
 })
 ```
 
-Set `async=true` to also list the script under `run_lua_async`. Xiaozhi can then submit `{"script":"countdown","args":{"seconds":10}}`. Only the nested object becomes Lua's global `args`. The direct tool takes `{"seconds":10}`.
+Set `async=true` to also list the script under `run_lua_async`. Xiaozhi can then submit `{"script":"countdown","args":{"seconds":10}}`. Only the nested object becomes Lua's global `args`. The direct tool takes `{"seconds":10}`. A connected client can refresh its catalogue on a tool-list change notification. For a newly published asynchronous script, `run_lua_async` accepts its registered name immediately, including on a cached connection.
 
 - Declare up to six named inputs with `type`, `description` and optional `required=true`. Supported types are `string`, `boolean`, `integer` (signed 32-bit), `number`, `object` and `array`. Describe defaults, units and ranges. Apply defaults and validate ranges and nested values in the script.
-- Declared inputs are checked on both call paths. Missing required inputs, wrong types, unknown keys and duplicate keys are rejected before execution. With `async=true` and no declarations the script accepts no inputs. Omitting both `async` and `parameters` preserves the original direct call and its untyped arguments.
+- Declared inputs are checked on both call paths. Missing required inputs, wrong types, unknown keys and duplicate keys are rejected before execution. With `async=true` and no declarations the script accepts no inputs. For `register_script`, omitting both `async` and `parameters` preserves the original direct call and its untyped arguments.
+- Publication compiles the file and saves its source and declarations together. Each job uses the version it started with. Editing or removing the draft leaves the published version available. Republishing changed content or declarations increments its revision. Retrying an identical publication returns the existing revision. Published scripts use installed Lua modules and should be self-contained. Omitted parameters declare an empty schema.
+- For a temporary path-based registration, a local console, Router or service script can use `register_script` with the same fields while voice is idle. This registration expires on reboot. Use distinct names for published, temporary and built-in tools.
 - Use a trusted local file. Names accept letters, digits, underscores, dots and hyphens. Script names and descriptions allow 63 and 159 bytes respectively. Parameter names and descriptions allow 31 and 95 bytes. The timeout defaults to 15000 ms and must be 1–120000 ms.
-- Up to eight scripts, including the built-in, share the tool catalogue. An oversized catalogue is rejected without replacing the previous registration. Changes to the published tools refresh the MQTT connection. Register custom scripts again after reboot.
+- Up to eight scripts, including the built-in, share the tool catalogue. An oversized catalogue is rejected without replacing the previous registration. An idle MQTT connection refreshes after the catalogue changes. Device startup restores published scripts automatically.
 
 ## Agent tools
 

@@ -106,6 +106,7 @@ typedef struct {
     const char *data_root;                  /*!< Writable DATA filesystem root path (required) */
     const char *temp_root;                  /*!< Optional writable root for os.tmpname files; NULL disables it */
     const char *results_dir;                /*!< Writable subdirectory under data_root for result files (required) */
+    const char *private_dir;                /*!< Optional native-service DATA directory excluded from Lua file access */
     const char *command_module;             /*!< Optional Lua module whose execute(command) returning stdout, stderr and
                                                  status backs os.execute and io.popen; NULL disables both */
     claw_hw_registry_handle_t hw_registry;  /*!< Optional borrowed hardware registry handle */

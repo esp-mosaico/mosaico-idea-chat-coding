@@ -200,6 +200,18 @@ esp_err_t agent_host_session_submit_exclusive(agent_host_handle_t host, const cl
     return ESP_OK;
 }
 
+static void run_config(claw_xiaozhi_handle_t s, claw_execution_source_t source, const char *code)
+{
+    claw_execution_context_t ctx = {.source = source, .principal = "test", .session_id = 1};
+    claw_lua_request_t req = {.code = code};
+    claw_lua_job_id_t id;
+    assert(claw_lua_runtime_submit(s->lua, &req, &ctx, id) == ESP_OK);
+    claw_lua_job_snapshot_t snap;
+    assert(claw_lua_runtime_wait(s->lua, id, &ctx, WAIT_MS, &snap) == ESP_OK);
+    assert(snap.status == CLAW_LUA_JOB_DONE);
+    claw_lua_runtime_snapshot_free(&snap);
+}
+
 static void register_local(claw_xiaozhi_handle_t s, const char *path, const char *description)
 {
     char code[1024];
@@ -208,14 +220,7 @@ static void register_local(claw_xiaozhi_handle_t s, const char *path, const char
              "n={type='integer',required=true,description='%s'},"
              "wait={type='boolean',description='等待取消'}}})\n"
              "return true", path, description);
-    claw_execution_context_t ctx = {.source = CLAW_EXECUTION_CONSOLE, .principal = "console"};
-    claw_lua_request_t req = {.code = code};
-    claw_lua_job_id_t id;
-    assert(claw_lua_runtime_submit(s->lua, &req, &ctx, id) == ESP_OK);
-    claw_lua_job_snapshot_t snap;
-    assert(claw_lua_runtime_wait(s->lua, id, &ctx, WAIT_MS, &snap) == ESP_OK);
-    assert(snap.status == CLAW_LUA_JOB_DONE);
-    claw_lua_runtime_snapshot_free(&snap);
+    run_config(s, CLAW_EXECUTION_CONSOLE, code);
 }
 
 static const cJSON *tool(const cJSON *list, const char *name)
@@ -254,7 +259,7 @@ static void discovery(claw_xiaozhi_handle_t s, xz_transport_t net, const char *p
     assert(strstr(desc, "echo") && strstr(desc, "回显") && strstr(desc, "数值") && strstr(desc, "等待取消"));
     assert(!strstr(desc, path) && !strstr(desc, "legacy"));
     const cJSON *selector = member(member(member(run, "inputSchema"), "properties"), "script");
-    assert(cJSON_GetArraySize(member(selector, "enum")) == 2);
+    assert(!member(selector, "enum") && !strcmp(xz_string(selector, "type"), "string"));
     const cJSON *schema = member(tool(list, "echo"), "inputSchema");
     assert(!strcmp(xz_string(member(member(schema, "properties"), "n"), "type"), "integer"));
     assert(!strcmp(cJSON_GetArrayItem(member(schema, "required"), 0)->valuestring, "n"));
@@ -316,6 +321,42 @@ static void wait_task(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id,
         assert(xz_task_get(s, kind, id, false, &snap) == ESP_OK);
     } while (snap.phase < XZ_TASK_DONE);
     assert(snap.phase == phase);
+}
+
+static void published_scripts(claw_xiaozhi_handle_t s, xz_transport_t net, const char *draft)
+{
+    char code[1200];
+    snprintf(code, sizeof(code),
+             "local x = require('xiaozhi'); local p = '%s'; "
+             "local spec={name='published_echo',description='echo',path=p,async=true,"
+             "parameters={n={type='integer',description='input',required=true}}}; "
+             "local function write(v) local f <close> = assert(io.open(p,'w')); assert(f:write(v)) end; "
+             "write('return args.n'); assert(x.publish_script(spec).revision==1); "
+             "assert(x.publish_script(spec).revision==1); "
+             "write('return args.n+1'); assert(x.publish_script(spec).revision==2); "
+             "write('return )'); local ok,err=x.publish_script(spec); assert(not ok and err.code=='invalid_script'); "
+             "assert(os.remove(p)); return true", draft);
+    s->running = true;
+    xz_tools_t t;
+    assert(xz_tools_open(s, &t) == ESP_OK);
+    run_config(s, CLAW_EXECUTION_MODEL, code);
+    run_config(s, CLAW_EXECUTION_MCP,
+               "local ok,e=require('xiaozhi').publish_script({}); assert(not ok and e.code=='not_allowed'); return true");
+    xz_script_t *previous = xz_script_acquire(s, "published_echo");
+    assert(previous && previous->revision == 2);
+    uint32_t revision = 0;
+    assert(xz_script_publish(s, previous->name, previous->description, "return 2 * args.n", previous->timeout_ms,
+                             &previous->parameters, &revision) == ESP_OK && revision == 3);
+    assert(!strcmp(previous->source, "return args.n+1"));
+    xz_script_release(previous);
+    snprintf(code, sizeof(code), "local f=io.open('%s/0.tool','w'); assert(not f); return true", s->script_store_dir);
+    run_config(s, CLAW_EXECUTION_MCP, code);
+    assert(xz_tools_notify(t, net, "voice") == ESP_OK);
+    assert(!strcmp(xz_string(member(net->reply, "payload"), "method"), "notifications/tools/list_changed"));
+    assert(!strcmp(answer(call(t, net, 101, "published_echo", "{\"n\":21}")), "42"));
+    assert(member(call(t, net, 102, "published_echo", "{}"), "error"));
+    xz_tools_close(t);
+    s->running = false;
 }
 
 static bool frame(xz_quiet_t *q, int16_t amplitude)
@@ -639,7 +680,9 @@ static void session_flow(claw_xiaozhi_handle_t s, xz_transport_t net)
 int main(int argc, char **argv)
 {
     assert(argc == 2);
-    char results[256], path[256];
+    char results[256], path[256], store[256], draft[256];
+    snprintf(store, sizeof(store), "%s/xiaozhi_tools", argv[1]);
+    snprintf(draft, sizeof(draft), "%s/draft.lua", argv[1]);
     snprintf(results, sizeof(results), "%s/results", argv[1]);
     snprintf(path, sizeof(path), "%s/echo.lua", argv[1]);
     FILE *file = fopen(path, "w");
@@ -651,7 +694,7 @@ int main(int argc, char **argv)
         .max_jobs = 8, .max_concurrent = 4, .max_script_bytes = 65536, .max_args_bytes = 16384, .max_vm_bytes = 512 * 1024,
         .max_result_bytes = 32768, .max_inline_result_bytes = 8192, .log_bytes = 256, .result_storage_bytes = 32768,
         .result_ttl_seconds = 600, .task_stack_bytes = 16384, .max_nested_depth = 4, .default_timeout_ms = WAIT_MS,
-        .system_root = "/system", .data_root = argv[1], .results_dir = results
+        .system_root = "/system", .data_root = argv[1], .results_dir = results, .private_dir = store
     };
     claw_lua_runtime_handle_t lua;
     assert(claw_lua_runtime_create(&config, &lua) == ESP_OK);
@@ -659,7 +702,7 @@ int main(int argc, char **argv)
     struct xz_transport net = {0};
     claw_xiaozhi_handle_t s;
     struct claw_im_session_t sessions = {0};
-    claw_xiaozhi_config_t cfg = {.board = "host", .status_script = path, .lua = lua, .agent = &agent, .sessions = &sessions};
+    claw_xiaozhi_config_t cfg = {.board = "host", .status_script = path, .script_store_dir = store, .max_script_bytes = config.max_script_bytes, .lua = lua, .agent = &agent, .sessions = &sessions};
     char catalog_path[256];
     snprintf(catalog_path, sizeof(catalog_path), "%s/sessions.json", argv[1]);
     claw_im_catalog_config_t catalog = {.path = catalog_path, .agent = &agent, .publish_input = web_prompt};
@@ -680,10 +723,23 @@ int main(int argc, char **argv)
     hints(s, &net);
     conversation(s, &net);
     session_flow(s, &net);
+    published_scripts(s, &net, draft);
     assert(claw_xiaozhi_stop(s, WAIT_MS) == ESP_OK);
     test_voice_worker(s, &net);
     cJSON_Delete(net.reply);
     assert(claw_lua_runtime_stop(lua, WAIT_MS) == ESP_OK);
+    assert(claw_xiaozhi_delete(s) == ESP_OK);
+    // Simulate reset between the FAT backup and commit renames.
+    char record[320], backup[320];
+    snprintf(record, sizeof(record), "%s/0.tool", store);
+    snprintf(backup, sizeof(backup), "%s/0.tool.bak", store);
+    assert(rename(record, backup) == 0);
+    assert(claw_xiaozhi_create(&cfg, &s) == ESP_OK);
+    xz_script_t *restored = xz_script_acquire(s, "published_echo");
+    assert(restored && restored->revision == 3 && !strcmp(restored->source, "return 2 * args.n") &&
+           restored->parameters.async && restored->parameters.count == 1);
+    xz_script_release(restored);
+    assert(!xz_script_acquire(s, "echo"));
     assert(claw_im_gateway_stop(cfg.gateway, WAIT_MS) == ESP_OK);
     assert(claw_xiaozhi_delete(s) == ESP_OK);
     assert(claw_im_gateway_delete(cfg.gateway) == ESP_OK);

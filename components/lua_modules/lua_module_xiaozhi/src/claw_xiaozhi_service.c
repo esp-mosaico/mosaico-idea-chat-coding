@@ -306,6 +306,9 @@ static esp_err_t run_conversation(conversation_t *c, const xz_endpoint_t *ep)
         }
         if (err == ESP_OK && !c->finished) {
             err = xz_tools_poll(c->tools, c->net);
+            if (err == ESP_OK && c->session[0]) {
+                err = xz_tools_notify(c->tools, c->net, c->session);
+            }
         }
         if (err == ESP_OK && c->listening && !c->finished && !atomic_load(&c->owner->ending)) {
             bool sent, quiet;
@@ -649,7 +652,7 @@ static void worker(void *ctx)
 esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_handle_t *out)
 {
     if (!cfg || !cfg->lua || !cfg->agent || !cfg->sessions || !cfg->catalog || !cfg->gateway ||
-            !cfg->status_script || !cfg->board || strlen(cfg->board) >= sizeof(((claw_xiaozhi_handle_t)0)->board) || !out) {
+            !cfg->status_script || !cfg->script_store_dir || !cfg->max_script_bytes || !cfg->board || strlen(cfg->board) >= sizeof(((claw_xiaozhi_handle_t)0)->board) || !out) {
         return ESP_ERR_INVALID_ARG;
     }
     *out = NULL;
@@ -662,10 +665,13 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
     if (!s) {
         return ESP_ERR_NO_MEM;
     }
+    s->script_writer = xSemaphoreCreateMutex();
+    s->script_store_dir = strdup(cfg->script_store_dir);
+    s->max_script_bytes = cfg->max_script_bytes;
     s->mutex = xSemaphoreCreateMutex();
     s->done = xSemaphoreCreateBinary();
     s->wake = xSemaphoreCreateBinary();
-    esp_err_t err = s->mutex && s->done && s->wake ? claw_service_ref_create(&s->ref) : ESP_ERR_NO_MEM;
+    esp_err_t err = s->mutex && s->done && s->wake && s->script_writer && s->script_store_dir ? claw_service_ref_create(&s->ref) : ESP_ERR_NO_MEM;
     if (err == ESP_OK) {
         s->lua = cfg->lua;
         s->agent = cfg->agent;
@@ -681,8 +687,11 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
             .async = true, .count = 1,
             .fields = {{.name = "include_memory", .type = "boolean", .description = "设为 true 时附带内存使用情况，默认 false。"}}
         };
-        err = xz_script_register(s, "read_device_status", "读取本机芯片、固件、重启原因和运行时间。", cfg->status_script,
+        err = xz_script_register(s, XZ_STATUS_TOOL, "读取本机芯片、固件、重启原因和运行时间。", cfg->status_script,
                                  XZ_STATUS_TIMEOUT_MS, &status_params);
+    }
+    if (err == ESP_OK) {
+        err = xz_store_load(s);
     }
     if (err == ESP_OK) {
         const claw_im_gateway_platform_ops_t ops = {.send_message = xz_im_receive};

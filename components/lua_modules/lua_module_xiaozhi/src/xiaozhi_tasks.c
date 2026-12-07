@@ -426,7 +426,7 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, cons
         j->detached = true;
         strlcpy(j->result.script, script->name, sizeof(j->result.script));
         const claw_lua_request_t request = {
-            .path = script->path, .args_json = input, .timeout_set = true, .timeout_ms = script->timeout_ms,
+            .code = script->source, .path = script->source ? NULL : script->path, .args_json = input, .timeout_set = true, .timeout_ms = script->timeout_ms,
             .on_complete = lua_finished, .completion_ctx = j
         };
         err = claw_lua_runtime_submit(s->lua, &request, &j->ctx, j->lua_job);
