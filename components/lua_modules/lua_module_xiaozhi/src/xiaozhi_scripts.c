@@ -212,7 +212,19 @@ static bool describe_async(cJSON *list, xz_script_t *const *scripts, size_t coun
     return true;
 }
 
-static char *catalogue(xz_script_t *const *scripts, size_t count)
+static bool describe_apps(cJSON *list, const char *name)
+{
+    cJSON *schema = tool_schema(list, name, "用户要打开本机桌面上的应用或游戏时使用。先 list 按显示名称找到 app_id，再 open 打开。"
+                                "有重名时先问用户。busy 表示其他应用正在使用前台。");
+    cJSON *action = property(schema, "action", "string", NULL, true);
+    cJSON *actions = cJSON_AddArrayToObject(action, "enum");
+    return actions && add_name(actions, "list") && add_name(actions, "open") &&
+           property(schema, "app_id", "string", "open 必填，使用 list 返回的 ID", false) &&
+           property(schema, "cursor", "integer", "仅 list，可传上一页的 next_cursor", false) &&
+           cJSON_AddFalseToObject(schema, "additionalProperties");
+}
+
+static char *catalogue(xz_script_t *const *scripts, size_t count, const char *app_tool, bool *next_page)
 {
     cJSON *list = cJSON_CreateArray();
     bool ok = list != NULL;
@@ -235,7 +247,15 @@ static char *catalogue(xz_script_t *const *scripts, size_t count)
     for (size_t i = 0; ok && i < count; ++i) {
         ok = describe_script(list, scripts[i]);
     }
-    char *json = ok && describe_async(list, scripts, count) ? cJSON_PrintUnformatted(list) : NULL;
+    ok = ok && describe_async(list, scripts, count) && (!*app_tool || describe_apps(list, app_tool));
+    char *json = ok ? cJSON_PrintUnformatted(list) : NULL;
+    *next_page = json && *app_tool && strlen(json) > XZ_CATALOGUE_BYTES;
+    if (*next_page) {
+        // A firmware upgrade must still fit every previously valid script catalogue on the wire.
+        cJSON_free(json);
+        cJSON_DeleteItemFromArray(list, cJSON_GetArraySize(list) - 1);
+        json = cJSON_PrintUnformatted(list);
+    }
     cJSON_Delete(list);
     return json;
 }
@@ -252,6 +272,39 @@ static size_t script_index(claw_xiaozhi_handle_t s, const char *name)
         ++i;
     }
     return i;
+}
+
+esp_err_t xz_init_app_tool(claw_xiaozhi_handle_t s)
+{
+    // A previously published tool owns its name across upgrades. Pick the first free native name.
+    strlcpy(s->app_tool_name, XZ_DESKTOP_APPS, sizeof(s->app_tool_name));
+    for (unsigned suffix = 2; script_index(s, s->app_tool_name) < s->script_count; ++suffix) {
+        snprintf(s->app_tool_name, sizeof(s->app_tool_name), XZ_DESKTOP_APPS "_%u", suffix);
+    }
+    char *json = catalogue(s->scripts, s->script_count, s->app_tool_name, &s->app_tool_next_page);
+    if (!json) {
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_free(s->tools_json);
+    s->tools_json = json;
+    return ESP_OK;
+}
+
+esp_err_t xz_add_tool_list(claw_xiaozhi_handle_t s, const cJSON *cursor, cJSON *result)
+{
+    static const char page[] = "desktop";
+    if (cursor && !(cJSON_IsString(cursor) && !cursor->valuestring[0])) {
+        if (!s->apps || !cJSON_IsString(cursor) || strcmp(cursor->valuestring, page)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        cJSON *list = cJSON_AddArrayToObject(result, "tools");
+        return list && describe_apps(list, s->app_tool_name) ? ESP_OK : ESP_ERR_NO_MEM;
+    }
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    bool ok = cJSON_AddRawToObject(result, "tools", s->tools_json) &&
+              (!s->app_tool_next_page || cJSON_AddStringToObject(result, "nextCursor", page));
+    xSemaphoreGive(s->mutex);
+    return ok ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 xz_script_t *xz_script_acquire(claw_xiaozhi_handle_t s, const char *name)
@@ -362,7 +415,8 @@ static esp_err_t install_script(claw_xiaozhi_handle_t s, xz_script_t *script, bo
     memcpy(next, s->scripts, sizeof(next));
     next[i] = script;
     size_t count = s->script_count + !old;
-    char *json = catalogue(next, count);
+    bool next_page;
+    char *json = catalogue(next, count, s->app_tool_name, &next_page);
     if (!json) {
         return ESP_ERR_NO_MEM;
     }
@@ -384,6 +438,7 @@ static esp_err_t install_script(claw_xiaozhi_handle_t s, xz_script_t *script, bo
             }
             cJSON_free(s->tools_json);
             s->tools_json = json;
+            s->app_tool_next_page = next_page;
             json = NULL;
             atomic_fetch_add(&script->refs, 1);
             s->scripts[i] = script;
@@ -405,7 +460,7 @@ static esp_err_t register_script(claw_xiaozhi_handle_t s, const char *name, cons
                                  const char *source, uint32_t ms, const xz_parameters_t *params,
                                  size_t slot, uint32_t stored_revision, uint32_t *revision)
 {
-    if (!s || (source && strlen(source) > s->max_script_bytes)) {
+    if (!s || (name && !strcmp(name, s->app_tool_name)) || (source && strlen(source) > s->max_script_bytes)) {
         return ESP_ERR_INVALID_ARG;
     }
     xz_script_t *script = NULL;

@@ -22,6 +22,7 @@ struct xz_tools {
     claw_xiaozhi_handle_t owner;
     cJSON *id;
     cJSON *session_call_id, *session_args, *session_reply;
+    xz_app_receipt_t last_app;
     char session_peer[XZ_SESSION_BYTES];
     char rpc_session[XZ_SESSION_BYTES];
     claw_execution_context_t ctx;
@@ -111,6 +112,7 @@ void xz_tools_close(xz_tools_t t)
         cJSON_Delete(t->session_call_id);
         cJSON_Delete(t->session_args);
         cJSON_Delete(t->session_reply);
+        cJSON_Delete(t->last_app.rpc_id);
         free(t);
     }
 }
@@ -369,6 +371,24 @@ static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, con
     if (!strcmp(name, XZ_AGENT_SESSIONS)) {
         return session_command(t, net, session, id, modern, args);
     }
+    if (t->owner->apps && !strcmp(name, t->owner->app_tool_name)) {
+        cJSON *body = NULL;
+        snprintf(t->correlation, sizeof(t->correlation), "%s-%" PRIu32, t->chat, ++t->sequence);
+        esp_err_t err = xz_desktop_command(t->owner, session, id, args, &t->ctx, &t->last_app, &body);
+        xz_chat_tool(t->owner, name, err == ESP_OK ? "done" : "failed");
+        if (err == ESP_ERR_INVALID_ARG) {
+            return rpc_error(net, session, id, -32602, "Expected list(cursor?) or open(app_id) with a distinct request ID");
+        }
+        if (err != ESP_OK) {
+            const char *reason = err == CLAW_LUA_ERR_BUSY ? "busy: another foreground job is active" :
+                                 err == CLAW_APP_ERR_ENTRY_UNREADABLE ? "app_unreadable: the installed App entry could not be read" :
+                                 err == ESP_ERR_NOT_FOUND ? "app_not_found: use list to find a desktop App" : esp_err_to_name(err);
+            return tool_result(net, session, id, modern, true, reason);
+        }
+        err = json_result(net, session, id, modern, false, body);
+        cJSON_Delete(body);
+        return err;
+    }
     if (!strcmp(name, XZ_GET_AGENT) || !strcmp(name, XZ_CANCEL_AGENT) || !strcmp(name, XZ_GET_LUA) || !strcmp(name, XZ_CANCEL_LUA)) {
         return task_command(t, net, session, id, modern, name, args);
     }
@@ -505,10 +525,12 @@ static esp_err_t dispatch(claw_xiaozhi_handle_t owner, xz_tools_t t, xz_transpor
             ok = ok && cJSON_AddStringToObject(result, "cacheScope", "private") && cJSON_AddNumberToObject(result, "ttlMs", 60000);
         }
     } else if (!strcmp(method, "tools/list")) {
-        // Copy a complete catalogue before releasing the lock for network I/O.
-        xSemaphoreTake(owner->mutex, portMAX_DELAY);
-        ok = cJSON_AddRawToObject(result, "tools", owner->tools_json) != NULL;
-        xSemaphoreGive(owner->mutex);
+        esp_err_t err = xz_add_tool_list(owner, cJSON_GetObjectItemCaseSensitive(params, "cursor"), result);
+        if (err == ESP_ERR_INVALID_ARG) {
+            cJSON_Delete(result);
+            return rpc_error(net, session, id, -32602, "Unknown tool list cursor");
+        }
+        ok = err == ESP_OK;
     } else if (strcmp(method, "ping")) {
         cJSON_Delete(result); return rpc_error(net, session, id, -32601, "Method not found");
     }

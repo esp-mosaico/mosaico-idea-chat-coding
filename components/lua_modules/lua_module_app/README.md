@@ -45,6 +45,8 @@ return require("app").start("hello_app")
 ```
 App publication (`app.publish`) updates the registry only and does not launch the App.
 
+For a user asking Xiaozhi to open an installed desktop App, the voice peer can call its native `desktop_apps` tool. It lists visible foreground Apps and opens the selected ID through the same App service as the Launcher.
+
 ## MCP App development
 
 For a photo App, start with `app.reference({topic="quickstart"})` or read

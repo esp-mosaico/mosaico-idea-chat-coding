@@ -431,6 +431,19 @@ static esp_err_t apply_startup_settings(app_runtime_handle_t rt, const app_start
 }
 
 #if CONFIG_APP_XIAOZHI
+#if CONFIG_APP_SYSTEM_UI_ENABLE
+static void voice_app_opened(void *ctx, uint32_t generation)
+{
+    app_runtime_handle_t rt = ctx;
+    if (claw_lifecycle_acquire(rt->lifecycle)) {
+        esp_err_t err = system_ui_dismiss_voice(generation);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Cannot dismiss voice overlay: %s", esp_err_to_name(err));
+        }
+        claw_lifecycle_release(rt->lifecycle);
+    }
+}
+#endif
 #if CONFIG_APP_SYSTEM_UI_ENABLE && CONFIG_APP_XIAOZHI_WAKE_WORD
 static void voice_woken(void *ctx, uint32_t generation)
 {
@@ -469,6 +482,9 @@ static void voice_status_json(void *ctx, cJSON *json)
     cJSON_AddNumberToObject(json, "sent_frames", status.sent_frames);
     cJSON_AddNumberToObject(json, "played_frames", status.played_frames);
     cJSON_AddNumberToObject(json, "lua_calls", status.lua_calls);
+    if (status.last_opened_app[0]) {
+        cJSON_AddStringToObject(json, "last_opened_app", status.last_opened_app);
+    }
     cJSON_AddNumberToObject(json, "agent_calls", status.agent_calls);
     cJSON_AddNumberToObject(json, "agent_hint_id", status.agent_hint_id);
     cJSON_AddBoolToObject(json, "agent_hint_read", status.agent_hint_read);
@@ -515,6 +531,9 @@ static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings
         .catalog = claw_im_host_get_catalog(rt->core.im),
         .lua = rt->lua, .agent = rt->core.agent, .board = CONFIG_ESP_BOARD_NAME, .status_script = voice_script,
         .script_store_dir = rt->paths.voice_scripts_dir, .max_script_bytes = CONFIG_CLAW_LUA_MAX_SCRIPT_BYTES,
+#if CONFIG_APP_SYSTEM_UI_ENABLE
+        .apps = rt->apps, .on_app_open = voice_app_opened, .app_open_ctx = rt,
+#endif
 #if CONFIG_APP_SYSTEM_UI_ENABLE && CONFIG_APP_XIAOZHI_WAKE_WORD
         .on_wake = voice_woken, .wake_ctx = rt,
 #endif

@@ -122,6 +122,17 @@ esp_err_t system_ui_update_network(const system_ui_network_state_t *state);
 esp_err_t system_ui_present_voice(uint32_t generation);
 
 /**
+ * @brief Dismiss the matching voice overlay so its newly opened App receives touch
+ * @note The caller excludes UI teardown. The voice conversation can finish delivering the launch receipt.
+ * @param[in] generation  Nonzero conversation number that admitted the App
+ * @return
+ *       - ESP_OK               Overlay dismissed or no matching overlay is open
+ *       - ESP_ERR_INVALID_ARG  Generation is zero
+ *       - Others               Error from display_service_lock()
+ */
+esp_err_t system_ui_dismiss_voice(uint32_t generation);
+
+/**
  * @brief Trigger a short haptic click feedback pulse if supported by the board
  */
 void system_ui_click_feedback(void);

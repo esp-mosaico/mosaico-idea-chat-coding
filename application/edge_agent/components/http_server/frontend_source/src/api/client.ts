@@ -60,6 +60,7 @@ export type StatusInfo = {
     state: string; error: string; transport_error?: string; activation_code: string;
     wake_active?: boolean; wake_error?: string;
     generation: number; sent_frames: number; played_frames: number; lua_calls: number; agent_calls: number;
+    last_opened_app?: string;
   };
   memory?: {
     internal_total?: number;

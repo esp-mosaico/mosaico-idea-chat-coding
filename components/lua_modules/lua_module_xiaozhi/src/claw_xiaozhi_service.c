@@ -691,6 +691,9 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
         s->sessions = cfg->sessions;
         s->catalog = cfg->catalog;
         s->gateway = cfg->gateway;
+        s->apps = cfg->apps;
+        s->on_app_open = cfg->on_app_open;
+        s->app_open_ctx = cfg->app_open_ctx;
         s->worker_stack_in_psram = cfg->worker_stack_in_psram;
         s->on_wake = cfg->on_wake;
         s->wake_ctx = cfg->wake_ctx;
@@ -705,6 +708,9 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
     }
     if (err == ESP_OK) {
         err = xz_store_load(s);
+    }
+    if (err == ESP_OK && s->apps) {
+        err = xz_init_app_tool(s);
     }
     if (err == ESP_OK) {
         const claw_im_gateway_platform_ops_t ops = {.send_message = xz_im_receive};

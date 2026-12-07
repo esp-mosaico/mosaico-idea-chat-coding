@@ -715,6 +715,21 @@ void system_ui_voice_delete_locked(void)
     display_service_set_modal_touch_locked(false);
 }
 
+esp_err_t system_ui_dismiss_voice(uint32_t generation)
+{
+    if (!generation) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = system_ui_lock();
+    if (err == ESP_OK) {
+        if (s_ui.voice_panel && s_ui.voice_panel->generation == generation) {
+            system_ui_voice_delete_locked();
+        }
+        system_ui_unlock();
+    }
+    return err;
+}
+
 // Clear the viewport only after a *new* session is admitted. End, a failed
 // retry, or a final task update must not throw away the reader's place.
 static void reset_history(system_ui_voice_panel_handle_t p)
