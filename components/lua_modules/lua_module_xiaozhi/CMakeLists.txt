@@ -24,5 +24,6 @@ if(CONFIG_APP_XIAOZHI_WAKE_WORD)
         DEPENDS "${packer}" "${model_dir}/wn9_data" "${model_dir}/wn9_index" "${model_dir}/_MODEL_INFO_"
         VERBATIM)
     target_add_binary_data(${COMPONENT_LIB} "${packed}" BINARY ALIGN 16)
+    target_add_binary_data(${COMPONENT_LIB} "src/wo_zai.p3" BINARY)
     target_sources(${COMPONENT_LIB} PRIVATE src/xiaozhi_wake.c)
 endif()
