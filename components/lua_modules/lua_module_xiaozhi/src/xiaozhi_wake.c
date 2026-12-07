@@ -17,6 +17,7 @@ struct xz_wake {
     audio_capture_sub_handle_t input;
     SemaphoreHandle_t ready;
     srmodel_list_t *models;
+    const char *name; // Borrowed from models for the lifetime of this detector.
     const esp_wn_iface_t *iface;
     model_iface_data_t *model;
     int16_t *pcm;
@@ -63,12 +64,12 @@ static esp_err_t load_model(xz_wake_t w)
     if (!w->models) {
         return ESP_ERR_NO_MEM;
     }
-    const char *name = esp_srmodel_filter(w->models, CONFIG_APP_XIAOZHI_WAKE_MODEL, NULL);
-    w->iface = name ? esp_wn_handle_from_name(name) : NULL;
+    w->name = esp_srmodel_filter(w->models, CONFIG_APP_XIAOZHI_WAKE_MODEL, NULL);
+    w->iface = w->name ? esp_wn_handle_from_name(w->name) : NULL;
     if (!w->iface) {
         return ESP_ERR_NOT_FOUND;
     }
-    w->model = w->iface->create(name, DET_MODE_90);
+    w->model = w->iface->create(w->name, DET_MODE_90);
     if (!w->model) {
         return ESP_ERR_NO_MEM;
     }
@@ -80,6 +81,14 @@ static esp_err_t load_model(xz_wake_t w)
     w->bytes = samples * sizeof(*w->pcm);
     w->pcm = malloc(w->bytes);
     return w->pcm ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+static esp_err_t discard_buffered_input(xz_wake_t w)
+{
+    w->filled = 0;
+    w->last_input_us = esp_timer_get_time();
+    esp_err_t err = audio_capture_sub_get_dropped_bytes(w->input, &w->dropped);
+    return err == ESP_OK ? audio_capture_sub_flush(w->input) : err;
 }
 
 esp_err_t xz_wake_open(SemaphoreHandle_t ready, xz_wake_t *out)
@@ -102,10 +111,7 @@ esp_err_t xz_wake_open(SemaphoreHandle_t ready, xz_wake_t *out)
     }
     if (err == ESP_OK) {
         // Ignore samples accumulated while initializing the model.
-        err = audio_capture_sub_get_dropped_bytes(w->input, &w->dropped);
-    }
-    if (err == ESP_OK) {
-        err = audio_capture_sub_flush(w->input);
+        err = discard_buffered_input(w);
     }
     if (err == ESP_OK) {
         err = audio_capture_sub_register_ready_cb(w->input, input_ready, ready);
@@ -114,7 +120,6 @@ esp_err_t xz_wake_open(SemaphoreHandle_t ready, xz_wake_t *out)
         xz_wake_close(w);
         return err;
     }
-    w->last_input_us = esp_timer_get_time();
     *out = w;
     return ESP_OK;
 }
@@ -134,14 +139,11 @@ esp_err_t xz_wake_poll(xz_wake_t w, bool *detected)
         return err;
     }
     if (dropped != w->dropped) {
-        // Discontinuous PCM must not look like one utterance.
-        w->dropped = dropped;
-        w->filled = 0;
-        if (!w->iface->clean) {
-            return ESP_ERR_INVALID_STATE; // Recreate a detector that cannot reset in place.
-        }
-        w->iface->clean(w->model);
-        return audio_capture_sub_flush(w->input);
+        // WakeNet9's clean callback can dereference an absent inference queue.
+        // A fresh model discards the old utterance while retaining the microphone lease.
+        w->iface->destroy(w->model);
+        w->model = w->iface->create(w->name, DET_MODE_90);
+        return w->model ? discard_buffered_input(w) : ESP_ERR_NO_MEM;
     }
     w->filled += n;
     if (w->filled == w->bytes) {

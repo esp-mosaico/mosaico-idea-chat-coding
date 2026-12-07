@@ -47,7 +47,7 @@ typedef struct {
     // The conversation worker owns these packets until playback or teardown.
     xz_packet_t *play[XZ_PLAY_SLOTS];
     unsigned head, queued;
-    bool joined, listening, awaiting_reply, finished, udp_audio, wake_prompt;
+    bool joined, listening, awaiting_reply, finished, udp_audio;
 } conversation_t;
 
 void xz_state(claw_xiaozhi_handle_t s, const char *state, esp_err_t error)
@@ -99,12 +99,6 @@ static esp_err_t listen(conversation_t *c)
               cJSON_AddStringToObject(json, "state", "start") && cJSON_AddStringToObject(json, "mode", "auto");
     esp_err_t err = ok ? xz_transport_json(c->net, json) : ESP_ERR_NO_MEM;
     cJSON_Delete(json);
-#if CONFIG_APP_XIAOZHI_WAKE_WORD
-    if (err == ESP_OK && c->wake_prompt && !atomic_load(&c->owner->ending)) {
-        c->wake_prompt = false;
-        err = xz_audio_ready_tone(c->audio);
-    }
-#endif
     if (err == ESP_OK) {
         err = xz_audio_clear_input(c->audio);
     }
@@ -191,8 +185,11 @@ static esp_err_t received(conversation_t *c, const cJSON *msg)
             return ESP_ERR_INVALID_RESPONSE;
         }
         esp_err_t err = xz_transport_hello(c->net, msg);
-        if (err == ESP_OK) {
+        if (err == ESP_OK && !c->audio) {
             err = xz_audio_open(&c->audio);
+        }
+        if (err == ESP_OK) {
+            err = xz_audio_open_input(c->audio);
         }
         if (err != ESP_OK) {
             return err;
@@ -423,7 +420,23 @@ static bool poll_idle(claw_xiaozhi_handle_t s, connection_t *link)
 
 static esp_err_t converse(claw_xiaozhi_handle_t s, const connection_t *link, bool by_voice)
 {
-    conversation_t c = {.owner = s, .net = link->mqtt, .udp_audio = link->ep->mqtt, .wake_prompt = by_voice};
+    conversation_t c = {.owner = s, .net = link->mqtt, .udp_audio = link->ep->mqtt};
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+    if (by_voice) {
+        esp_err_t err = xz_audio_open(&c.audio);
+        if (err == ESP_OK && !atomic_load(&s->ending)) {
+            xz_state(s, "speaking", ESP_OK);
+            xz_chat_reply(s, XZ_WAKE_REPLY_TEXT);
+            err = xz_audio_wake_reply(c.audio, &s->ending);
+        }
+        if (err != ESP_OK || atomic_load(&s->ending)) {
+            xz_audio_close(c.audio);
+            return err;
+        }
+    }
+#else
+    (void)by_voice;
+#endif
     xz_state(s, "connecting", ESP_OK);
     esp_err_t err = run_conversation(&c, link->ep);
     // A server goodbye may overtake queued audio. Explicit End and errors

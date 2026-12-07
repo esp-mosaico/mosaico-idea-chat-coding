@@ -166,14 +166,19 @@ esp_err_t xz_transport_json(xz_transport_t t, const cJSON *json);
 esp_err_t xz_transport_audio(xz_transport_t t, const uint8_t *data, size_t len, bool *sent);
 esp_err_t xz_transport_hello(xz_transport_t t, const cJSON *hello);
 esp_err_t xz_transport_poll(xz_transport_t t, xz_packet_t **out, uint32_t wait_ms);
+// The worker opens playback first and attaches capture once the voice hello succeeds.
 esp_err_t xz_audio_open(xz_audio_t *out);
+esp_err_t xz_audio_open_input(xz_audio_t a);
 void xz_audio_close(xz_audio_t a);
 esp_err_t xz_audio_capture(xz_audio_t a, xz_transport_t t, bool *sent, bool *quiet);
 // With wait=false, defer decoding until a nominal frame fits in the mixer.
 esp_err_t xz_audio_play(xz_audio_t a, uint8_t *packet, size_t bytes, bool wait);
 esp_err_t xz_audio_drain(xz_audio_t a);
 esp_err_t xz_audio_clear_input(xz_audio_t a);
-esp_err_t xz_audio_ready_tone(xz_audio_t a);
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+#define XZ_WAKE_REPLY_TEXT "我在"
+esp_err_t xz_audio_wake_reply(xz_audio_t a, const atomic_bool *ending);
+#endif
 // The service worker owns the detector, including its SYSTEM microphone subscription.
 typedef struct xz_wake *xz_wake_t;
 esp_err_t xz_wake_open(SemaphoreHandle_t ready, xz_wake_t *out);

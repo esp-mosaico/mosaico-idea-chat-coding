@@ -16,7 +16,7 @@ struct xz_wake {
     bool open;
 };
 struct xz_audio {
-    bool open, flushed;
+    bool open, input_open, flushed;
 };
 static struct {
     claw_xiaozhi_handle_t owner;
@@ -25,9 +25,10 @@ static struct {
     struct xz_audio audio;
     bool connect;
     uint32_t hello;
-    unsigned tones, notices;
+    unsigned replies, notices, handshakes;
     uint32_t presented;
     atomic_int event;
+    atomic_bool hold_reply;
 } device;
 
 int esp_netif_is_netif_up(esp_netif_t *sta)
@@ -81,6 +82,12 @@ void xz_transport_end_audio(xz_transport_t net)
 void xz_transport_begin_audio(xz_transport_t net, uint32_t generation)
 {
     assert(net == device.net && !device.wake.open && generation);
+    if (generation == device.presented) {
+        assert(device.replies == device.notices && device.audio.open && !device.audio.input_open);
+    } else {
+        assert(!device.audio.open);
+    }
+    ++device.handshakes;
     device.hello = generation;
 }
 
@@ -155,6 +162,13 @@ esp_err_t xz_audio_open(xz_audio_t *out)
     return ESP_OK;
 }
 
+esp_err_t xz_audio_open_input(xz_audio_t a)
+{
+    assert(a->open && !a->input_open && !device.wake.open);
+    a->input_open = true;
+    return ESP_OK;
+}
+
 void xz_audio_close(xz_audio_t a)
 {
     if (a) {
@@ -170,14 +184,20 @@ esp_err_t xz_audio_drain(xz_audio_t a)
 
 esp_err_t xz_audio_clear_input(xz_audio_t a)
 {
+    assert(a->input_open);
     a->flushed = true;
     return ESP_OK;
 }
 
-esp_err_t xz_audio_ready_tone(xz_audio_t a)
+esp_err_t xz_audio_wake_reply(xz_audio_t a, const atomic_bool *ending)
 {
-    assert(a->open && !a->flushed);
-    ++device.tones;
+    claw_xiaozhi_status_t status;
+    assert(claw_xiaozhi_status(device.owner, &status) == ESP_OK);
+    assert(status.generation == device.presented && a->open && !a->input_open && !status.sent_frames);
+    ++device.replies;
+    while (atomic_load(&device.hold_reply) && !atomic_load(ending)) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
     return ESP_OK;
 }
 
@@ -232,7 +252,7 @@ void test_voice_worker(claw_xiaozhi_handle_t s, xz_transport_t net)
     device.event = MANUAL_AND_WORD;
     xSemaphoreGive(s->wake);
     assert(wait_state(s, "listening", false) == initial + 1);
-    assert(!device.tones && !device.notices);
+    assert(!device.replies && !device.notices);
     assert(claw_xiaozhi_end_conversation(s) == ESP_OK);
     wait_state(s, "ready", true);
 
@@ -240,7 +260,11 @@ void test_voice_worker(claw_xiaozhi_handle_t s, xz_transport_t net)
     xSemaphoreGive(s->wake);
     uint32_t generation = wait_state(s, "listening", false);
     assert(generation == initial + 2 && device.presented == generation);
-    assert(device.tones == 1 && device.notices == 1);
+    assert(device.replies == 1 && device.notices == 1);
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    assert(s->chat && s->chat->latest == 1 && !*s->chat->turns[0].user);
+    assert(!strcmp(s->chat->turns[0].reply, "我在"));
+    xSemaphoreGive(s->mutex);
     strcpy(cfg.xiaozhi_wake_enabled, "false");
     assert(claw_xiaozhi_apply_settings(s, &cfg) == ESP_OK);
     assert(wait_state(s, "listening", false) == generation);
@@ -249,6 +273,21 @@ void test_voice_worker(claw_xiaozhi_handle_t s, xz_transport_t net)
     strcpy(cfg.xiaozhi_wake_enabled, "true");
     assert(claw_xiaozhi_apply_settings(s, &cfg) == ESP_OK);
     wait_state(s, "ready", true);
+
+    // Ending during the local reply must release audio without starting a handshake.
+    device.hold_reply = true;
+    device.event = WORD;
+    xSemaphoreGive(s->wake);
+    assert(wait_state(s, "speaking", false) == generation + 1);
+    assert(claw_xiaozhi_end_conversation(s) == ESP_OK);
+    wait_state(s, "ready", true);
+    assert(device.handshakes == 2 && !device.audio.open);
+
+    device.hold_reply = false;
+    device.event = WORD;
+    xSemaphoreGive(s->wake);
+    assert(wait_state(s, "listening", false) == generation + 2);
+    assert(device.replies == 3 && device.handshakes == 3);
     assert(claw_xiaozhi_stop(s, 5000) == ESP_OK);
     assert(!device.audio.open && !device.wake.open);
 }
