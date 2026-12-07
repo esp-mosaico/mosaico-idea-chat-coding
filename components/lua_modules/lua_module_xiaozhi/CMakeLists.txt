@@ -12,16 +12,24 @@ endif()
 if(CONFIG_APP_XIAOZHI_WAKE_WORD)
     # Keep the model with the firmware through OTA. No separate model partition.
     idf_component_get_property(sr_dir espressif__esp-sr COMPONENT_DIR)
-    set(model "${CONFIG_APP_XIAOZHI_WAKE_MODEL}")
-    set(model_dir "${sr_dir}/model/wakenet_model/${model}")
+    separate_arguments(models UNIX_COMMAND "${CONFIG_APP_XIAOZHI_WAKE_MODELS}")
+    list(LENGTH models model_count)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE XZ_WAKE_MODEL_COUNT=${model_count})
     set(staging "${CMAKE_CURRENT_BINARY_DIR}/wake_model")
     set(packed "${CMAKE_CURRENT_BINARY_DIR}/xiaozhi_wn.bin")
     set(packer "${sr_dir}/model/pack_model.py")
+    foreach(model IN LISTS models)
+        set(dir "${sr_dir}/model/wakenet_model/${model}")
+        list(APPEND copy_models COMMAND ${CMAKE_COMMAND} -E copy_directory "${dir}" "${staging}/${model}")
+        list(APPEND model_files "${dir}/wn9_data" "${dir}/wn9_index" "${dir}/_MODEL_INFO_")
+    endforeach()
+    set(compressor "${CMAKE_CURRENT_SOURCE_DIR}/compress_wake.py")
     add_custom_command(OUTPUT "${packed}"
         COMMAND ${CMAKE_COMMAND} -E rm -rf "${staging}"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory "${model_dir}" "${staging}/${model}"
-        COMMAND "${PYTHON}" "${packer}" -m "${staging}" -o "${packed}"
-        DEPENDS "${packer}" "${model_dir}/wn9_data" "${model_dir}/wn9_index" "${model_dir}/_MODEL_INFO_"
+        ${copy_models}
+        COMMAND "${PYTHON}" "${packer}" -m "${staging}" -o "${staging}/models.bin"
+        COMMAND "${PYTHON}" "${compressor}" "${staging}/models.bin" "${packed}"
+        DEPENDS "${packer}" "${compressor}" ${model_files}
         VERBATIM)
     target_add_binary_data(${COMPONENT_LIB} "${packed}" BINARY ALIGN 16)
     target_add_binary_data(${COMPONENT_LIB} "src/wo_zai.p3" BINARY)
