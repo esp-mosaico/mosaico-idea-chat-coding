@@ -205,9 +205,7 @@ Tap **结束对话** or press **AI** during a conversation to stop the voice ses
 
 Tap the back arrow at the top left to return to the previous view. If voice is still active, Back ends only a session started by this page. Accepted background tasks continue. The page intercepts touches and the bottom-edge exit gesture. The underlying App keeps running, so games and timers can advance. The chat page is unavailable while an App owns the display in exclusive RAW mode.
 
-You can also open the **小智对话** App from Launcher. Both views share the same subtitles in device memory. Starting another session or disabling voice clears the subtitles.
-
-Returning to Launcher ends a session started by the App. If the Web UI or Router started it, the header reads **小智 · 共享**. Returning to Launcher keeps that session running. Tap **结束对话** to stop it. A local Router script can open the UI with `require("app").start("xiaozhi_chat")`. It will not replace a busy foreground App.
+The device keeps subtitles in memory and clears them when you start a new conversation or disable the voice service.
 
 Xiaozhi delegates tasks and follow-ups to ESP-Claw on demand. The first delegation creates a session named from the start of the message. The device keeps using the selected Claw session across voice conversations and reboots. If Claw asks a question, tell Xiaozhi your answer. Filter the Web chat list by **Xiaozhi voice** to view, rename or continue a session created by Xiaozhi. Ordinary voice chat stays in the current conversation’s subtitles.
 

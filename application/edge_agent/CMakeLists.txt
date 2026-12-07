@@ -39,11 +39,6 @@ add_custom_target(edge_agent_prepare_fatfs_image ALL
     VERBATIM
 )
 
-if(NOT CONFIG_APP_XIAOZHI OR NOT CONFIG_APP_LUA_MODULE_LVGL)
-    list(APPEND EDGE_AGENT_BOARD_FATFS_SYSTEM_COPY_COMMANDS
-        COMMAND ${CMAKE_COMMAND} -E rm -rf "${EDGE_AGENT_FATFS_SYSTEM_BUILD_ROOT}/apps/xiaozhi_chat")
-endif()
-
 # Prepare the read-only system partition build tree: mirror the source
 # system_fs_image/ into a build-side staging dir that skill/lua syncs
 # can also write into before fatfsgen packs it.

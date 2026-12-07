@@ -118,14 +118,14 @@ With System UI, tap **小智** or **AI** on Home, swipe down from the middle of 
 
 Tap **结束对话** or press the key during a conversation to end the displayed session, including a shared one. The page keeps your reading position and continues to show background results after the session ends. Tap **新对话** or press the key again to start a new session. The back arrow closes the page and ends only a session started by the page. Accepted background tasks keep running. These shortcuts work independently of Router rules.
 
-## Foreground conversation
+## Reading subtitles in a foreground App
 
-On an LVGL board, open **小智对话** from Launcher or call `require("app").start("xiaozhi_chat")` in a local Router rule. The App uses the existing voice settings.
+A foreground App can open a subtitle reader in its entry script with `local chat <close> = assert(require("xiaozhi").open_chat())`.
 
 - `chat:start()` starts a session or attaches to the running one. A disabled service returns `nil, {code,message}`.
 - `chat:poll()` returns `state`, `error`, `generation`, `owned`, `waiting`, `unavailable`, `first`, `sequence`, `more` and optionally `turn`. Clear displayed rows on a generation change or when `first == 0`. Drop IDs below `first`. Replace each changed row by `turn.id`. Poll again while `more` is true. Readers can coalesce changes.
 - Each row contains `user` from STT, `reply` assembled from TTS sentence starts, and the most recent device `tool` and `phase` if present. When the server echoes an Agent prompt, its reply starts a new row with an empty `user`. Phases are `running`, `background`, `done`, `failed`, `timeout`, `rejected`, `cancelled` and `undelivered`. The ring stores no tool arguments.
-- `chat:poll()` also reports `transport_error` on a transport failure. Its optional `task={id,phase,result}` updates the latest background task independently of subtitles. Clear the task on generation change or `task == false`. The App displays the result automatically. Ask Xiaozhi to check the task to hear it.
+- `chat:poll()` also reports `transport_error` on a transport failure. Its optional `task={id,phase,result}` updates the latest background task independently of subtitles. Clear the task on generation change or `task == false`. Ask Xiaozhi to check the task to hear the result.
 - `chat:end_conversation()` requests shutdown of the last observed generation, including a shared session. `chat:close()`, scope exit or VM cancellation only stops a generation started by this reader.
 
-The service holds the latest 20 turns in PSRAM, with 767 user bytes and 2047 reply bytes per turn. Longer text ends with an ellipsis at a UTF-8 boundary. Starting another session resets the ring. Disabling the service releases it. Allocation failure sets `unavailable` without preventing voice operation. Chat subtitles are never written to device storage by the service or App.
+The service holds the latest 20 turns in PSRAM, with 767 user bytes and 2047 reply bytes per turn. Longer text ends with an ellipsis at a UTF-8 boundary. Starting another session resets the ring. Disabling the service releases it. Allocation failure sets `unavailable` without preventing voice operation.
