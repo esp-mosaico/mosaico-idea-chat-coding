@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "esp_heap_caps.h"
 
 // Allow for two fully escaped IDs and the JSON-RPC envelope including modern serverInfo.
 #define XZ_CATALOGUE_BYTES (XZ_WIRE_LIMIT - 6 * (XZ_RPC_ID_BYTES + XZ_SESSION_BYTES) - 512)
@@ -163,7 +164,7 @@ static bool describe_script(cJSON *list, const xz_script_t *script)
 
 static bool describe_async(cJSON *list, xz_script_t *const *scripts, size_t count)
 {
-    static const char intro[] = "在后台运行下列本机 Lua 脚本。script 填注册名，args 填对应参数对象。"
+    static const char intro[] = "后台运行已发布的本机 Lua 脚本。可立即使用 Claw 刚返回的新注册名及参数，即使下表尚未刷新。"
                                 "立即返回 task_id。running 表示已接单，勿重复提交。用户询问时用 get_lua_result 查询。";
     size_t size = sizeof(intro);
     for (size_t i = 0; i < count; ++i) {
@@ -172,9 +173,6 @@ static bool describe_async(cJSON *list, xz_script_t *const *scripts, size_t coun
             size += sizeof(s->name) + sizeof(s->description) + sizeof("\n （无参数）") +
                     s->parameters.count * (sizeof(xz_parameter_t) + sizeof("\n  (, 必填) "));
         }
-    }
-    if (size == sizeof(intro)) {
-        return true;
     }
     char *description = malloc(size);
     if (!description) {
@@ -207,15 +205,9 @@ static bool describe_async(cJSON *list, xz_script_t *const *scripts, size_t coun
     cJSON *schema = tool_schema(list, XZ_RUN_LUA, description);
     free(description);
     cJSON *selector = property(schema, "script", "string", "脚本注册名", true);
-    cJSON *names = cJSON_AddArrayToObject(selector, "enum");
-    if (!names || !cJSON_AddFalseToObject(schema, "additionalProperties") ||
+    if (!selector || !cJSON_AddFalseToObject(schema, "additionalProperties") ||
             !property(schema, "args", "object", "按所选脚本的说明填写。没有必填参数时可省略。", false)) {
         return false;
-    }
-    for (size_t i = 0; i < count; ++i) {
-        if (scripts[i]->parameters.async && !add_name(names, scripts[i]->name)) {
-            return false;
-        }
     }
     return true;
 }
@@ -253,81 +245,201 @@ static int compare_parameters(const void *a, const void *b)
     return strcmp(((const xz_parameter_t *)a)->name, ((const xz_parameter_t *)b)->name);
 }
 
-static esp_err_t publish_locked(claw_xiaozhi_handle_t s, xz_script_t *script)
+static size_t script_index(claw_xiaozhi_handle_t s, const char *name)
 {
-    if (s->running || s->draining) {
-        return ESP_ERR_INVALID_STATE;
-    }
     size_t i = 0;
-    while (i < s->script_count && strcmp(s->scripts[i]->name, script->name)) {
+    while (i < s->script_count && strcmp(s->scripts[i]->name, name)) {
         ++i;
     }
-    if (i == XZ_TOOL_LIMIT) {
-        return ESP_ERR_NO_MEM;
-    }
-    xz_script_t *next[XZ_TOOL_LIMIT];
-    memcpy(next, s->scripts, sizeof(next));
-    next[i] = script;
-    size_t count = s->script_count + (i == s->script_count);
-    char *json = catalogue(next, count);
-    if (!json) {
-        return ESP_ERR_NO_MEM;
-    }
-    if (strlen(json) > XZ_CATALOGUE_BYTES) {
-        cJSON_free(json);
-        return ESP_ERR_INVALID_SIZE;
-    }
-    // Brokers can cache discovery for the lifetime of the MQTT connection.
-    if (s->status.mqtt_connected && (!s->tools_json || strcmp(s->tools_json, json))) {
-        s->refresh_tools = true;
-        xSemaphoreGive(s->wake);
-    }
-    cJSON_free(s->tools_json);
-    s->tools_json = json;
-    free(s->scripts[i]);
-    s->scripts[i] = script;
-    s->script_count = count;
-    return ESP_OK;
+    return i;
 }
 
-esp_err_t xz_script_register(claw_xiaozhi_handle_t s, const char *name, const char *desc, const char *path,
-                             uint32_t ms, const xz_parameters_t *params)
+xz_script_t *xz_script_acquire(claw_xiaozhi_handle_t s, const char *name)
 {
-    if (!s || !name || !identifier(name) || xz_builtin_name(name, strlen(name)) || !desc || !*desc ||
-            !path || *path != '/' || !ms || ms > XZ_TOOL_MAX_TIMEOUT_MS || (params && params->count > XZ_PARAM_LIMIT)) {
+    if (!name) {
+        return NULL;
+    }
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    size_t index = script_index(s, name);
+    xz_script_t *script = index < s->script_count ? s->scripts[index] : NULL;
+    if (script) {
+        atomic_fetch_add(&script->refs, 1);
+    }
+    xSemaphoreGive(s->mutex);
+    return script;
+}
+
+void xz_script_release(xz_script_t *script)
+{
+    if (script && atomic_fetch_sub(&script->refs, 1) == 1) {
+        free(script->source);
+        free(script);
+    }
+}
+
+static esp_err_t make_script(const char *name, const char *desc, const char *path, const char *source,
+                             uint32_t ms, const xz_parameters_t *params, xz_script_t **out)
+{
+    if (!name || !identifier(name) || xz_builtin_name(name, strlen(name)) || !desc || !*desc ||
+            (!source && (!path || *path != '/')) || (source && !strcmp(name, XZ_STATUS_TOOL)) ||
+            !ms || ms > XZ_TOOL_MAX_TIMEOUT_MS || (params && params->count > XZ_PARAM_LIMIT)) {
         return ESP_ERR_INVALID_ARG;
     }
     xz_script_t *script = calloc(1, sizeof(*script));
     if (!script) {
         return ESP_ERR_NO_MEM;
     }
+    atomic_init(&script->refs, 1);
+    *out = script;
     if (strlcpy(script->name, name, sizeof(script->name)) >= sizeof(script->name) ||
             strlcpy(script->description, desc, sizeof(script->description)) >= sizeof(script->description) ||
-            strlcpy(script->path, path, sizeof(script->path)) >= sizeof(script->path)) {
-        free(script);
+            (path && strlcpy(script->path, path, sizeof(script->path)) >= sizeof(script->path))) {
         return ESP_ERR_INVALID_ARG;
     }
     script->timeout_ms = ms;
+    script->strict = params || source;
     if (params) {
-        script->strict = true;
         script->parameters = *params;
         xz_parameter_t *fields = script->parameters.fields;
         qsort(fields, params->count, sizeof(*fields), compare_parameters);
         for (size_t i = 0; i < params->count; ++i) {
             if (!identifier(fields[i].name) || !matches(fields[i].type, NULL) || !*fields[i].description ||
                     (i && !strcmp(fields[i - 1].name, fields[i].name))) {
-                free(script);
                 return ESP_ERR_INVALID_ARG;
             }
         }
     }
-    xSemaphoreTake(s->mutex, portMAX_DELAY);
-    esp_err_t err = publish_locked(s, script);
-    xSemaphoreGive(s->mutex);
-    if (err != ESP_OK) {
-        free(script);
+    if (source) {
+        size_t size = strlen(source) + 1;
+        script->source = heap_caps_calloc_prefer(1, size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
+        if (!script->source) {
+            return ESP_ERR_NO_MEM;
+        }
+        memcpy(script->source, source, size);
     }
+    return ESP_OK;
+}
+
+// Only the writer changes slots. Disk I/O never holds the voice mutex.
+static size_t free_store_slot(claw_xiaozhi_handle_t s)
+{
+    bool used[XZ_TOOL_LIMIT] = {0};
+    for (size_t i = 0; i < s->script_count; ++i) {
+        if (s->scripts[i]->source) {
+            used[s->scripts[i]->slot] = true;
+        }
+    }
+    size_t slot = 0;
+    while (slot < XZ_TOOL_LIMIT && used[slot]) {
+        ++slot;
+    }
+    return slot;
+}
+
+static esp_err_t install_script(claw_xiaozhi_handle_t s, xz_script_t *script, bool restoring, uint32_t *revision)
+{
+    size_t i = script_index(s, script->name);
+    if (i == XZ_TOOL_LIMIT) {
+        return ESP_ERR_NO_MEM;
+    }
+    xz_script_t *old = i < s->script_count ? s->scripts[i] : NULL;
+    if (old && (restoring || (!!old->source != !!script->source))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (revision) {
+        if (old && !strcmp(old->description, script->description) && old->timeout_ms == script->timeout_ms &&
+                !memcmp(&old->parameters, &script->parameters, sizeof(old->parameters)) && !strcmp(old->source, script->source)) {
+            *revision = old->revision;
+            return ESP_OK;
+        }
+        if (old && old->revision == INT32_MAX) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        script->revision = old ? old->revision + 1 : 1;
+        script->slot = old ? old->slot : free_store_slot(s);
+    }
+    xz_script_t *next[XZ_TOOL_LIMIT];
+    memcpy(next, s->scripts, sizeof(next));
+    next[i] = script;
+    size_t count = s->script_count + !old;
+    char *json = catalogue(next, count);
+    if (!json) {
+        return ESP_ERR_NO_MEM;
+    }
+    esp_err_t err = strlen(json) > XZ_CATALOGUE_BYTES ? ESP_ERR_INVALID_SIZE : ESP_OK;
+    if (err == ESP_OK && revision) {
+        err = xz_store_save(s, script);
+    }
+    if (err == ESP_OK) {
+        xSemaphoreTake(s->mutex, portMAX_DELAY);
+        if (!script->source && (s->running || s->draining)) {
+            err = ESP_ERR_INVALID_STATE;
+        } else {
+            if (!s->tools_json || strcmp(s->tools_json, json)) {
+                ++s->catalogue_generation;
+                if (s->status.mqtt_connected) {
+                    s->refresh_tools = true;
+                    xSemaphoreGive(s->wake);
+                }
+            }
+            cJSON_free(s->tools_json);
+            s->tools_json = json;
+            json = NULL;
+            atomic_fetch_add(&script->refs, 1);
+            s->scripts[i] = script;
+            s->script_count = count;
+        }
+        xSemaphoreGive(s->mutex);
+        if (err == ESP_OK) {
+            xz_script_release(old);
+            if (revision) {
+                *revision = script->revision;
+            }
+        }
+    }
+    cJSON_free(json);
     return err;
+}
+
+static esp_err_t register_script(claw_xiaozhi_handle_t s, const char *name, const char *desc, const char *path,
+                                 const char *source, uint32_t ms, const xz_parameters_t *params,
+                                 size_t slot, uint32_t stored_revision, uint32_t *revision)
+{
+    if (!s || (source && strlen(source) > s->max_script_bytes)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xz_script_t *script = NULL;
+    esp_err_t err = make_script(name, desc, path, source, ms, params, &script);
+    if (err == ESP_OK) {
+        script->slot = slot;
+        script->revision = stored_revision;
+        xSemaphoreTake(s->script_writer, portMAX_DELAY);
+        err = install_script(s, script, stored_revision != 0, revision);
+        xSemaphoreGive(s->script_writer);
+    }
+    xz_script_release(script);
+    return err;
+}
+
+esp_err_t xz_script_register(claw_xiaozhi_handle_t s, const char *name, const char *desc, const char *path,
+                             uint32_t ms, const xz_parameters_t *params)
+{
+    return register_script(s, name, desc, path, NULL, ms, params, 0, 0, NULL);
+}
+
+esp_err_t xz_script_publish(claw_xiaozhi_handle_t s, const char *name, const char *desc, const char *source,
+                            uint32_t ms, const xz_parameters_t *params, uint32_t *revision)
+{
+    if (!source || !revision) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return register_script(s, name, desc, NULL, source, ms, params, 0, 0, revision);
+}
+
+esp_err_t xz_script_restore(claw_xiaozhi_handle_t s, const char *name, const char *desc, const char *source,
+                            uint32_t ms, const xz_parameters_t *params, size_t slot, uint32_t revision)
+{
+    return register_script(s, name, desc, NULL, source, ms, params, slot, revision, NULL);
 }
 
 esp_err_t claw_xiaozhi_register_script(claw_xiaozhi_handle_t s, const char *name, const char *desc, const char *path, uint32_t ms)
@@ -338,7 +450,11 @@ esp_err_t claw_xiaozhi_register_script(claw_xiaozhi_handle_t s, const char *name
 void xz_scripts_free(claw_xiaozhi_handle_t s)
 {
     for (size_t i = 0; i < s->script_count; ++i) {
-        free(s->scripts[i]);
+        xz_script_release(s->scripts[i]);
     }
     cJSON_free(s->tools_json);
+    free(s->script_store_dir);
+    if (s->script_writer) {
+        vSemaphoreDelete(s->script_writer);
+    }
 }

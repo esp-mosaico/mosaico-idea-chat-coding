@@ -26,7 +26,7 @@ struct xz_tools {
     char rpc_session[XZ_SESSION_BYTES];
     claw_execution_context_t ctx;
     char chat[28], correlation[48];
-    uint32_t sequence, agent_task, turn, hinted_task;
+    uint32_t sequence, agent_task, turn, hinted_task, catalogue_generation;
     char hint[sizeof(XZ_AGENT_HINT " 4294967295")];
     claw_lua_job_id_t job;
     int64_t next_poll;
@@ -47,6 +47,9 @@ esp_err_t xz_tools_open(claw_xiaozhi_handle_t owner, xz_tools_t *out)
         return ESP_ERR_NO_MEM;
     }
     t->owner = owner;
+    xSemaphoreTake(owner->mutex, portMAX_DELAY);
+    t->catalogue_generation = owner->catalogue_generation;
+    xSemaphoreGive(owner->mutex);
     snprintf(t->chat, sizeof(t->chat), "voice-%" PRIu32, owner->status.generation);
     t->ctx = (claw_execution_context_t) {
         .source = CLAW_EXECUTION_MCP, .session_id = owner->status.generation,
@@ -314,23 +317,11 @@ static esp_err_t task_command(xz_tools_t t, xz_transport_t net, const char *sess
     return err;
 }
 
-static const xz_script_t *find_script(claw_xiaozhi_handle_t s, const char *name)
-{
-    // Registration is closed throughout the conversation.
-    for (size_t i = 0; i < s->script_count; ++i) {
-        if (!strcmp(name, s->scripts[i]->name)) {
-            return s->scripts[i];
-        }
-    }
-    return NULL;
-}
-
 static esp_err_t run_async(xz_tools_t t, xz_transport_t net, const char *session, const cJSON *id,
-                           bool modern, const cJSON *args)
+                           bool modern, const cJSON *args, const xz_script_t *script)
 {
     const char *name = xz_string(args, "script");
     const cJSON *inputs = cJSON_GetObjectItemCaseSensitive(args, "args");
-    const xz_script_t *script = name ? find_script(t->owner, name) : NULL;
     if (!script || !script->parameters.async || cJSON_GetArraySize(args) != (inputs ? 2 : 1) ||
             !xz_script_accepts(script, inputs)) {
         return rpc_error(net, session, id, -32602, "Expected a listed script and its declared args");
@@ -359,7 +350,7 @@ static esp_err_t run_async(xz_tools_t t, xz_transport_t net, const char *session
     return err;
 }
 
-static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, const cJSON *id, const cJSON *params, bool modern)
+static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, const cJSON *id, const cJSON *params, bool modern, const xz_script_t *script)
 {
     const char *name = xz_string(params, "name");
     const cJSON *args = cJSON_GetObjectItemCaseSensitive(params, "arguments");
@@ -386,9 +377,8 @@ static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, con
     }
     t->job[0] = 0;
     if (!strcmp(name, XZ_RUN_LUA)) {
-        return run_async(t, net, session, id, modern, args);
+        return run_async(t, net, session, id, modern, args, script);
     }
-    const xz_script_t *script = find_script(t->owner, name);
     bool agent = !strcmp(name, XZ_ASK_AGENT);
     if (!agent && !script) {
         return rpc_error(net, session, id, -32602, "Unknown tool");
@@ -432,7 +422,7 @@ static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, con
         }
     } else {
         char *json = args ? cJSON_PrintUnformatted(args) : NULL;
-        claw_lua_request_t request = {.path = script->path, .args_json = json ? json : "{}", .timeout_set = true,
+        claw_lua_request_t request = {.code = script->source, .path = script->source ? NULL : script->path, .args_json = json ? json : "{}", .timeout_set = true,
                                       .timeout_ms = script->timeout_ms, .on_complete = lua_complete, .completion_ctx = t->lua_finished
                                      };
         err = args && !json ? ESP_ERR_NO_MEM : claw_lua_runtime_submit(t->owner->lua, &request, &t->ctx, t->job);
@@ -485,13 +475,22 @@ static esp_err_t dispatch(claw_xiaozhi_handle_t owner, xz_tools_t t, xz_transpor
         return rpc_error(net, session, id, -32022, "Unsupported MCP version");
     }
     if (!strcmp(method, "tools/call")) {
-        return call(t, net, session, id, params, modern);
+        const char *name = xz_string(params, "name");
+        if (name && !strcmp(name, XZ_RUN_LUA)) {
+            name = xz_string(cJSON_GetObjectItemCaseSensitive(params, "arguments"), "script");
+        }
+        xz_script_t *script = xz_script_acquire(owner, name);
+        esp_err_t err = call(t, net, session, id, params, modern, script);
+        // Lua submit synchronously copies the selected version into the job.
+        xz_script_release(script);
+        return err;
     }
     cJSON *result = cJSON_CreateObject();
     bool ok = result != NULL;
     if (!strcmp(method, "initialize") || !strcmp(method, "server/discover")) {
         cJSON *cap = cJSON_AddObjectToObject(result, "capabilities");
-        ok = cJSON_AddObjectToObject(cap, "tools") != NULL;
+        cJSON *tools = cJSON_AddObjectToObject(cap, "tools");
+        ok = tools && (modern || cJSON_AddTrueToObject(tools, "listChanged"));
         if (!strcmp(method, "initialize")) {
             cJSON *info = cJSON_AddObjectToObject(result, "serverInfo");
             ok = ok && cJSON_AddStringToObject(result, "protocolVersion", XZ_LEGACY_VERSION) &&
@@ -518,6 +517,26 @@ static esp_err_t dispatch(claw_xiaozhi_handle_t owner, xz_tools_t t, xz_transpor
         return ESP_ERR_NO_MEM;
     }
     return send_result(net, session, id, modern, result);
+}
+
+esp_err_t xz_tools_notify(xz_tools_t t, xz_transport_t net, const char *session)
+{
+    xSemaphoreTake(t->owner->mutex, portMAX_DELAY);
+    uint32_t generation = t->owner->catalogue_generation;
+    xSemaphoreGive(t->owner->mutex);
+    if (generation == t->catalogue_generation || t->id) {
+        return ESP_OK;
+    }
+    cJSON *msg = cJSON_CreateObject();
+    cJSON *rpc = cJSON_AddObjectToObject(msg, "payload");
+    bool ok = rpc && cJSON_AddStringToObject(msg, "type", "mcp") && cJSON_AddStringToObject(msg, "session_id", session) &&
+              cJSON_AddStringToObject(rpc, "jsonrpc", "2.0") && cJSON_AddStringToObject(rpc, "method", "notifications/tools/list_changed");
+    esp_err_t err = ok ? xz_transport_json(net, msg) : ESP_ERR_NO_MEM;
+    cJSON_Delete(msg);
+    if (err == ESP_OK) {
+        t->catalogue_generation = generation;
+    }
+    return err;
 }
 
 esp_err_t xz_tools_message(xz_tools_t t, xz_transport_t net, const char *session, const cJSON *rpc)

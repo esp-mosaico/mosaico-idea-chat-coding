@@ -223,9 +223,9 @@ ESP-Mosaico 和其他编译时启用 `CONFIG_APP_XIAOZHI_WAKE_WORD` 的音频板
 
 想让小智在后台运行 Lua，可以说“在后台读取设备状态，包括内存”。`run_lua_async` 的工具说明会列出已开放的脚本及其用途、参数名、类型和是否必填。内置的 `read_device_status` 接受可选布尔参数 `include_memory`，默认值为 `false`。后台调用立即返回任务编号。小智可以用 `get_lua_result` 查询指定编号或最近一次 Lua 任务，用 `cancel_lua_task` 按编号请求取消。
 
-要添加脚本，在语音服务已开启且没有对话时，用本地控制台、Router 或服务脚本调用 `xiaozhi.register_script`，设置 `async=true` 并在 `parameters` 中声明参数。后台工具只接受注册名，不能传入文件路径或 Lua 源码。直接按脚本的工具名调用会等待结果，结束对话会取消尚未完成的直接调用。注册示例见 <LinkToSource relativePath="components/lua_modules/lua_module_xiaozhi/README.md" />。
+让 Claw 生成 Lua 文件后，可请它用 `xiaozhi.publish_script` 发布为小智工具。语音服务开启时即可发布，包括对话期间。设备保存脚本内容和参数，返回工具名和版本。设置 `async=true` 后，小智可在当前对话中用 `run_lua_async` 和新工具名立即启动脚本。小智重新获取工具列表后，也可直接按工具名调用并等待结果。示例见 <LinkToSource relativePath="components/lua_modules/lua_module_xiaozhi/README.md" />。
 
-同一时间可运行一个 Agent 任务和一个后台 Lua 任务。Agent 最多运行 5 分钟，Lua 使用注册时指定的超时，最长 2 分钟。结束对话或掉线后，后台任务可继续执行。设备内存中分别保留两类任务最近 4 条记录。关闭语音服务、切换服务发现地址或重启设备会终止任务并清空结果。重启后要重新注册自定义脚本。
+同一时间可运行一个 Agent 任务和一个后台 Lua 任务。Agent 最多运行 5 分钟，Lua 使用注册时指定的超时，最长 2 分钟。结束对话或掉线后，后台任务可继续执行。设备内存中分别保留两类任务最近 4 条记录。关闭语音服务、切换服务发现地址或重启设备会终止任务并清空结果。设备重启时自动恢复已发布的脚本。通过本地控制台、Router 或服务脚本使用 `register_script` 临时注册的工具需要重新注册。
 
 为减少音频延迟，设备在建立语音连接时尝试暂时关闭 Wi-Fi 省电。这会增加对话期间的耗电。会话结束后，设备会尝试恢复原来的省电设置。
 

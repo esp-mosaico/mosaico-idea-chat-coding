@@ -140,9 +140,19 @@ static bool runtime_writable(claw_lua_runtime_handle_t handle, const char *path)
            (handle->config.temp_root && runtime_under(handle->config.temp_root, path));
 }
 
+static bool runtime_under_casefold(const char *root, const char *path)
+{
+    size_t length = strlen(root);
+    return !strncasecmp(root, path, length) && (path[length] == '/' || path[length] == '\0');
+}
+
 bool claw_lua_runtime_path_allowed(claw_lua_runtime_handle_t handle, const char *path)
 {
     if (!handle || !path || path[0] != '/' || strstr(path, "..") || strchr(path, '\\')) {
+        return false;
+    }
+    if (handle->config.private_dir &&
+            (!claw_lua_path_canonical(path) || runtime_under_casefold(handle->config.private_dir, path))) {
         return false;
     }
     return runtime_under(handle->config.system_root, path) || runtime_writable(handle, path);
@@ -158,16 +168,14 @@ const char *claw_lua_runtime_command_module(lua_State *L)
     return claw_lua_runtime_from_state(L)->config.command_module;
 }
 
-static bool runtime_under_casefold(const char *root, const char *path)
-{
-    size_t length = strlen(root);
-    return !strncasecmp(root, path, length) && (path[length] == '/' || path[length] == '\0');
-}
-
 bool claw_lua_runtime_path_access(lua_State *L, const char *path, bool write, bool recursive)
 {
     claw_lua_runtime_handle_t handle = claw_lua_runtime_from_state(L);
     if (!claw_lua_runtime_path_allowed(handle, path) || !claw_lua_path_canonical(path)) {
+        return false;
+    }
+    const char *private_dir = handle->config.private_dir;
+    if (private_dir && write && recursive && runtime_under_casefold(path, private_dir)) {
         return false;
     }
     if (write && !runtime_writable(handle, path)) {
@@ -1058,6 +1066,10 @@ esp_err_t claw_lua_runtime_create(const claw_lua_runtime_config_t *config, claw_
             config->max_inline_result_bytes > config->max_result_bytes || !config->log_bytes ||
             !config->result_storage_bytes || !config->result_ttl_seconds ||
             config->task_stack_bytes < LUA_RUNTIME_TASK_STACK_MIN || !config->max_nested_depth ||
+            (config->private_dir && (!claw_lua_path_canonical(config->private_dir) ||
+                                     !runtime_under(config->data_root, config->private_dir) ||
+                                     runtime_under_casefold(config->private_dir, config->results_dir) ||
+                                     runtime_under_casefold(config->results_dir, config->private_dir))) ||
             !runtime_under(config->data_root, config->results_dir) ||
             strlen(config->results_dir) <= strlen(config->data_root) + 1) {
         return ESP_ERR_INVALID_ARG;
@@ -1072,13 +1084,15 @@ esp_err_t claw_lua_runtime_create(const claw_lua_runtime_config_t *config, claw_
     handle->config.system_root = strdup(config->system_root);
     handle->config.data_root = strdup(config->data_root);
     handle->config.results_dir = strdup(config->results_dir);
+    handle->config.private_dir = config->private_dir ? strdup(config->private_dir) : NULL;
     handle->config.temp_root = config->temp_root ? strdup(config->temp_root) : NULL;
     handle->config.command_module = config->command_module ? strdup(config->command_module) : NULL;
     handle->jobs = calloc(config->max_jobs, sizeof(*handle->jobs));
     handle->mutex = xSemaphoreCreateMutex();
     handle->scope_lock = xSemaphoreCreateMutex();
     if (!handle->mutex || !handle->scope_lock || !handle->config.system_root || !handle->config.data_root ||
-            !handle->config.results_dir || (config->temp_root && !handle->config.temp_root) ||
+            !handle->config.results_dir || (config->private_dir && !handle->config.private_dir) ||
+            (config->temp_root && !handle->config.temp_root) ||
             (config->command_module && !handle->config.command_module) || !handle->jobs) {
         if (handle->scope_lock) {
             vSemaphoreDelete(handle->scope_lock);
@@ -1087,7 +1101,7 @@ esp_err_t claw_lua_runtime_create(const claw_lua_runtime_config_t *config, claw_
             vSemaphoreDelete(handle->mutex);
         }
         free((void *)handle->config.system_root); free((void *)handle->config.data_root); free((void *)handle->config.results_dir);
-        free((void *)handle->config.temp_root); free((void *)handle->config.command_module);
+        free((void *)handle->config.temp_root); free((void *)handle->config.command_module); free((void *)handle->config.private_dir);
         free(handle->jobs); free(handle); return ESP_ERR_NO_MEM;
     }
     esp_err_t err = claw_lua_result_store_create(config, &handle->results);
@@ -1152,7 +1166,7 @@ esp_err_t claw_lua_runtime_delete(claw_lua_runtime_handle_t handle)
     vSemaphoreDelete(handle->scope_lock);
     vSemaphoreDelete(handle->mutex);
     free((void *)handle->config.system_root); free((void *)handle->config.data_root); free((void *)handle->config.results_dir);
-    free((void *)handle->config.temp_root); free((void *)handle->config.command_module);
+    free((void *)handle->config.temp_root); free((void *)handle->config.command_module); free((void *)handle->config.private_dir);
     free(handle->jobs); free(handle);
     return ESP_OK;
 }

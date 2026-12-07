@@ -22,6 +22,8 @@ typedef struct {
     claw_im_gateway_handle_t gateway;
     const char *board;
     const char *status_script;
+    const char *script_store_dir; /*!< DATA directory for durable script records. */
+    size_t max_script_bytes; /*!< Same source limit as the injected Lua runtime. */
     bool worker_stack_in_psram; /*!< Require an external voice stack and flash auto-suspend for NVS access. */
     /** Optional, nonblocking notification on the worker after local wake admission. */
     void (*on_wake)(void *ctx, uint32_t generation);

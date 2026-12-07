@@ -31,7 +31,7 @@ def main():
         sources += [RUNTIME / 'src' / f'claw_lua_{name}.c' for name in
                     ('runtime', 'vm', 'stdlib', 'ipc', 'value', 'result', 'buffer', 'development')]
         sources += [XZ / f'{name}.c' for name in ('claw_xiaozhi_service', 'lua_module_xiaozhi', 'xiaozhi_tasks', 'xiaozhi_settings',
-                                                   'xiaozhi_chat', 'xiaozhi_scripts', 'xiaozhi_tools', 'xiaozhi_sessions')]
+                                                   'xiaozhi_chat', 'xiaozhi_scripts', 'xiaozhi_script_store', 'xiaozhi_tools', 'xiaozhi_sessions')]
         sources += [IM / name for name in ('claw_im_catalog.c', 'claw_im_gateway.c', 'claw_im_session_command.c')]
         sources += [COMPONENTS / 'foundation/claw_utils/src/claw_service_ref.c',
                     COMPONENTS / 'foundation/settings/settings_schema.c',

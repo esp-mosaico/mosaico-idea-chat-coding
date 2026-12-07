@@ -73,6 +73,9 @@ typedef struct {
     char lua_results_dir[APP_PATH_LEN];
     char pkg_data_dir[APP_PATH_LEN];
     char pkg_cache_dir[APP_PATH_LEN];
+#if CONFIG_APP_XIAOZHI
+    char voice_scripts_dir[APP_PATH_LEN];
+#endif
     char im_catalog_path[APP_FILE_PATH_LEN];
     char router_rules_path[APP_FILE_PATH_LEN];
     char router_recovery_path[APP_FILE_PATH_LEN];
@@ -143,6 +146,9 @@ static esp_err_t build_storage_paths(app_storage_paths_t *paths)
         APP_PATH(CLAW_PATH_DATA, "lua_results", lua_results_dir),
         APP_PATH(CLAW_PATH_DATA, "pkg", pkg_data_dir),
         APP_PATH(CLAW_PATH_DATA, "cache/pkg", pkg_cache_dir),
+#if CONFIG_APP_XIAOZHI
+        APP_PATH(CLAW_PATH_DATA, "xiaozhi_tools", voice_scripts_dir),
+#endif
         APP_PATH(CLAW_PATH_DATA, "agent/ui_sessions.json", im_catalog_path),
         APP_PATH(CLAW_PATH_DATA, "router_rules/router_rules.json", router_rules_path),
         APP_PATH(CLAW_PATH_SYSTEM, ".recovery/router_rules/router_rules.json", router_recovery_path),
@@ -207,6 +213,9 @@ static esp_err_t create_lua_runtime(app_runtime_handle_t rt)
 #endif
     config.system_root = claw_paths_get(CLAW_PATH_SYSTEM);
     config.data_root = claw_paths_get(CLAW_PATH_DATA);
+#if CONFIG_APP_XIAOZHI
+    config.private_dir = rt->paths.voice_scripts_dir;
+#endif
     config.temp_root = claw_paths_get(CLAW_PATH_TEMP);
     config.results_dir = rt->paths.lua_results_dir;
     config.command_module = APP_LUA_COMMAND_MODULE;
@@ -559,6 +568,7 @@ static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings
         .gateway = claw_im_host_get_gateway(rt->core.im), .sessions = claw_im_host_get_session(rt->core.im),
         .catalog = claw_im_host_get_catalog(rt->core.im),
         .lua = rt->lua, .agent = rt->core.agent, .board = CONFIG_ESP_BOARD_NAME, .status_script = voice_script,
+        .script_store_dir = rt->paths.voice_scripts_dir, .max_script_bytes = CONFIG_CLAW_LUA_MAX_SCRIPT_BYTES,
 #if CONFIG_APP_SYSTEM_UI_ENABLE && CONFIG_APP_XIAOZHI_WAKE_WORD
         .on_wake = voice_woken, .wake_ctx = rt,
 #endif
