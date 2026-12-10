@@ -130,7 +130,7 @@ lvgl.run()
 
 `display.open() -> screen | nil, err` opens the built-in screen for the calling job and takes no arguments. Background Apps cannot open it. `screen.width` and `screen.height` give its size in pixels.
 
-A panel that lends its own switchable framebuffers is drawn into directly. Otherwise the screen allocates two framebuffers, so `endFrame()` returns once the frame is queued and it is sent to the panel while the next frame is drawn; when the second does not fit in memory, it uses one. With two framebuffers, `endFrame()` compares the drawn area with the image on the panel and sends only the pixels that changed, so redrawing a whole scene each frame costs bus time only where it differs.
+A panel that lends its own switchable framebuffers is drawn into directly. Otherwise the screen allocates two framebuffers, so `endFrame()` returns once the frame is queued and it is sent to the panel while the next frame is drawn. When the second does not fit in memory, it uses one. With two framebuffers, `endFrame()` compares the drawn area with the last presented image and sends the updated regions. The driver can expand those regions to meet the panel's alignment and scan timing requirements.
 
 Failure codes are `busy` (another job or the LVGL UI owns the screen; `open` does not wait), `no_memory`, and `not_supported` (a panel color depth other than 16 or 24 bits). A job releases the screen before it reports completion, so a parent can open it as soon as a child it waited for has finished. The drawing format follows the built-in screen's color depth. No panel byte-order configuration is needed.
 
