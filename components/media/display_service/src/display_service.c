@@ -22,6 +22,10 @@
 #include "freertos/semphr.h"
 #include "sdkconfig.h"
 
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+#include "display_service_co5300_te.h"
+#endif
+
 static const char *TAG = "display_service";
 
 #define DISPLAY_SERVICE_DEFAULT_BUFFER_LINES 40
@@ -42,6 +46,7 @@ static const char *TAG = "display_service";
 #define DISPLAY_SERVICE_RAW_STAGING_MIN_BYTES (4 * 1024)
 
 #if CONFIG_ESP_BOARD_ESP_MOSAICO
+#define DISPLAY_SERVICE_CO5300_TE_GPIO 43
 #define DISPLAY_SERVICE_CO5300_COLUMN_MASK 3
 #define DISPLAY_SERVICE_CO5300_ROW_MASK 1
 
@@ -112,6 +117,9 @@ typedef struct {
     bool raw_rgb565_swap;
     uint8_t *raw_staging;
     size_t raw_staging_bytes;
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+    display_service_co5300_te_t raw_te; // Owned by the RAW session under dummy_mutex.
+#endif
     lv_display_t *display;
     lv_indev_t *touch_indev;
     lv_obj_t *idle_screen; // Initial blank screen, owned by the LVGL display.
@@ -151,14 +159,7 @@ static esp_err_t display_service_scene_release_with_cleanup(void *owner_ctx,
                                                             void *cleanup_user_ctx);
 static esp_err_t display_service_enter_dummy_draw(const char *owner);
 static esp_err_t display_service_exit_dummy_draw(const char *owner);
-static esp_err_t display_service_dummy_draw_blit(const char *owner,
-                                                 int x_start,
-                                                 int y_start,
-                                                 int x_end,
-                                                 int y_end,
-                                                 const void *frame_buffer,
-                                                 size_t stride_bytes,
-                                                 bool wait);
+static esp_err_t display_service_dummy_draw_blit(const char *owner, const display_service_raw_blit_t *blit);
 static bool display_service_dummy_owner_matches(const char *owner);
 static bool display_service_session_valid_unlocked(display_service_session_handle_t session);
 
@@ -526,7 +527,7 @@ static lv_display_t *display_service_register_adapter_display(const dev_display_
     if (buffer_lines > 0 && buffer_lines <= lcd_cfg->lcd_height) {
         disp_cfg.profile.buffer_height = (uint16_t)buffer_lines;
     }
-    /* Serial and parallel IO panels keep the default tear mode and never switch framebuffers. */
+    /* Only RGB and DSI panels can lend switchable framebuffers to RAW sessions. */
     bool raw_frames = rotation == ESP_LV_ADAPTER_ROTATE_0 && !s_display.raw_rgb565_swap &&
                       (disp_cfg.tear_avoid_mode == ESP_LV_ADAPTER_TEAR_AVOID_MODE_DOUBLE_PARTIAL ||
                        disp_cfg.tear_avoid_mode == ESP_LV_ADAPTER_TEAR_AVOID_MODE_TRIPLE_PARTIAL) &&
@@ -732,6 +733,10 @@ esp_err_t display_service_start(const display_service_config_t *config)
     }
 
     ESP_GOTO_ON_ERROR(display_service_load_board_display(&lcd_cfg, &lcd_handles), fail, TAG, "load display failed");
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+    s_display.info.raw_x_alignment = DISPLAY_SERVICE_CO5300_COLUMN_MASK + 1;
+    s_display.info.raw_y_alignment = DISPLAY_SERVICE_CO5300_ROW_MASK + 1;
+#endif
     display_service_load_board_touch();
     s_display.info.touch_available = s_display.touch != NULL;
     ESP_GOTO_ON_FALSE(buffer_lines > 0 && buffer_lines <= lcd_cfg->lcd_height,
@@ -811,6 +816,10 @@ void display_service_stop(void)
     if (s_display.dummy_draw_enabled && s_display.display) {
         (void)esp_lv_adapter_set_dummy_draw(s_display.display, false);
     }
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+    display_service_co5300_te_delete(s_display.raw_te);
+    s_display.raw_te = NULL;
+#endif
     if (s_display.display) {
         esp_lv_adapter_unregister_display(s_display.display);
         s_display.display = NULL;
@@ -1027,14 +1036,7 @@ esp_err_t display_service_session_raw_blit(display_service_session_handle_t sess
     ESP_RETURN_ON_FALSE(blit != NULL, ESP_ERR_INVALID_ARG, TAG, "raw blit config missing");
     ESP_RETURN_ON_FALSE(session->mode == DISPLAY_SERVICE_MODE_EXCLUSIVE_RAW,
                         ESP_ERR_INVALID_STATE, TAG, "session is not exclusive raw");
-    return display_service_dummy_draw_blit(session->owner_name,
-                                           blit->x_start,
-                                           blit->y_start,
-                                           blit->x_end,
-                                           blit->y_end,
-                                           blit->frame_buffer,
-                                           blit->stride_bytes,
-                                           blit->wait);
+    return display_service_dummy_draw_blit(session->owner_name, blit);
 }
 
 /* Takes both RAW locks and checks that the session still owns an active, frame-capable RAW mode. */
@@ -1346,6 +1348,11 @@ static esp_err_t display_service_enter_dummy_draw(const char *owner)
     if (ret == ESP_OK) {
         ret = display_service_create_dummy_input_blocker_locked();
     }
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+    if (ret == ESP_OK) {
+        ret = display_service_co5300_te_create(DISPLAY_SERVICE_CO5300_TE_GPIO, s_display.info.height, &s_display.raw_te);
+    }
+#endif
     if (ret == ESP_OK) {
         ret = esp_lv_adapter_set_dummy_draw(s_display.display, true);
     }
@@ -1355,6 +1362,10 @@ static esp_err_t display_service_enter_dummy_draw(const char *owner)
         entered = true;
         ESP_LOGI(TAG, "dummy draw entered: owner=%s", owner);
     } else {
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+        display_service_co5300_te_delete(s_display.raw_te);
+        s_display.raw_te = NULL;
+#endif
         display_service_delete_dummy_input_blocker_locked();
     }
     display_service_unlock();
@@ -1399,6 +1410,10 @@ static esp_err_t display_service_exit_dummy_draw(const char *owner)
     }
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "dummy draw exited: owner=%s", owner);
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+        display_service_co5300_te_delete(s_display.raw_te);
+        s_display.raw_te = NULL;
+#endif
         heap_caps_free(s_display.raw_staging);
         s_display.raw_staging = NULL;
         s_display.raw_staging_bytes = 0;
@@ -1465,9 +1480,11 @@ static esp_err_t display_service_dummy_draw_blit_staged_locked(int x_start, int 
     }
     ESP_RETURN_ON_FALSE(stride_bytes >= row_bytes && (size_t)(height - 1) <= (SIZE_MAX - row_bytes) / stride_bytes,
                         ESP_ERR_INVALID_ARG, TAG, "RAW stride invalid");
-    if (s_display.raw_staging_bytes < row_bytes) {
-        size_t capacity = row_bytes > DISPLAY_SERVICE_RAW_STAGING_BYTES ? row_bytes : DISPLAY_SERVICE_RAW_STAGING_BYTES;
-        const size_t minimum = row_bytes > DISPLAY_SERVICE_RAW_STAGING_MIN_BYTES ? row_bytes : DISPLAY_SERVICE_RAW_STAGING_MIN_BYTES;
+    const size_t min_rows = s_display.info.raw_y_alignment > 0 ? s_display.info.raw_y_alignment : 1;
+    const size_t min_bytes = row_bytes * min_rows;
+    if (s_display.raw_staging_bytes < min_bytes) {
+        size_t capacity = min_bytes > DISPLAY_SERVICE_RAW_STAGING_BYTES ? min_bytes : DISPLAY_SERVICE_RAW_STAGING_BYTES;
+        const size_t minimum = min_bytes > DISPLAY_SERVICE_RAW_STAGING_MIN_BYTES ? min_bytes : DISPLAY_SERVICE_RAW_STAGING_MIN_BYTES;
         uint8_t *strip = NULL;
         /* Prefer a smaller DMA buffer to copying through PSRAM. Reuse it for every rectangle. */
         for (;;) {
@@ -1478,7 +1495,7 @@ static esp_err_t display_service_dummy_draw_blit_staged_locked(int x_start, int 
             capacity = capacity / 2 < minimum ? minimum : capacity / 2;
         }
         if (strip == NULL) {
-            capacity = row_bytes > DISPLAY_SERVICE_RAW_STAGING_BYTES ? row_bytes : DISPLAY_SERVICE_RAW_STAGING_BYTES;
+            capacity = min_bytes > DISPLAY_SERVICE_RAW_STAGING_BYTES ? min_bytes : DISPLAY_SERVICE_RAW_STAGING_BYTES;
             ESP_LOGW(TAG, "internal DMA staging unavailable, using %u bytes in PSRAM", (unsigned)capacity);
             strip = heap_caps_aligned_alloc(16, capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         } else {
@@ -1489,7 +1506,7 @@ static esp_err_t display_service_dummy_draw_blit_staged_locked(int x_start, int 
         s_display.raw_staging = strip;
         s_display.raw_staging_bytes = capacity;
     }
-    int rows_per_chunk = s_display.raw_staging_bytes / row_bytes;
+    int rows_per_chunk = s_display.raw_staging_bytes / min_bytes * min_rows;
     if (rows_per_chunk > height) {
         rows_per_chunk = height;
     }
@@ -1515,6 +1532,10 @@ static esp_err_t display_service_dummy_draw_blit_staged_locked(int x_start, int 
                 }
             }
         }
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+        ESP_RETURN_ON_ERROR(display_service_co5300_te_wait(s_display.raw_te, y_start + row,
+                                                           y_start + row + rows, row_bytes * rows), TAG, "RAW transfer missed scan window");
+#endif
         esp_err_t err = esp_lv_adapter_dummy_draw_blit(s_display.display, x_start, y_start + row, x_end, y_start + row + rows,
                                                        s_display.raw_staging, true);
         if (err != ESP_OK) {
@@ -1524,19 +1545,14 @@ static esp_err_t display_service_dummy_draw_blit_staged_locked(int x_start, int 
     return ESP_OK;
 }
 
-static esp_err_t display_service_dummy_draw_blit(const char *owner,
-                                                 int x_start,
-                                                 int y_start,
-                                                 int x_end,
-                                                 int y_end,
-                                                 const void *frame_buffer,
-                                                 size_t stride_bytes,
-                                                 bool wait)
+static esp_err_t display_service_dummy_draw_blit(const char *owner, const display_service_raw_blit_t *blit)
 {
     esp_err_t ret;
+    const int x_start = blit->x_start, y_start = blit->y_start;
+    const int x_end = blit->x_end, y_end = blit->y_end;
 
     ESP_RETURN_ON_FALSE(owner != NULL, ESP_ERR_INVALID_ARG, TAG, "dummy owner missing");
-    ESP_RETURN_ON_FALSE(frame_buffer != NULL, ESP_ERR_INVALID_ARG, TAG, "frame buffer missing");
+    ESP_RETURN_ON_FALSE(blit->frame_buffer != NULL, ESP_ERR_INVALID_ARG, TAG, "frame buffer missing");
     ESP_RETURN_ON_ERROR(display_service_dummy_lock(), TAG, "dummy lock failed");
     ret = display_service_lock();
     if (ret != ESP_OK) {
@@ -1555,13 +1571,24 @@ static esp_err_t display_service_dummy_draw_blit(const char *owner,
      * the UI task. Stopping takes the RAW lock first. */
     display_service_unlock();
     if (ret == ESP_OK) {
+        size_t stride_bytes = blit->stride_bytes;
         const size_t row_bytes = (size_t)(x_end - x_start) * (s_display.info.bits_per_pixel / 8);
         if (stride_bytes == 0) {
             stride_bytes = row_bytes;
         }
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+        if (((x_start | x_end) & DISPLAY_SERVICE_CO5300_COLUMN_MASK) ||
+                ((y_start | y_end) & DISPLAY_SERVICE_CO5300_ROW_MASK)) {
+            display_service_dummy_unlock();
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (blit->starts_frame) {
+            display_service_co5300_te_begin_frame(s_display.raw_te);
+        }
+#endif
         ret = s_display.raw_rgb565_swap || stride_bytes != row_bytes ?
-              display_service_dummy_draw_blit_staged_locked(x_start, y_start, x_end, y_end, frame_buffer, stride_bytes, wait) :
-              esp_lv_adapter_dummy_draw_blit(s_display.display, x_start, y_start, x_end, y_end, frame_buffer, wait);
+              display_service_dummy_draw_blit_staged_locked(x_start, y_start, x_end, y_end, blit->frame_buffer, stride_bytes, blit->wait) :
+              esp_lv_adapter_dummy_draw_blit(s_display.display, x_start, y_start, x_end, y_end, blit->frame_buffer, blit->wait);
     }
     display_service_dummy_unlock();
     return ret;
