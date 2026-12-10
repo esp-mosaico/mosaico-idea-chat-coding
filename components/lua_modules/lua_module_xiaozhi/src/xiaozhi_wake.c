@@ -5,29 +5,21 @@
  */
 #include "xiaozhi_internal.h"
 #include <stdlib.h>
-#include <string.h>
 #include "audio_hub.h"
-#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_wn_models.h"
-#include "miniz.h"
 #include "model_path.h"
 
 extern const uint8_t wake_data[] asm("_binary_xiaozhi_wn_bin_start");
-extern const uint8_t wake_end[] asm("_binary_xiaozhi_wn_bin_end");
-
-typedef struct {
-    const esp_wn_iface_t *iface;
-    model_iface_data_t *model;
-} wake_detector_t;
 
 struct xz_wake {
     audio_capture_sub_handle_t input;
     SemaphoreHandle_t ready;
     srmodel_list_t *models;
-    void *model_data; // ESP-SR borrows the unpacked weights until deinit.
-    wake_detector_t detectors[XZ_WAKE_MODEL_COUNT];
+    const char *name; // Borrowed from models for the lifetime of this detector.
+    const esp_wn_iface_t *iface;
+    model_iface_data_t *model;
     int16_t *pcm;
     size_t bytes, filled;
     uint64_t dropped;
@@ -45,11 +37,8 @@ void xz_wake_close(xz_wake_t w)
     if (!w) {
         return;
     }
-    for (size_t i = 0; i < XZ_WAKE_MODEL_COUNT; ++i) {
-        wake_detector_t *d = &w->detectors[i];
-        if (d->model) {
-            d->iface->destroy(d->model);
-        }
+    if (w->model) {
+        w->iface->destroy(w->model);
     }
     if (w->models) {
         srmodel_host_deinit(w->models);
@@ -61,69 +50,35 @@ void xz_wake_close(xz_wake_t w)
             ESP_LOGW("xiaozhi", "Close wake input: %s", esp_err_to_name(err));
         }
     }
-    free(w->model_data);
     free(w->pcm);
     free(w);
 }
 
-static esp_err_t create_detectors(xz_wake_t w)
-{
-    for (size_t i = 0; i < XZ_WAKE_MODEL_COUNT; ++i) {
-        wake_detector_t *d = &w->detectors[i];
-        const char *name = w->models->model_name[i];
-        if (d->model) {
-            d->iface->destroy(d->model);
-            d->model = NULL;
-        }
-        d->iface = esp_wn_handle_from_name(name);
-        if (!d->iface) {
-            return ESP_ERR_NOT_SUPPORTED;
-        }
-        d->model = d->iface->create(name, DET_MODE_90);
-        if (!d->model) {
-            return ESP_ERR_NO_MEM;
-        }
-        int samples = d->iface->get_samp_chunksize(d->model);
-        if (samples <= 0 || samples > XZ_INPUT_HZ || d->iface->get_samp_rate(d->model) != XZ_INPUT_HZ ||
-                d->iface->get_channel_num(d->model) != 1) {
-            return ESP_ERR_NOT_SUPPORTED;
-        }
-        size_t bytes = samples * sizeof(*w->pcm);
-        if (w->bytes && w->bytes != bytes) {
-            return ESP_ERR_NOT_SUPPORTED;
-        }
-        w->bytes = bytes;
-    }
-    return ESP_OK;
-}
-
-static esp_err_t load_models(xz_wake_t w)
+static esp_err_t load_model(xz_wake_t w)
 {
     // The SYSTEM slot serializes detectors. Never replace another ESP-SR user's registry.
     if (get_static_srmodels()) {
         return ESP_ERR_INVALID_STATE;
     }
-    uint32_t size;
-    memcpy(&size, wake_data, sizeof(size));
-    w->model_data = heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
-    if (!w->model_data) {
-        return ESP_ERR_NO_MEM;
-    }
-    const uint8_t *src = wake_data + sizeof(size);
-    if (tinfl_decompress_mem_to_mem(w->model_data, size, src, wake_end - src, TINFL_FLAG_PARSE_ZLIB_HEADER) != size) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-    w->models = srmodel_load(w->model_data);
+    w->models = srmodel_load(wake_data);
     if (!w->models) {
         return ESP_ERR_NO_MEM;
     }
-    if (w->models->num != XZ_WAKE_MODEL_COUNT) {
-        return ESP_ERR_INVALID_SIZE;
+    w->name = esp_srmodel_filter(w->models, CONFIG_APP_XIAOZHI_WAKE_MODEL, NULL);
+    w->iface = w->name ? esp_wn_handle_from_name(w->name) : NULL;
+    if (!w->iface) {
+        return ESP_ERR_NOT_FOUND;
     }
-    esp_err_t err = create_detectors(w);
-    if (err != ESP_OK) {
-        return err;
+    w->model = w->iface->create(w->name, DET_MODE_90);
+    if (!w->model) {
+        return ESP_ERR_NO_MEM;
     }
+    int samples = w->iface->get_samp_chunksize(w->model);
+    if (samples <= 0 || samples > XZ_INPUT_HZ || w->iface->get_samp_rate(w->model) != XZ_INPUT_HZ ||
+            w->iface->get_channel_num(w->model) != 1) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    w->bytes = samples * sizeof(*w->pcm);
     w->pcm = malloc(w->bytes);
     return w->pcm ? ESP_OK : ESP_ERR_NO_MEM;
 }
@@ -152,7 +107,7 @@ esp_err_t xz_wake_open(SemaphoreHandle_t ready, xz_wake_t *out)
     const audio_capture_sub_format_t format = {.sample_rate = XZ_INPUT_HZ, .channels = 1, .bits = 16};
     err = audio_capture_open_subscriber(hub, AUDIO_CAPTURE_SUB_SYSTEM, &format, "xiaozhi_wake", &w->input);
     if (err == ESP_OK) {
-        err = load_models(w);
+        err = load_model(w);
     }
     if (err == ESP_OK) {
         // Ignore samples accumulated while initializing the model.
@@ -184,22 +139,18 @@ esp_err_t xz_wake_poll(xz_wake_t w, bool *detected)
         return err;
     }
     if (dropped != w->dropped) {
-        // Reset all model histories together after a gap in the shared PCM stream.
-        err = create_detectors(w);
-        return err == ESP_OK ? discard_buffered_input(w) : err;
+        // WakeNet9's clean callback can dereference an absent inference queue.
+        // A fresh model discards the old utterance while retaining the microphone lease.
+        w->iface->destroy(w->model);
+        w->model = w->iface->create(w->name, DET_MODE_90);
+        return w->model ? discard_buffered_input(w) : ESP_ERR_NO_MEM;
     }
     w->filled += n;
     if (w->filled == w->bytes) {
         w->filled = 0;
-        for (size_t i = 0; i < XZ_WAKE_MODEL_COUNT; ++i) {
-            wake_detector_t *d = &w->detectors[i];
-            if (d->iface->detect(d->model, w->pcm) == WAKENET_DETECTED) {
-                *detected = true;
-                break;
-            }
-        }
+        *detected = w->iface->detect(w->model, w->pcm) == WAKENET_DETECTED;
     }
-    // One audio frame per pass leaves time for control packets and manual starts.
+    // One inference per pass leaves time for control packets and manual starts.
     if (audio_capture_sub_available(w->input)) {
         xSemaphoreGive(w->ready);
     }

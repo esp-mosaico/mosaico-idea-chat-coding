@@ -35,6 +35,9 @@ CONFIG_MQTT_TASK_STACK_ON_EXTERNAL_MEMORY=y
 # Default-capability allocation otherwise sends these objects to PSRAM.
 CONFIG_I2S_ISR_IRAM_SAFE=y
 
+# Disable station modem-sleep for low-latency receive, including voice standby.
+CONFIG_WIFI_MANAGER_DISABLE_POWER_SAVE=y
+
 # Use the SDK's PSRAM Wi-Fi receive profile. The application's constrained
 # 3/6/3 profile loses reception under sustained WebIM/TLS traffic on S31.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16
