@@ -64,14 +64,14 @@ menu "App Config"
             depends on IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31 || IDF_TARGET_ESP32P4
             default n
             help
-                Embed WakeNet9s models for "Hi Lexin", "Hi ESP" and "Ni hao Xiao Zhi" in the
+                Embed the Mandarin "Ni hao Xiao Zhi" WakeNet9 model in the
                 application image. Idle microphone monitoring is opt-in in
                 Services. Check the application partition size on your board.
 
         # Keep the manifest condition defined even when the prompt above is hidden.
-        config APP_XIAOZHI_WAKE_MODELS
+        config APP_XIAOZHI_WAKE_MODEL
             string
-            default "wn9s_hilexin wn9s_hiesp wn9s_nihaoxiaozhi" if APP_XIAOZHI_WAKE_WORD
+            default "wn9_nihaoxiaozhi_tts" if APP_XIAOZHI_WAKE_WORD
             default "none"
 
         config APP_XIAOZHI_STACK_PSRAM

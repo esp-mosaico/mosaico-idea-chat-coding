@@ -1,0 +1,10 @@
+menu "Wi-Fi Manager"
+
+    config WIFI_MANAGER_DISABLE_POWER_SAVE
+        bool "Disable station Wi-Fi power saving"
+        default n
+        help
+            Set WIFI_PS_NONE when initializing the Wi-Fi driver to reduce
+            receive latency at the cost of increased power consumption.
+
+endmenu

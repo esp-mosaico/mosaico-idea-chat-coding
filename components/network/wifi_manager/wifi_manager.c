@@ -584,6 +584,10 @@ static esp_err_t init_driver(wifi_manager_handle_t handle)
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_wifi_init(&cfg), TAG, "Init Wi-Fi driver");
     handle->wifi_initialized = true;
+#if CONFIG_WIFI_MANAGER_DISABLE_POWER_SAVE
+    ESP_RETURN_ON_ERROR(esp_wifi_set_ps(WIFI_PS_NONE), TAG, "Disable Wi-Fi power saving");
+    ESP_LOGI(TAG, "Wi-Fi power saving disabled");
+#endif
     ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, handle,
                                                             &handle->wifi_handler), TAG, "Register Wi-Fi events");
     ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, handle,
