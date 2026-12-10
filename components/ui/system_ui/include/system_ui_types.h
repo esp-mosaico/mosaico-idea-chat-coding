@@ -73,6 +73,8 @@ typedef enum {
     SYSTEM_UI_VOICE_SPEAKING,   /*!< Playing the reply */
     SYSTEM_UI_VOICE_STOPPING,   /*!< Releasing the audio channel */
     SYSTEM_UI_VOICE_ENDED,      /*!< Conversation finished */
+    SYSTEM_UI_VOICE_BOUND,      /*!< Bound successfully, waiting for an explicit start */
+    SYSTEM_UI_VOICE_BINDING_FAILED, /*!< Binding can be retried */
     SYSTEM_UI_VOICE_FAILED,     /*!< Conversation failed */
 } system_ui_voice_phase_t;
 
@@ -99,6 +101,9 @@ typedef struct {
     uint32_t first;                /*!< Oldest retained turn, or zero */
     uint32_t turn;                 /*!< Changed turn, or zero if up to date */
     bool more;                     /*!< Another change is ready */
+    char activation_code[32];      /*!< Current device binding code, if issued */
+    char activation_url[384];      /*!< Console address for manual entry and QR encoding */
+    char activation_hint[256];     /*!< Console URL or service-provided pairing instructions */
     char tool[64];                 /*!< Tool name without arguments */
     system_ui_voice_work_t tool_phase;
     uint32_t background_task;      /*!< Latest background voice task, or zero */

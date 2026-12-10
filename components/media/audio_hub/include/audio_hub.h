@@ -11,6 +11,16 @@
 #include "audio_capture.h"
 #include "audio_mixer.h"
 #include "esp_err.h"
+#include "sdkconfig.h"
+
+/* Standalone capture and mixing use CPU1 when the target has a second core. */
+#ifdef CONFIG_ESP_AUDIO_RENDER_MIXER_THREAD_CORE_ID
+#define AUDIO_HUB_TASK_CORE CONFIG_ESP_AUDIO_RENDER_MIXER_THREAD_CORE_ID
+#elif defined(CONFIG_FREERTOS_NUMBER_OF_CORES) && CONFIG_FREERTOS_NUMBER_OF_CORES > 1
+#define AUDIO_HUB_TASK_CORE 1
+#else
+#define AUDIO_HUB_TASK_CORE 0
+#endif
 
 #ifdef __cplusplus
 extern "C" {

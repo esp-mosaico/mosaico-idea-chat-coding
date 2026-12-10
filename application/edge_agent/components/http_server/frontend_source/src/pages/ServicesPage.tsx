@@ -1,9 +1,9 @@
 import { Button } from '../components/ui/Button';
 import { ConfigApplyStatus } from '../components/ui/ConfigApplyStatus';
-import { For, Show, createEffect, createSignal, onCleanup, type Component } from 'solid-js';
+import { For, Show, createEffect, onCleanup, type Component } from 'solid-js';
 import { t } from '../i18n';
 import { appStatus, componentAvailable, reloadStatus } from '../state/config';
-import { changeVoiceSession, type AppConfig } from '../api/client';
+import type { AppConfig } from '../api/client';
 import { createConfigTab } from '../state/configTab';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -29,8 +29,8 @@ export const ServicesPage: Component<{ onRestartRequest: () => void }> = (props)
     tab: 'services',
     groups: ['services'],
     toForm: (config) => ({
-      xiaozhi_enabled: config.xiaozhi_enabled ?? 'false',
-      xiaozhi_wake_enabled: config.xiaozhi_wake_enabled ?? 'false',
+      xiaozhi_enabled: config.xiaozhi_enabled ?? 'true',
+      xiaozhi_wake_enabled: config.xiaozhi_wake_enabled ?? 'true',
       xiaozhi_ota_url: config.xiaozhi_ota_url ?? '',
       scheduler_enabled: config.scheduler_enabled ?? 'true',
       time_sync_enabled: config.time_sync_enabled ?? 'true',
@@ -38,16 +38,6 @@ export const ServicesPage: Component<{ onRestartRequest: () => void }> = (props)
     }),
     fromForm: (form) => ({ ...form, xiaozhi_ota_url: form.xiaozhi_ota_url.trim() }),
   });
-  const [voiceError, setVoiceError] = createSignal('');
-  const control = async (action: 'start' | 'end') => {
-    setVoiceError('');
-    try {
-      await changeVoiceSession(action);
-      await reloadStatus();
-    } catch (err) {
-      setVoiceError(err instanceof Error ? err.message : String(err));
-    }
-  };
   const voice = () => appStatus()?.xiaozhi;
   createEffect(() => {
     if (!componentAvailable('xiaozhi') || tab.form.xiaozhi_enabled !== 'true') return;
@@ -103,16 +93,6 @@ export const ServicesPage: Component<{ onRestartRequest: () => void }> = (props)
                 <Banner kind="error" message={t('serviceXiaozhiWake') + ' · ' + status().wake_error} />
               </Show>
               <Show when={status().transport_error}><p class="break-words">{status().transport_error}</p></Show>
-              <Show when={status().state !== 'disabled'}>
-                <div class="flex gap-2">
-                  <Button variant="secondary" onClick={() => void control('start')}>{t('serviceVoiceStart')}</Button>
-                  <Button variant="secondary" onClick={() => void control('end')}>{t('serviceVoiceEnd')}</Button>
-                </div>
-              </Show>
-              <Show when={voiceError()}><Banner kind="error" message={voiceError()} /></Show>
-              <Show when={status().activation_code}>
-                <p>{t('serviceXiaozhiCode')} <strong>{status().activation_code}</strong></p>
-              </Show>
             </div>
           )}</Show>
         </Show>

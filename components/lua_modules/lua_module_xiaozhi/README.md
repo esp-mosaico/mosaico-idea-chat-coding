@@ -1,6 +1,6 @@
 # Xiaozhi voice
 
-On an audio board with `CONFIG_APP_XIAOZHI`, the application owns the voice service. In the device Web UI, open **Services → Xiaozhi voice**, enable it and save. The bootstrap URL defaults to the Xiaozhi official service. Select **Start conversation** to see any activation code on that page. Enter the code in your Xiaozhi device console. The device retains its client UUID across restarts. Changing the bootstrap URL selects a separate credential origin.
+Xiaozhi voice is enabled by default on audio boards built with `CONFIG_APP_XIAOZHI`. Open Xiaozhi on the device to pair. The conversation panel displays the current code and the official console URL, or binding instructions from a custom service. Scan the console QR code or open the displayed URL, sign in, and enter the code under **Add device**. After confirmation, tap **Start talking** to open audio. **Later** closes the binding request. If it times out, request a new code. On boards without a screen, start a conversation and read `status()` from the serial console. The device retains its client UUID across restarts. Changing the bootstrap URL selects a separate credential origin.
 
 ```lua
 local voice = require("xiaozhi")
@@ -13,10 +13,12 @@ return voice.status()
 | --- | --- |
 | `start_conversation()` | Returns `true` on admission. Repeating during an active session keeps that session. |
 | `end_conversation()` | Requests session shutdown. Poll `status().state` for `ready`. A healthy MQTT connection stays open. |
-| `status()` | Returns state, error, generation, uploaded and played Opus frame counts, and accepted Lua and Agent call counts for the session. `mqtt_connected` indicates an open MQTT control connection independently of the conversation state. A transport failure can also include `transport_error` with the protocol, TLS, socket and broker response codes. |
+| `status()` | During pairing, includes `activation_code`, `activation_url` and `activation_hint` when available. A completed binding returns to `ready` with `binding_complete=true`. Call `start_conversation()` again to start audio. Returns state, error, generation, uploaded and played Opus frame counts, and accepted Lua and Agent call counts for the session. `mqtt_connected` indicates an open MQTT control connection independently of the conversation state. A transport failure can also include `transport_error` with the protocol, TLS, socket and broker response codes. |
 | `open_chat()` | Opens an independent subtitle reader for the root job of a foreground App. Use a Lua `<close>` variable. |
-| `publish_script({name, description, path, timeout_ms, parameters, async})` | Publishes a standalone local Lua text file as a device MCP tool. Returns `{name,revision}` after saving, or `nil, {code,message}`. The published version survives reboot. |
-| `register_script({name, description, path, timeout_ms, parameters, async})` | Registers or replaces a temporary named device MCP tool. Only the first three fields are required. Returns `true` or `nil, {code,message}`. Invalid Lua argument types raise errors. |
+| `publish_script({name, description, path, timeout_ms, parameters, async, arguments})` | Publishes a standalone local Lua text file as a device MCP tool. Returns a publication receipt with `status="published"`, `name`, `revision`, `parameters`, `direct_call` and (for asynchronous scripts) `async_call`, or `nil, {code,message}`. The published version survives reboot. |
+| `list_scripts(cursor?)` | Lists persistent scripts with name, description, revision and async support. Pass the returned `next_cursor` to fetch another page. An absent cursor in the reply marks the last page. On `invalid_cursor`, restart from the first page. |
+| `unpublish_script(name)` | Removes a published tool from the live catalogue and storage. Returns `true` on success, or `nil, {code,message}`. Already accepted jobs finish with their original version. |
+| `register_script({name, description, path, timeout_ms, parameters, async})` | Persists or replaces a named device MCP tool. Only the first three fields are required. Returns `true` or `nil, {code,message}`. Invalid Lua argument types raise errors. |
 
 The default Router rule invokes `/system/router_scripts/xiaozhi_start.lua` for the `manual / voice / start` trigger. From the serial console, run `auto emit_trigger manual voice start {}`. For an existing custom ruleset, add that match and a `run_script` action in the Rules page. The device opens a microphone subscription and a speaker track for the conversation.
 
@@ -24,7 +26,7 @@ Once enabled and online, the service fetches connection settings in the backgrou
 
 ESP-Mosaico enables `CONFIG_APP_XIAOZHI_STACK_PSRAM` for the 32 KiB voice stack and `CONFIG_MQTT_TASK_STACK_ON_EXTERNAL_MEMORY` for all ESP-MQTT client stacks on that board. The voice option requires external FreeRTOS stacks and flash auto-suspend because discovery reads and writes NVS. Without this option the voice stack stays internal. A required PSRAM stack that cannot be allocated prevents the corresponding task from starting. Task control blocks and synchronization objects still use internal memory.
 
-ESP-Mosaico also builds `CONFIG_APP_XIAOZHI_WAKE_WORD`. On supported boards, **Voice wake-up** in Services is off by default. Once enabled, online and paired, the service uses the system microphone slot for local WakeNet detection while idle. It discards that audio without uploading it. Say **你好小智** to hear the local recording **我在** (“I’m here”). Speak when the conversation enters `listening`. Detection pauses for the entire conversation. Changing only this switch leaves the current conversation and background tasks running. On these builds, `status().wake_active` reports active monitoring and `wake_error` reports a detector failure if present. Manual starts remain available.
+ESP-Mosaico also builds `CONFIG_APP_XIAOZHI_WAKE_WORD`. On supported boards, **Voice wake-up** is on by default and can be turned off in Services. After first-time binding, start a conversation manually. Once paired and online, the service uses the system microphone slot for local WakeNet detection while idle. It discards that audio without uploading it. Say **你好小智** to hear the local recording **我在** (“I’m here”). Speak when the conversation enters `listening`. Detection pauses for the entire conversation. Changing only this switch leaves the current conversation and background tasks running. On these builds, `status().wake_active` reports active monitoring and `wake_error` reports a detector failure if present. Manual starts remain available.
 
 System UI displays the wake-initiated session when overlays are allowed. Back closes this view and leaves voice active. Use **结束对话** or the AI key to stop it.
 
@@ -48,7 +50,7 @@ Xiaozhi can discover tools while MQTT is idle and call them during a conversatio
 | `get_lua_result` | Takes an optional integer `task_id`. Omit it to check the latest Lua task. A `done` receipt includes the script's JSON value in `result`. Failed tasks include an `error` message. |
 | `cancel_lua_task` | Requires a Lua `task_id`. Cancellation is cooperative. Check again if the status is `cancelling`. Prior side effects cannot be undone. |
 
-For example, Xiaozhi can call `run_lua_async` with `{"script":"read_device_status","args":{"include_memory":true}}`. The tool description lists each eligible script and its parameters. The device accepts only listed names. It never takes a script path or source code from this tool.
+For example, Xiaozhi can call `run_lua_async` with `{"script":"read_device_status","args":{"include_memory":true}}`. Each eligible script advertises background support and its inputs in its own tool declaration. The device accepts only listed names. It never takes a script path or source code from this tool.
 
 One background Lua task can run alongside an Agent task and direct calls, subject to runtime capacity. It survives the end of the conversation or a lost connection. Check its status before resubmitting. The newest four Lua tasks remain in memory across conversations. Terminal states are `done`, `failed`, `timeout` and `cancelled`. Keep the serialized result within 4095 bytes and the runtime inline limit. A result too large to deliver can fail after the script has already performed its actions.
 
@@ -62,7 +64,7 @@ require("time").sleep_ms(args.seconds * 1000)
 return {elapsed = args.seconds}
 ```
 
-When asked to make a script callable by Xiaozhi, save the finished Lua file and call the following through `lua_exec` while voice is enabled. Publication works during a conversation. Tell Xiaozhi the returned name and declared inputs so it can call the new script in that conversation.
+When asked to make a script callable by Xiaozhi, save the finished Lua file and call the following through `lua_exec` while voice is enabled. Publication works during a conversation. For a creation request, report the published name and revision. If the user also asked to run the script, pass the actual inputs in the optional `arguments` field, for example `arguments = {seconds = 10}`. Return exactly one of the resulting MCP call descriptions to Xiaozhi for execution. Report execution success only after the direct result or a completed background task.
 
 ```lua
 local storage = require("storage")
@@ -78,14 +80,14 @@ return require("xiaozhi").publish_script({
 })
 ```
 
-Set `async=true` to also list the script under `run_lua_async`. Xiaozhi can then submit `{"script":"countdown","args":{"seconds":10}}`. Only the nested object becomes Lua's global `args`. The direct tool takes `{"seconds":10}`. A connected client can refresh its catalogue on a tool-list change notification. For a newly published asynchronous script, `run_lua_async` accepts its registered name immediately, including on a cached connection.
+Set `async=true` to enable `run_lua_async`. With the example inputs, the receipt contains `direct_call={name="countdown",arguments={seconds=10}}` and `async_call={name="run_lua_async",arguments={script="countdown",args={seconds=10}}}`. Omit `arguments` to publish without preparing specific inputs. Xiaozhi can then submit `{"script":"countdown","args":{"seconds":10}}`. Only the nested object becomes Lua's global `args`. The direct tool takes `{"seconds":10}`. A connected client can refresh its catalogue on a tool-list change notification. For a newly published asynchronous script, `run_lua_async` accepts its registered name immediately, including on a cached connection.
 
 - Declare up to six named inputs with `type`, `description` and optional `required=true`. Supported types are `string`, `boolean`, `integer` (signed 32-bit), `number`, `object` and `array`. Describe defaults, units and ranges. Apply defaults and validate ranges and nested values in the script.
 - Declared inputs are checked on both call paths. Missing required inputs, wrong types, unknown keys and duplicate keys are rejected before execution. With `async=true` and no declarations the script accepts no inputs. For `register_script`, omitting both `async` and `parameters` preserves the original direct call and its untyped arguments.
-- Publication compiles the file and saves its source and declarations together. Each job uses the version it started with. Editing or removing the draft leaves the published version available. Republishing changed content or declarations increments its revision. Retrying an identical publication returns the existing revision. Published scripts use installed Lua modules and should be self-contained. Omitted parameters declare an empty schema.
-- For a temporary path-based registration, a local console, Router or service script can use `register_script` with the same fields while voice is idle. This registration expires on reboot. Use distinct names for published, temporary and built-in tools.
+- Publication compiles the file and saves its source and declarations together. Each job uses the version it started with. Editing or removing the draft leaves the published version available. Republishing changed content or declarations increments its revision. Retrying an identical publication returns the existing revision. Published scripts use installed Lua modules and should be self-contained. For `publish_script`, omitted parameters declare an empty schema.
+- A local console, Router or service script can use `register_script` to save the same persistent snapshot. Both entry points share the catalogue and revision history. Use `unpublish_script` to remove a tool saved through either entry point.
 - Use a trusted local file. Names accept letters, digits, underscores, dots and hyphens. Script names and descriptions allow 63 and 159 bytes respectively. Parameter names and descriptions allow 31 and 95 bytes. The timeout defaults to 15000 ms and must be 1–120000 ms.
-- Up to eight scripts, including the built-in, share the tool catalogue. An oversized catalogue is rejected without replacing the previous registration. An idle MQTT connection refreshes after the catalogue changes. Device startup restores published scripts automatically.
+- The device loads published source when a tool is called. The available storage and index memory budget govern how many scripts fit. MCP clients follow `nextCursor` through tool arrays of up to 14 KiB each. Restart discovery when a catalogue change invalidates a cursor. A failed publication preserves the previous revision. Errors include `index_full`, `storage_full`, `tool_too_large` (a field, parameter count or page limit is exceeded) and `invalid_arguments` (the proposed call inputs fail validation). An idle MQTT connection refreshes after the catalogue changes. Device startup restores published scripts automatically.
 
 ## Agent tools
 

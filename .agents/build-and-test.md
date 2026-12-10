@@ -82,6 +82,14 @@ python3 tools/test_app/run_linux_tests.py components/lua_modules/lua_module_mcp_
 python3 tools/test_app/run_linux_tests.py components/lua_modules/lua_module_mcp_server/test_apps/mcp_server_linux_test
 ```
 
+The Xiaozhi protocol suite uses the pthread-based host fixture from before the Linux test-app migration. Extract it into a temporary directory and run against the current source and managed Lua and cJSON components:
+
+```bash
+xz_fixture_dir=$(mktemp -d)
+git archive '6bdc1b26b^' components/runtime/claw_lua_runtime/test_host | tar -x -C "$xz_fixture_dir"
+CLAW_LUA_HOST_SUPPORT="$xz_fixture_dir/components/runtime/claw_lua_runtime/test_host" python3 components/lua_modules/lua_module_xiaozhi/test_host/run_tests.py
+```
+
 ## Embedded Settings UI
 
 `build` also regenerates the config schema types; `test:ui` runs the DOM tests against the build:

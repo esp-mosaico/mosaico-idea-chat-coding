@@ -57,7 +57,7 @@ export type StatusInfo = {
   board?: string;
   firmware_version?: string;
   xiaozhi?: {
-    state: string; error: string; transport_error?: string; activation_code: string;
+    state: string; error: string; transport_error?: string;
     wake_active?: boolean; wake_error?: string;
     generation: number; sent_frames: number; played_frames: number; lua_calls: number; agent_calls: number;
     last_opened_app?: string;
@@ -164,10 +164,6 @@ export async function request<T>(
     return (await response.json()) as T;
   }
   return (await response.text()) as unknown as T;
-}
-
-export function changeVoiceSession(action: 'start' | 'end') {
-  return request<{ accepted: boolean }>(`/api/xiaozhi/${action}`, { method: 'POST' }, 'Voice request failed');
 }
 
 export function fetchStatus(signal?: AbortSignal) {

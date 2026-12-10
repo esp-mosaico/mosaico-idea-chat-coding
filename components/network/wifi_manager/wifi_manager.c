@@ -186,13 +186,13 @@ static void arm_reconnect(wifi_manager_handle_t handle)
     }
 }
 
-static void reconnect_timer_cb(void *arg)
+static void connect_station(void *arg)
 {
     wifi_manager_handle_t handle = arg;
     state_lock(handle);
-    bool configured = handle->sta_configured;
+    bool should_connect = handle->sta_configured && !handle->connected;
     state_unlock(handle);
-    if (!configured) {
+    if (!should_connect) {
         return;
     }
     esp_err_t err = esp_wifi_connect();
@@ -256,6 +256,10 @@ static void on_sta_disconnected(wifi_manager_handle_t handle, const wifi_event_s
 static void on_sta_got_ip(wifi_manager_handle_t handle, const ip_event_got_ip_t *event)
 {
     state_lock(handle);
+    if (!handle->sta_configured) {
+        state_unlock(handle);
+        return;
+    }
     snprintf(handle->sta_ip, sizeof(handle->sta_ip), IPSTR, IP2STR(&event->ip_info.ip));
     bool was_connected = handle->connected;
     handle->connected = true;
@@ -325,17 +329,6 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
         return;
     }
     switch (event_id) {
-    case WIFI_EVENT_STA_START: {
-        state_lock(handle);
-        bool configured = handle->sta_configured;
-        state_unlock(handle);
-        if (configured) {
-            esp_wifi_connect();
-        } else {
-            ESP_LOGW(TAG, "Wi-Fi STA not configured, skipping connection");
-        }
-        break;
-    }
     case WIFI_EVENT_STA_CONNECTED: {
         const wifi_event_sta_connected_t *connection = event_data;
         size_t length = connection->ssid_len < WIFI_MANAGER_SSID_SIZE ? connection->ssid_len : WIFI_MANAGER_SSID_SIZE - 1;
@@ -363,7 +356,6 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
 static esp_err_t configure(wifi_manager_handle_t handle, const wifi_settings_t *settings)
 {
     compose_ap_ssid(handle, settings);
-    esp_timer_stop(handle->reconnect_timer);
     bool configured = settings->wifi_ssid[0] != '\0';
     bool password = settings->wifi_password[0] != '\0';
     ESP_LOGI(TAG, "Applying Wi-Fi config: sta_configured=%d sta_ssid_len=%u sta_password_empty=%d ap_password_empty=%d ap_behavior=%s",
@@ -371,7 +363,8 @@ static esp_err_t configure(wifi_manager_handle_t handle, const wifi_settings_t *
              settings->ap_behavior[0] ? settings->ap_behavior : WIFI_AP_BEHAVIOR_KEEP);
     state_lock(handle);
     handle->settings = *settings;
-    handle->sta_configured = configured;
+    // Block retries until the driver has accepted the new station credentials.
+    handle->sta_configured = false;
     handle->connected = false;
     handle->last_disconnect_reason = 0;
     handle->connected_ssid[0] = '\0';
@@ -379,10 +372,22 @@ static esp_err_t configure(wifi_manager_handle_t handle, const wifi_settings_t *
     handle->mode = configured ? WM_STATE_APSTA : WM_STATE_PROVISION_AP;
     state_unlock(handle);
     xEventGroupClearBits(handle->events, WIFI_CONNECTED_BIT);
+    ESP_RETURN_ON_ERROR(esp_timer_stop_blocking(handle->reconnect_timer, portMAX_DELAY), TAG, "Drain station retry");
 
     if (!configured) {
         esp_err_t err = esp_wifi_set_mode(WIFI_MODE_AP);
         return err == ESP_OK ? apply_ap_config(handle) : err;
+    }
+    if (handle->started) {
+        wifi_mode_t mode;
+        ESP_RETURN_ON_ERROR(esp_wifi_get_mode(&mode), TAG, "Get current Wi-Fi mode");
+        if (mode == WIFI_MODE_STA || mode == WIFI_MODE_APSTA) {
+            // Stop any association with the previous credentials before changing them.
+            esp_err_t err = esp_wifi_disconnect();
+            if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_CONNECT) {
+                return err;
+            }
+        }
     }
     wifi_config_t *sta_cfg = calloc(1, sizeof(*sta_cfg));
     if (!sta_cfg) {
@@ -401,6 +406,11 @@ static esp_err_t configure(wifi_manager_handle_t handle, const wifi_settings_t *
         err = esp_wifi_set_config(WIFI_IF_STA, sta_cfg);
     }
     free(sta_cfg);
+    if (err == ESP_OK) {
+        state_lock(handle);
+        handle->sta_configured = true;
+        state_unlock(handle);
+    }
     return err;
 }
 
@@ -423,10 +433,6 @@ static esp_err_t apply_station(wifi_manager_handle_t handle, const wifi_settings
     }
     if (settings->wifi_ssid[0] == '\0') {
         return ESP_OK;
-    }
-    err = esp_wifi_disconnect();
-    if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_CONNECT) {
-        return err;
     }
     err = esp_wifi_connect();
     return err == ESP_ERR_WIFI_CONN ? ESP_OK : err;
@@ -594,7 +600,7 @@ static esp_err_t init_driver(wifi_manager_handle_t handle)
                                                             &handle->got_ip_handler), TAG, "Register got-IP event");
     ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_LOST_IP, wifi_event_handler, handle,
                                                             &handle->lost_ip_handler), TAG, "Register lost-IP event");
-    const esp_timer_create_args_t timer_args = {.callback = reconnect_timer_cb, .arg = handle, .name = "wifi_reconnect"};
+    const esp_timer_create_args_t timer_args = {.callback = connect_station, .arg = handle, .name = "wifi_reconnect"};
     return esp_timer_create(&timer_args, &handle->reconnect_timer);
 }
 
@@ -657,6 +663,9 @@ esp_err_t wifi_manager_start(wifi_manager_handle_t handle, const wifi_settings_t
     if (err == ESP_OK) {
         err = esp_wifi_start();
         handle->started = err == ESP_OK;
+        if (handle->started) {
+            connect_station(handle);
+        }
     }
     xSemaphoreGive(handle->op_lock);
     return err;

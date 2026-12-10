@@ -520,7 +520,6 @@ static void voice_status_json(void *ctx, cJSON *json)
         return;
     }
     cJSON_AddStringToObject(json, "state", status.state);
-    cJSON_AddStringToObject(json, "activation_code", status.activation_code);
     cJSON_AddBoolToObject(json, "mqtt_connected", status.mqtt_connected);
 #if CONFIG_APP_XIAOZHI_WAKE_WORD
     cJSON_AddBoolToObject(json, "wake_active", status.wake_active);

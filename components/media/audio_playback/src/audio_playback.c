@@ -26,6 +26,13 @@ static const char *TAG = "audio_playback";
 #else
 #define AUDIO_PLAYBACK_ACTOR_STACK  (16U * 1024U)
 #endif
+#ifdef CONFIG_ESP_AUDIO_RENDER_MIXER_THREAD_CORE_ID
+#define AUDIO_PLAYBACK_ACTOR_CORE CONFIG_ESP_AUDIO_RENDER_MIXER_THREAD_CORE_ID
+#elif CONFIG_FREERTOS_NUMBER_OF_CORES > 1
+#define AUDIO_PLAYBACK_ACTOR_CORE 1
+#else
+#define AUDIO_PLAYBACK_ACTOR_CORE 0
+#endif
 #define AUDIO_PLAYBACK_ACTOR_PRIO   5U
 #define AUDIO_PLAYBACK_WRITE_MS     5U
 #define AUDIO_PLAYBACK_DRAIN_MS     10U
@@ -622,8 +629,8 @@ esp_err_t audio_playback_create(const audio_playback_config_t *config, audio_pla
         err = audio_pipeline_create(&config->output_format, &svc->pipeline);
     }
     if (err == ESP_OK) {
-        if (xTaskCreate(playback_actor_task, "audio_playback", AUDIO_PLAYBACK_ACTOR_STACK,
-                        svc, AUDIO_PLAYBACK_ACTOR_PRIO, NULL) != pdPASS) {
+        if (xTaskCreatePinnedToCore(playback_actor_task, "audio_playback", AUDIO_PLAYBACK_ACTOR_STACK,
+                                    svc, AUDIO_PLAYBACK_ACTOR_PRIO, NULL, AUDIO_PLAYBACK_ACTOR_CORE) != pdPASS) {
             err = ESP_ERR_NO_MEM;
         } else {
             svc->actor_started = true;

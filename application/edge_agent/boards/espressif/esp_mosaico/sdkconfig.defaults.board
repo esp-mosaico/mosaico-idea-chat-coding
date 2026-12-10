@@ -41,6 +41,9 @@ CONFIG_APP_XIAOZHI_STACK_PSRAM=y
 CONFIG_APP_XIAOZHI_WAKE_WORD=y
 CONFIG_MQTT_TASK_STACK_ON_EXTERNAL_MEMORY=y
 
+# Keep capture, mixing, decoding and wake-word processing with the I2S DMA interrupts on CPU1.
+CONFIG_ESP_AUDIO_RENDER_MIXER_THREAD_CORE_ID=1
+
 # Keep I2S channel/controller state and its ISR dependencies in internal RAM.
 # Default-capability allocation otherwise sends these objects to PSRAM.
 CONFIG_I2S_ISR_IRAM_SAFE=y
@@ -53,6 +56,10 @@ CONFIG_WIFI_MANAGER_DISABLE_POWER_SAVE=y
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=32
 CONFIG_ESP_WIFI_RX_BA_WIN=16
+# Keep the shared TCP/IP mailbox larger than either socket receive mailbox.
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=32
+# Buffer eight MSS-sized segments for TCP uploads.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=11520
 # Allow 16 segments in flight, with two extra receive queue slots.
 CONFIG_LWIP_TCP_WND_DEFAULT=23040
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=18

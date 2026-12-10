@@ -28,7 +28,7 @@ static struct {
     unsigned replies, notices, handshakes;
     uint32_t presented;
     atomic_int event;
-    atomic_bool hold_reply;
+    atomic_bool hold_reply, binding_required, binding_timeout;
 } device;
 
 int esp_netif_is_netif_up(esp_netif_t *sta)
@@ -50,7 +50,16 @@ int esp_wifi_set_ps(wifi_ps_type_t ps)
 
 esp_err_t xz_bootstrap(claw_xiaozhi_handle_t s, xz_endpoint_t *ep, bool interactive)
 {
-    (void)interactive;
+    if (atomic_load(&device.binding_required)) {
+        if (!interactive) {
+            return ESP_ERR_NOT_FINISHED;
+        }
+        xz_activation(s, "012345", "https://voice.example/console", "Sign in");
+        atomic_store(&device.binding_required, false);
+        if (atomic_exchange(&device.binding_timeout, false)) {
+            return ESP_ERR_TIMEOUT;
+        }
+    }
     assert(s == device.owner && !device.wake.open);
     ep->mqtt = true;
     return ESP_OK;
@@ -245,8 +254,11 @@ void test_voice_worker(claw_xiaozhi_handle_t s, xz_transport_t net)
     s->on_wake = on_wake;
     s->wake_ctx = s;
     xiaozhi_settings_t cfg = {
-        .xiaozhi_enabled = "true", .xiaozhi_wake_enabled = "true", .xiaozhi_ota_url = "https://test.invalid/"
+        .xiaozhi_enabled = "true", .xiaozhi_ota_url = "https://test.invalid/"
     };
+    const settings_field_t *wake = settings_schema_find(&xiaozhi_settings_schema, "xiaozhi_wake_enabled");
+    assert(wake && !strcmp(wake->fallback, "true"));
+    strlcpy(cfg.xiaozhi_wake_enabled, wake->fallback, sizeof(cfg.xiaozhi_wake_enabled));
     assert(claw_xiaozhi_apply_settings(s, &cfg) == ESP_OK);
     uint32_t initial = wait_state(s, "ready", true);
     device.event = MANUAL_AND_WORD;
@@ -290,4 +302,29 @@ void test_voice_worker(claw_xiaozhi_handle_t s, xz_transport_t net)
     assert(device.replies == 3 && device.handshakes == 3);
     assert(claw_xiaozhi_stop(s, 5000) == ESP_OK);
     assert(!device.audio.open && !device.wake.open);
+
+    // First-time binding must finish before any audio handshake, even with wake enabled.
+    device.binding_required = true;
+    unsigned handshakes = device.handshakes;
+    assert(claw_xiaozhi_apply_settings(s, &cfg) == ESP_OK);
+    assert(claw_xiaozhi_start_conversation(s) == ESP_OK);
+    wait_state(s, "ready", false);
+    claw_xiaozhi_status_t bound;
+    assert(claw_xiaozhi_status(s, &bound) == ESP_OK && bound.binding_session && !bound.activation_code[0]);
+    assert(device.handshakes == handshakes && !device.audio.open && !device.wake.open);
+    assert(claw_xiaozhi_start_conversation(s) == ESP_OK);
+    assert(wait_state(s, "listening", false) == bound.generation + 1);
+    assert(claw_xiaozhi_stop(s, 5000) == ESP_OK);
+
+    // The phone can complete binding between a local timeout and the next code request.
+    device.binding_required = device.binding_timeout = true;
+    handshakes = device.handshakes;
+    assert(claw_xiaozhi_apply_settings(s, &cfg) == ESP_OK);
+    assert(claw_xiaozhi_start_conversation(s) == ESP_OK);
+    wait_state(s, "error", false);
+    assert(claw_xiaozhi_start_conversation(s) == ESP_OK);
+    wait_state(s, "ready", false);
+    assert(claw_xiaozhi_status(s, &bound) == ESP_OK && bound.binding_session);
+    assert(device.handshakes == handshakes && !device.audio.open && !device.wake.open);
+    assert(claw_xiaozhi_stop(s, 5000) == ESP_OK);
 }

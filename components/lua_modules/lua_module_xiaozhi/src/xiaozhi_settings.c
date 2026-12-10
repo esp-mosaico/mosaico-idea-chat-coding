@@ -4,8 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "xiaozhi_settings.h"
+#include "sdkconfig.h"
 #include <limits.h>
 #include <string.h>
+
+#if CONFIG_APP_XIAOZHI_WAKE_WORD
+#define XIAOZHI_DEFAULT_WAKE_ENABLED "true"
+#else
+#define XIAOZHI_DEFAULT_WAKE_ENABLED "false"
+#endif
 
 #define SETTINGS_CONFIG_TYPE xiaozhi_settings_t
 #define SETTINGS_FIELD SETTINGS_DEFINE_FIELD
