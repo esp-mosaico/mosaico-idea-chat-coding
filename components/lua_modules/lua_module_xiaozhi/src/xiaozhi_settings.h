@@ -7,6 +7,7 @@
 
 #include "settings_schema.h"
 
+#define XIAOZHI_DEFAULT_OTA_URL "https://api.tenclass.net/xiaozhi/ota/"
 #define XIAOZHI_URL_BYTES 384
 typedef struct {
 #define SETTINGS_FIELD SETTINGS_DECLARE_FIELD

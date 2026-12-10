@@ -108,6 +108,12 @@ static esp_err_t voice_end(void *ctx, uint32_t generation)
 static system_ui_voice_phase_t voice_phase(const claw_xiaozhi_update_t *view)
 {
     const char *state = view->status.state;
+    if (view->status.binding_session && !strcmp(state, "ready")) {
+        return SYSTEM_UI_VOICE_BOUND;
+    }
+    if (view->status.binding_session && !strcmp(state, "error")) {
+        return SYSTEM_UI_VOICE_BINDING_FAILED;
+    }
     if (!strcmp(state, "ready") || !strcmp(state, "disabled")) {
         return SYSTEM_UI_VOICE_ENDED;
     }
@@ -170,6 +176,9 @@ static esp_err_t voice_read(void *ctx, uint32_t generation, system_ui_voice_snap
     if (err == ESP_OK) {
         out->phase = voice_phase(&view);
         out->error = view.status.error;
+        strlcpy(out->activation_code, view.status.activation_code, sizeof(out->activation_code));
+        strlcpy(out->activation_url, view.status.activation_url, sizeof(out->activation_url));
+        strlcpy(out->activation_hint, view.status.activation_hint, sizeof(out->activation_hint));
         out->subtitles_unavailable = view.subtitles_unavailable;
         out->revision = view.revision;
         out->first = view.first;

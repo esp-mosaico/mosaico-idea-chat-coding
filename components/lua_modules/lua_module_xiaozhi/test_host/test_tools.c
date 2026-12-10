@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <assert.h>
+#include <errno.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -15,6 +17,18 @@
 
 #define WAIT_MS 5000
 #define member cJSON_GetObjectItemCaseSensitive
+
+// Inject ENOSPC only on the publishing thread, leaving concurrent Lua jobs unaffected.
+static _Thread_local bool disk_full;
+ssize_t __real_write(int fd, const void *data, size_t size);
+ssize_t __wrap_write(int fd, const void *data, size_t size)
+{
+    if (disk_full) {
+        errno = ENOSPC;
+        return -1;
+    }
+    return __real_write(fd, data, size);
+}
 
 void host_advance_time(int64_t us);
 void test_voice_worker(claw_xiaozhi_handle_t s, xz_transport_t net);
@@ -258,7 +272,7 @@ static void discovery(claw_xiaozhi_handle_t s, xz_transport_t net, const char *p
     assert(cJSON_GetArraySize(member(member(member(sessions, "properties"), "action"), "enum")) == 3);
     const cJSON *run = tool(list, XZ_RUN_LUA);
     const char *desc = xz_string(run, "description");
-    assert(strstr(desc, "echo") && strstr(desc, "回显") && strstr(desc, "数值") && strstr(desc, "等待取消"));
+    assert(strstr(desc, "get_lua_result"));
     assert(!strstr(desc, path) && !strstr(desc, "legacy"));
     const cJSON *selector = member(member(member(run, "inputSchema"), "properties"), "script");
     assert(!member(selector, "enum") && !strcmp(xz_string(selector, "type"), "string"));
@@ -327,14 +341,19 @@ static void wait_task(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id,
 
 static void published_scripts(claw_xiaozhi_handle_t s, xz_transport_t net, const char *draft)
 {
-    char code[1200];
+    char code[2200];
     snprintf(code, sizeof(code),
              "local x = require('xiaozhi'); local p = '%s'; "
              "local spec={name='published_echo',description='echo',path=p,async=true,"
              "parameters={n={type='integer',description='input',required=true}}}; "
              "local function write(v) local f <close> = assert(io.open(p,'w')); assert(f:write(v)) end; "
              "write('return args.n'); assert(x.publish_script(spec).revision==1); "
-             "assert(x.publish_script(spec).revision==1); "
+             "spec.arguments={n='wrong'}; local bad,e=x.publish_script(spec); assert(not bad and e.code=='invalid_arguments'); "
+             "spec.description=string.rep('x',200); spec.arguments=nil; bad,e=x.publish_script(spec); assert(not bad and e.code=='tool_too_large'); "
+             "spec.description='echo'; spec.arguments={n=21}; local r=assert(x.publish_script(spec)); "
+             "assert(r.revision==1 and r.status=='published' and r.parameters.n.required); "
+             "assert(r.direct_call.name==spec.name and r.direct_call.arguments.n==21); "
+             "assert(r.async_call.name=='run_lua_async' and r.async_call.arguments.script==spec.name and r.async_call.arguments.args.n==21); "
              "write('return args.n+1'); assert(x.publish_script(spec).revision==2); "
              "write('return )'); local ok,err=x.publish_script(spec); assert(not ok and err.code=='invalid_script'); "
              "assert(os.remove(p)); return true", draft);
@@ -343,13 +362,19 @@ static void published_scripts(claw_xiaozhi_handle_t s, xz_transport_t net, const
     assert(xz_tools_open(s, &t) == ESP_OK);
     run_config(s, CLAW_EXECUTION_MODEL, code);
     run_config(s, CLAW_EXECUTION_MCP,
-               "local ok,e=require('xiaozhi').publish_script({}); assert(not ok and e.code=='not_allowed'); return true");
-    xz_script_t *previous = xz_script_acquire(s, "published_echo");
+               "local x=require('xiaozhi'); for _,fn in ipairs({x.publish_script,x.list_scripts,x.unpublish_script}) do "
+               "local ok,e=fn({}); assert(not ok and e.code=='not_allowed') end; return true");
+    xz_script_t *previous;
+    char *source;
+    assert(xz_script_open(s, "published_echo", &previous, &source) == ESP_OK);
     assert(previous && previous->revision == 2);
     uint32_t revision = 0;
+    xz_parameters_t inputs = {.async = previous->async, .count = previous->parameter_count};
+    memcpy(inputs.fields, previous->fields, inputs.count * sizeof(*inputs.fields));
     assert(xz_script_publish(s, previous->name, previous->description, "return 2 * args.n", previous->timeout_ms,
-                             &previous->parameters, &revision) == ESP_OK && revision == 3);
-    assert(!strcmp(previous->source, "return args.n+1"));
+                             &inputs, &revision) == ESP_OK && revision == 3);
+    assert(!strcmp(source, "return args.n+1"));
+    free(source);
     xz_script_release(previous);
     snprintf(code, sizeof(code), "local f=io.open('%s/0.tool','w'); assert(not f); return true", s->script_store_dir);
     run_config(s, CLAW_EXECUTION_MCP, code);
@@ -359,6 +384,110 @@ static void published_scripts(claw_xiaozhi_handle_t s, xz_transport_t net, const
     assert(member(call(t, net, 102, "published_echo", "{}"), "error"));
     xz_tools_close(t);
     s->running = false;
+}
+
+static void catalogue_pages(claw_xiaozhi_handle_t s, xz_transport_t net, const char *gate)
+{
+    enum { SCRIPT_COUNT = 40 };
+    xz_parameters_t fields = {.async = true, .count = XZ_PARAM_LIMIT};
+    for (size_t i = 0; i < fields.count; ++i) {
+        xz_parameter_t *field = &fields.fields[i];
+        snprintf(field->name, sizeof(field->name), "input_%u", (unsigned)i);
+        strcpy(field->type, "integer");
+        memset(field->description, 'x', sizeof(field->description) - 1);
+    }
+    uint32_t revision;
+    for (int i = 0; i < SCRIPT_COUNT; ++i) {
+        char name[XZ_TOOL_NAME], code[32];
+        snprintf(name, sizeof(name), "page_tool_%d", i);
+        snprintf(code, sizeof(code), "return %d", i);
+        assert(xz_script_publish(s, name, "分页工具", code, WAIT_MS, &fields, &revision) == ESP_OK && revision == 1);
+    }
+    cJSON *request = cJSON_Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}");
+    cJSON *params = member(request, "params");
+    xz_tools_t t;
+    assert(xz_tools_open(s, &t) == ESP_OK);
+    int pages = 0, seen = 0;
+    char last[XZ_TOOL_NAME], stale[48] = {0};
+    for (;;) {
+        assert(xz_tools_message(t, net, "voice", request) == ESP_OK);
+        const cJSON *result = member(member(net->reply, "payload"), "result");
+        const cJSON *list = member(result, "tools"), *item;
+        char *json = cJSON_PrintUnformatted(list);
+        assert(json && strlen(json) <= 14 * 1024);
+        cJSON_free(json);
+        cJSON_ArrayForEach(item, list) {
+            const char *name = xz_string(item, "name");
+            int number;
+            if (sscanf(name, "page_tool_%d", &number) == 1) {
+                assert(number == seen++);
+                strlcpy(last, name, sizeof(last));
+            }
+        }
+        ++pages;
+        const char *next = xz_string(result, "nextCursor");
+        if (!next) {
+            break;
+        }
+        assert(pages <= SCRIPT_COUNT);
+        strlcpy(stale, next, sizeof(stale));
+        cJSON_DeleteItemFromObject(params, "cursor");
+        assert(cJSON_AddStringToObject(params, "cursor", next));
+    }
+    assert(pages > 1 && seen == SCRIPT_COUNT);
+    assert(atoi(answer(call(t, net, 500, last, "{}"))) == SCRIPT_COUNT - 1);
+    run_config(s, CLAW_EXECUTION_MODEL,
+               "local x=require('xiaozhi'); local cursor,count=nil,0; repeat local p=assert(x.list_scripts(cursor)); "
+               "for _,s in ipairs(p.scripts) do if s.name:match('^page_tool_') then count=count+1; "
+               "assert(s.revision==1 and s.async and s.description=='分页工具') end end; cursor=p.next_cursor until not cursor; "
+               "assert(count==40 and x.unpublish_script('page_tool_0')); "
+               "local v,e=x.unpublish_script('read_device_status'); assert(not v and e.code=='not_found'); return true");
+    cJSON_DeleteItemFromObject(params, "cursor");
+    assert(cJSON_AddStringToObject(params, "cursor", stale));
+    assert(xz_tools_message(t, net, "voice", request) == ESP_OK && member(member(net->reply, "payload"), "error"));
+    cJSON_Delete(request);
+    assert(member(call(t, net, 501, "page_tool_0", "{}"), "error"));
+
+    // An admitted job keeps its code across replacement and removal of its record.
+    char source[512];
+    snprintf(source, sizeof(source), "while true do local f=io.open('%s','r'); if f then f:close(); break end end; return 1", gate);
+    assert(xz_script_publish(s, last, "gate", source, WAIT_MS, &fields, &revision) == ESP_OK);
+    size_t index_bytes = s->script_bytes;
+    char args[128];
+    snprintf(args, sizeof(args), "{\"script\":\"%s\"}", last);
+    int task = receipt(call(t, net, 502, XZ_RUN_LUA, args), "running");
+    assert(xz_script_publish(s, last, "gate", "return 2", WAIT_MS, &fields, &revision) == ESP_OK);
+    assert(s->script_bytes == index_bytes && !strcmp(answer(call(t, net, 503, last, "{}")), "2"));
+    disk_full = true;
+    assert(xz_script_publish(s, last, "gate", "return 3", WAIT_MS, &fields, &revision) == XZ_ERR_STORAGE_FULL);
+    disk_full = false;
+    assert(!strcmp(answer(call(t, net, 504, last, "{}")), "2"));
+    assert(xz_script_unpublish(s, last) == ESP_OK);
+    FILE *file = fopen(gate, "w");
+    assert(file && !fclose(file));
+    wait_task(s, XZ_LUA, task, XZ_TASK_DONE);
+    xz_task_result_t done;
+    assert(xz_task_get(s, XZ_LUA, task, false, &done) == ESP_OK && !strcmp(done.text, "1"));
+    // Budget exhaustion leaves the accepted entries usable, and removal frees capacity.
+    char name[XZ_TOOL_NAME];
+    unsigned added = 0;
+    for (;;) {
+        snprintf(name, sizeof(name), "budget_%u", added);
+        esp_err_t err = xz_script_publish(s, name, "capacity", "return 42", WAIT_MS, &fields, &revision);
+        if (err == XZ_ERR_INDEX_FULL) {
+            break;
+        }
+        assert(err == ESP_OK && ++added < CONFIG_XIAOZHI_SCRIPT_INDEX_BYTES / sizeof(xz_script_t));
+    }
+    assert(added && !xz_script_acquire(s, name));
+    assert(xz_script_unpublish(s, "budget_0") == ESP_OK);
+    assert(xz_script_publish(s, name, "capacity", "return 42", WAIT_MS, &fields, &revision) == ESP_OK);
+    assert(xz_script_unpublish(s, name) == ESP_OK);
+    for (unsigned i = 1; i < added; ++i) {
+        snprintf(name, sizeof(name), "budget_%u", i);
+        assert(xz_script_unpublish(s, name) == ESP_OK);
+    }
+    xz_tools_close(t);
 }
 
 static bool frame(xz_quiet_t *q, int16_t amplitude)
@@ -705,7 +834,8 @@ static void desktop_flow(claw_xiaozhi_handle_t s, xz_transport_t net, const char
     const char *name = s->app_tool_name;
     const char *open = "{\"action\":\"open\",\"app_id\":\"game\"}";
     assert(strcmp(name, XZ_DESKTOP_APPS)); // Upgrade retained a published script with the conventional name.
-    assert(xz_script_register(s, name, "reserved", "/x.lua", WAIT_MS, NULL) == ESP_ERR_INVALID_ARG);
+    uint32_t revision;
+    assert(xz_script_publish(s, name, "reserved", "return 1", WAIT_MS, NULL, &revision) == ESP_ERR_INVALID_ARG);
     xz_tools_t t;
     s->status.generation = 1;
     assert(xz_tools_open(s, &t) == ESP_OK);
@@ -822,6 +952,7 @@ int main(int argc, char **argv)
     conversation(s, &net);
     session_flow(s, &net);
     published_scripts(s, &net, draft);
+    catalogue_pages(s, &net, draft);
     uint32_t revision;
     assert(xz_script_publish(s, XZ_DESKTOP_APPS, "legacy", "return 42", WAIT_MS, NULL, &revision) == ESP_OK);
     assert(claw_xiaozhi_stop(s, WAIT_MS) == ESP_OK);
@@ -829,6 +960,7 @@ int main(int argc, char **argv)
     cJSON_Delete(net.reply);
     assert(claw_lua_runtime_stop(lua, WAIT_MS) == ESP_OK);
     assert(claw_xiaozhi_delete(s) == ESP_OK);
+    assert(remove(path) == 0); // Registered tools must survive loss of the draft.
     // Simulate reset between the FAT backup and commit renames.
     char record[320], backup[320];
     snprintf(record, sizeof(record), "%s/0.tool", store);
@@ -840,12 +972,24 @@ int main(int argc, char **argv)
     cfg.on_app_open = opened;
     cfg.app_open_ctx = &opens;
     assert(claw_xiaozhi_create(&cfg, &s) == ESP_OK);
-    xz_script_t *restored = xz_script_acquire(s, "published_echo");
-    assert(restored && restored->revision == 3 && !strcmp(restored->source, "return 2 * args.n") &&
-           restored->parameters.async && restored->parameters.count == 1);
+    xz_script_t *restored;
+    char *source;
+    assert(xz_script_open(s, "published_echo", &restored, &source) == ESP_OK);
+    assert(restored && restored->revision == 3 && !strcmp(source, "return 2 * args.n") &&
+           restored->async && restored->parameter_count == 1);
+    free(source);
     xz_script_release(restored);
-    assert(!xz_script_acquire(s, "echo"));
+    assert(!xz_script_acquire(s, "page_tool_0") && !xz_script_acquire(s, "page_tool_39"));
+    restored = xz_script_acquire(s, "page_tool_38");
+    assert(restored && restored->revision == 1);
+    xz_script_release(restored);
     assert(claw_lua_runtime_start(lua) == ESP_OK);
+    xz_tools_t tools;
+    assert(xz_tools_open(s, &tools) == ESP_OK);
+    assert(!strcmp(answer(call(tools, &net, 1, "echo", "{\"n\":21}")), "21"));
+    assert(member(call(tools, &net, 2, "echo", "{}"), "error"));
+    assert(!strcmp(answer(call(tools, &net, 3, "legacy", "{\"n\":42}")), "42"));
+    xz_tools_close(tools);
     char apps_dir[256];
     snprintf(apps_dir, sizeof(apps_dir), "%s/apps", argv[1]);
     assert(mkdir(apps_dir, 0700) == 0);

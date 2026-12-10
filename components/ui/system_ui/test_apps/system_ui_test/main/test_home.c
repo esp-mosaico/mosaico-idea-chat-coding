@@ -339,6 +339,8 @@ static void test_home_layout(int32_t width, int32_t height, bool animated)
 typedef struct {
     uint32_t generation;
     unsigned ended, turns;
+    const char *pairing_code;
+    system_ui_voice_phase_t binding_result;
     bool late_reply;
     bool running, disabled, busy;
 } voice_t;
@@ -361,6 +363,17 @@ static esp_err_t open_voice(void *ctx, uint32_t *generation, bool *owned)
 static esp_err_t read_voice(void *ctx, uint32_t generation, system_ui_voice_snapshot_t *out)
 {
     voice_t *v = ctx;
+    if (v->pairing_code) {
+        out->phase = SYSTEM_UI_VOICE_PAIRING;
+        strlcpy(out->activation_code, v->pairing_code, sizeof(out->activation_code));
+        strlcpy(out->activation_url, "https://voice.example/console", sizeof(out->activation_url));
+        return generation == v->generation ? ESP_OK : ESP_ERR_INVALID_STATE;
+    }
+    if (v->binding_result) {
+        out->phase = v->binding_result;
+        out->error = ESP_ERR_TIMEOUT;
+        return ESP_OK;
+    }
     out->phase = v->running ? SYSTEM_UI_VOICE_LISTENING : SYSTEM_UI_VOICE_ENDED;
     uint32_t latest = v->turns ? v->turns : 1;
     out->first = latest > SYSTEM_UI_VOICE_TURNS ? latest - SYSTEM_UI_VOICE_TURNS + 1 : 1;
@@ -475,7 +488,7 @@ static void test_history(lv_indev_t *indev, voice_t *voice)
 
 static void test_voice_panel(lv_display_t *display)
 {
-    voice_t voice = {0};
+    voice_t voice = {.pairing_code = "012345"};
     s_ui.voice = (system_ui_voice_config_t) {
         .open = open_voice, .read = read_voice, .end = end_voice, .user_ctx = &voice,
     };
@@ -488,6 +501,53 @@ static void test_voice_panel(lv_display_t *display)
     send_pointer(indev, 72, 38, LV_INDEV_STATE_PRESSED);
     send_pointer(indev, 72, 38, LV_INDEV_STATE_RELEASED);
     TEST_ASSERT_TRUE(voice.running && s_modal && lv_screen_active() == s_ui.home_screen);
+    lv_obj_t *page = lv_obj_get_child(lv_layer_sys(), -1);
+    lv_obj_t *empty = lv_obj_get_child(page, 1);
+    advance(200);
+    lv_obj_t *guide = lv_obj_get_child(page, -1);
+    lv_obj_t *row = lv_obj_get_child(lv_obj_get_child(guide, 0), 1);
+    lv_obj_t *qr = lv_obj_get_child(row, 0);
+    lv_obj_t *url = lv_obj_get_child(lv_obj_get_child(row, 1), 1);
+    lv_obj_t *code = lv_obj_get_child(lv_obj_get_child(guide, 1), 1);
+    TEST_ASSERT_TRUE(lv_obj_check_type(qr, &lv_qrcode_class) && lv_obj_is_visible(qr));
+    TEST_ASSERT_TRUE(lv_obj_is_visible(code) && lv_obj_is_visible(url));
+    TEST_ASSERT_EQUAL_STRING("012345", lv_label_get_text(code));
+    TEST_ASSERT_EQUAL_STRING("https://voice.example/console", lv_label_get_text(url));
+    voice.pairing_code = "098765";
+    advance(200);
+    TEST_ASSERT_EQUAL_STRING("098765", lv_label_get_text(code));
+    voice.running = false;
+    voice.pairing_code = NULL;
+    voice.binding_result = SYSTEM_UI_VOICE_BINDING_FAILED;
+    s_ui.network.sta_connected = true;
+    advance(300);
+    TEST_ASSERT_FALSE(lv_obj_is_visible(guide));
+    TEST_ASSERT_EQUAL_STRING("Time ran out. Get a new code to try again.", lv_label_get_text(lv_obj_get_child(empty, 2)));
+    s_ui.network.sta_connected = false;
+    advance(300);
+    TEST_ASSERT_EQUAL_STRING("Reconnect to Wi-Fi, then get a new code.", lv_label_get_text(lv_obj_get_child(empty, 2)));
+    // Retry must admit a fresh generation before showing its new code.
+    uint32_t expired = voice.generation;
+    voice.pairing_code = "000127";
+    voice.binding_result = SYSTEM_UI_VOICE_CONNECTING;
+    send_pointer(indev, 240, 440, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 240, 440, LV_INDEV_STATE_RELEASED);
+    advance(300);
+    TEST_ASSERT_TRUE(voice.generation != expired && voice.running);
+    guide = lv_obj_get_child(page, -1);
+    code = lv_obj_get_child(lv_obj_get_child(guide, 1), 1);
+    TEST_ASSERT_EQUAL_STRING("000127", lv_label_get_text(code));
+    voice.pairing_code = NULL;
+    voice.running = false;
+    voice.binding_result = SYSTEM_UI_VOICE_BOUND;
+    advance(300);
+    TEST_ASSERT_TRUE(lv_obj_is_visible(empty) && !voice.running);
+    TEST_ASSERT_EQUAL_STRING("Device linked", lv_label_get_text(lv_obj_get_child(empty, 1)));
+    voice.binding_result = SYSTEM_UI_VOICE_CONNECTING;
+    send_pointer(indev, 240, 440, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 240, 440, LV_INDEV_STATE_RELEASED);
+    advance(300);
+    TEST_ASSERT_TRUE(voice.running && !lv_obj_is_visible(empty));
     voice.running = false; // Cloud goodbye
     advance(6000);
     TEST_ASSERT_TRUE(s_ui.voice_panel && s_modal && !voice.ended);
@@ -550,6 +610,15 @@ static void test_voice_panel(lv_display_t *display)
     TEST_ASSERT_TRUE(s_modal && !voice.running);
     advance(6000);
     TEST_ASSERT_TRUE(!s_modal && lv_screen_active() == app);
+    voice.disabled = false;
+    voice.pairing_code = "012345";
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_voice_show_locked(false));
+    advance(200);
+    unsigned ended = voice.ended;
+    send_pointer(indev, 240, 440, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 240, 440, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_TRUE(!s_modal && !voice.running && voice.ended == ended + 1);
+    voice.pairing_code = NULL;
     test_history(indev, &voice);
     // External sessions are displayed by generation, including when the
     // previous transcript is still open. A late event cannot toggle voice.

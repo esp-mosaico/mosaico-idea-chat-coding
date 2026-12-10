@@ -15,7 +15,9 @@
 #define XZ_FRAME_MS 60
 #define XZ_INPUT_HZ 16000
 #define XZ_OPUS_BYTES 1275
-#define XZ_TOOL_LIMIT 8
+#define XZ_ERR_INDEX_FULL ((esp_err_t)0x7e10)
+#define XZ_ERR_TOOL_TOO_LARGE ((esp_err_t)0x7e11)
+#define XZ_ERR_STORAGE_FULL ((esp_err_t)0x7e12)
 #define XZ_STATUS_TOOL "read_device_status"
 #define XZ_TOOL_NAME CLAW_XIAOZHI_TOOL_NAME
 #define XZ_TOOL_TIMEOUT_MS 15000
@@ -81,20 +83,23 @@ typedef struct {
 } xz_parameter_t;
 
 typedef struct {
-    bool async;
+    bool async, untyped;
     size_t count;
     xz_parameter_t fields[XZ_PARAM_LIMIT];
 } xz_parameters_t;
 
 typedef struct {
-    char name[XZ_TOOL_NAME], description[160], path[CLAW_LUA_JOB_PATH_SIZE];
+    char name[XZ_TOOL_NAME], description[160];
+    char *path; // Owned only by the built-in status tool.
     uint32_t timeout_ms;
     bool strict;
     atomic_uint refs;
-    char *source; // Published source is immutable. Local registrations use path.
+    size_t source_offset, source_bytes; // Byte range in the private record for this revision.
     uint32_t revision;
-    size_t slot;
-    xz_parameters_t parameters;
+    size_t slot, schema_bytes;
+    bool async;
+    size_t parameter_count;
+    xz_parameter_t fields[];
 } xz_script_t;
 
 struct claw_xiaozhi_service {
@@ -110,7 +115,6 @@ struct claw_xiaozhi_service {
     void (*on_app_open)(void *ctx, uint32_t generation);
     void *app_open_ctx;
     char app_tool_name[XZ_TOOL_NAME]; // Selected after restoring published scripts, immutable after creation.
-    bool app_tool_next_page; // Published under mutex with tools_json.
     uint32_t wake_revision; // Mutex-protected. Invalidates a pending detection on a settings change.
     atomic_bool ending;
     claw_xiaozhi_status_t status;
@@ -129,9 +133,9 @@ struct claw_xiaozhi_service {
     char *script_store_dir;
     size_t max_script_bytes;
     uint32_t catalogue_generation;
-    xz_script_t *scripts[XZ_TOOL_LIMIT]; // Each slot owns one reference.
+    xz_script_t **scripts; // Each slot owns one reference.
     size_t script_count;
-    char *tools_json; // Owned tools/list array, published with scripts under mutex.
+    size_t script_capacity, script_bytes, next_store_slot;
 };
 
 typedef struct {
@@ -154,7 +158,7 @@ typedef struct xz_audio *xz_audio_t;
 typedef struct xz_tools *xz_tools_t;
 
 void xz_state(claw_xiaozhi_handle_t s, const char *state, esp_err_t error);
-void xz_activation(claw_xiaozhi_handle_t s, const char *code);
+void xz_activation(claw_xiaozhi_handle_t s, const char *code, const char *url, const char *hint);
 esp_err_t xz_start(claw_xiaozhi_handle_t s, uint32_t *owned_generation);
 esp_err_t xz_end(claw_xiaozhi_handle_t s, uint32_t generation);
 void xz_chat_begin(claw_xiaozhi_handle_t s, const char *utterance);
@@ -162,6 +166,7 @@ void xz_chat_reply(claw_xiaozhi_handle_t s, const char *text);
 uint32_t xz_chat_tool(claw_xiaozhi_handle_t s, const char *name, const char *phase);
 void xz_chat_complete(claw_xiaozhi_handle_t s, uint32_t turn, const char *phase);
 int xz_open_chat(lua_State *L);
+bool xz_network_ready(void);
 esp_err_t xz_bootstrap(claw_xiaozhi_handle_t s, xz_endpoint_t *out, bool interactive);
 esp_err_t xz_transport_open(const xz_endpoint_t *endpoint, SemaphoreHandle_t wake, xz_transport_t *out);
 bool xz_transport_connected(xz_transport_t t);
@@ -199,20 +204,25 @@ esp_err_t xz_tools_poll(xz_tools_t t, xz_transport_t net);
 void xz_tools_on_listen(xz_tools_t t);
 void xz_tools_on_quiet(xz_tools_t t, xz_transport_t net, const char *session);
 bool xz_tools_hint_echo(xz_tools_t t, const char *text);
-esp_err_t xz_script_register(claw_xiaozhi_handle_t s, const char *name, const char *description, const char *path,
-                             uint32_t timeout_ms, const xz_parameters_t *parameters);
+esp_err_t xz_init_status_tool(claw_xiaozhi_handle_t s, const char *path);
 esp_err_t xz_script_publish(claw_xiaozhi_handle_t s, const char *name, const char *description,
                             const char *source, uint32_t timeout_ms, const xz_parameters_t *params, uint32_t *revision);
 esp_err_t xz_script_restore(claw_xiaozhi_handle_t s, const char *name, const char *description,
-                            const char *source, uint32_t timeout_ms, const xz_parameters_t *params, size_t slot, uint32_t revision);
-esp_err_t xz_store_save(claw_xiaozhi_handle_t s, const xz_script_t *script);
+                            size_t offset, size_t bytes, uint32_t timeout_ms, const xz_parameters_t *params, size_t slot, uint32_t revision);
+esp_err_t xz_store_save(claw_xiaozhi_handle_t s, xz_script_t *script, const char *source);
+esp_err_t xz_store_read(claw_xiaozhi_handle_t s, const xz_script_t *script, char **source);
+esp_err_t xz_store_remove(claw_xiaozhi_handle_t s, size_t slot);
 esp_err_t xz_store_load(claw_xiaozhi_handle_t s);
 xz_script_t *xz_script_acquire(claw_xiaozhi_handle_t s, const char *name);
+esp_err_t xz_script_open(claw_xiaozhi_handle_t s, const char *name, xz_script_t **script, char **source);
 void xz_script_release(xz_script_t *script);
 esp_err_t xz_tools_notify(xz_tools_t t, xz_transport_t net, const char *session);
 void xz_scripts_free(claw_xiaozhi_handle_t s);
 esp_err_t xz_init_app_tool(claw_xiaozhi_handle_t s);
 esp_err_t xz_add_tool_list(claw_xiaozhi_handle_t s, const cJSON *cursor, cJSON *result);
+bool xz_parameters_accept(const xz_parameters_t *params, const cJSON *args);
+esp_err_t xz_script_list(claw_xiaozhi_handle_t s, const char *cursor, cJSON *result);
+esp_err_t xz_script_unpublish(claw_xiaozhi_handle_t s, const char *name);
 bool xz_script_accepts(const xz_script_t *script, const cJSON *args);
 bool xz_builtin_name(const char *name, size_t length);
 typedef struct {
@@ -226,7 +236,7 @@ esp_err_t xz_desktop_command(claw_xiaozhi_handle_t s, const char *session, const
 const char *xz_task_phase_name(xz_task_phase_t phase);
 // A registered script takes JSON arguments. NULL selects the Agent and takes prompt text.
 esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc,
-                         const xz_script_t *script, const char *input, uint32_t target, uint32_t *id);
+                         const xz_script_t *script, const char *source, const char *input, uint32_t target, uint32_t *id);
 bool xz_uint(const cJSON *number, uint32_t min, uint32_t *out);
 esp_err_t xz_sessions_command(claw_xiaozhi_handle_t s, const cJSON *args, cJSON **out);
 esp_err_t xz_session_prepare(claw_xiaozhi_handle_t s, uint32_t target, const char *prompt, claw_im_session_info_t *info);

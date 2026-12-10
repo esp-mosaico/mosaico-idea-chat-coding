@@ -112,19 +112,20 @@ static esp_err_t write_temp_file(const char *temp_path, const void *data, size_t
         return ESP_FAIL;
     }
 
-    esp_err_t err = ESP_FAIL;
-    if (write_all(fd, data, size) != 0) {
-        ESP_LOGE(TAG, "Failed to write temp file %s errno=%d", temp_path, errno);
-    } else if (fsync(fd) != 0) {
-        ESP_LOGE(TAG, "Failed to sync temp file %s errno=%d", temp_path, errno);
-    } else {
-        err = ESP_OK;
+    int failure = 0;
+    if (write_all(fd, data, size) != 0 || fsync(fd) != 0) {
+        failure = errno;
+        ESP_LOGE(TAG, "Failed to write or sync temp file %s errno=%d", temp_path, failure);
     }
-    if (close(fd) != 0) {
-        ESP_LOGE(TAG, "Failed to close temp file %s errno=%d", temp_path, errno);
-        err = ESP_FAIL;
+    if (close(fd) != 0 && !failure) {
+        failure = errno;
+        ESP_LOGE(TAG, "Failed to close temp file %s errno=%d", temp_path, failure);
     }
-    return err;
+    if (failure) {
+        errno = failure;
+        return ESP_FAIL;
+    }
+    return ESP_OK;
 }
 
 /*
@@ -145,10 +146,12 @@ static esp_err_t commit_temp_file(const char *temp_path, const char *path, const
         return ESP_FAIL;
     }
     if (rename(temp_path, path) != 0) {
-        ESP_LOGE(TAG, "Failed to replace %s errno=%d", path, errno);
+        int failure = errno;
+        ESP_LOGE(TAG, "Failed to replace %s errno=%d", path, failure);
         if (rename(backup_path, path) != 0) {
             ESP_LOGE(TAG, "Failed to roll back %s errno=%d", path, errno);
         }
+        errno = failure;
         return ESP_FAIL;
     }
     /* Best effort: a stale backup is removed by the next restore_backup(). */
@@ -247,7 +250,9 @@ esp_err_t claw_utils_file_write_atomic(const char *path, const void *data, size_
         err = commit_temp_file(temp_path, path, backup_path);
     }
     if (err != ESP_OK) {
+        int failure = errno;
         cleanup_temp_file(temp_path);
+        errno = failure;
     }
 
 done:

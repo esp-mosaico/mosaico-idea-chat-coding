@@ -14,9 +14,13 @@
 #include "esp_gmf_rate_cvt.h"
 #include "esp_log.h"
 #include "esp_player.h"
+#include "esp_player_advance.h"
 #include "media_lib_adapter.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+
+#define AUDIO_PLAYER_TASK_STACK_BYTES 5120
+#define AUDIO_PLAYER_TASK_PRIORITY    5
 
 static const char *TAG = "audio_player_svc";
 
@@ -366,8 +370,22 @@ esp_err_t audio_playback_create(
 
     esp_player_config_t player_config = ESP_PLAYER_CONFIG_DEFAULT();
     player_config.audio_render_hd = service->render_stream;
+    /* esp_player accepts a complete per-handle task configuration. Keep its
+     * audio stack and priority defaults and use the audio render mixer core. */
+    const esp_gmf_task_config_t audio_thread = {
+        .stack = AUDIO_PLAYER_TASK_STACK_BYTES,
+        .prio = AUDIO_PLAYER_TASK_PRIORITY,
+        .core = CONFIG_ESP_AUDIO_RENDER_MIXER_THREAD_CORE_ID,
+        .stack_in_ext = true,
+    };
+    const esp_player_task_config_t tasks = {
+        .extractor = audio_thread,
+        .audio_decoder = audio_thread,
+        .audio_render = audio_thread,
+    };
     if (esp_player_init(&player_config, &service->player) !=
             ESP_PLAYER_ERR_OK ||
+            esp_player_set_task_config(service->player, &tasks) != ESP_PLAYER_ERR_OK ||
             esp_player_set_event_cb(service->player, on_player_event, service) !=
             ESP_PLAYER_ERR_OK) {
         destroy_service(service);

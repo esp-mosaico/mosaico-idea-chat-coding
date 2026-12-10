@@ -4,6 +4,21 @@ include("${CMAKE_CURRENT_LIST_DIR}/idf_source.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/lwip_tcp_psram.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/newlib_file_pool.cmake")
 
+# The player exposes per-pipeline affinity but starts its command task internally.
+if(CONFIG_ESP_PLAYER_ENABLE_AUDIO)
+    mosaico_replace_idf_source(espressif__esp_player src/core/esp_player.c
+        [=[#include "esp_player.h"]=] [=[#include "sdkconfig.h"
+#include "esp_player.h"]=]
+        [=[4096, 5, true, tskNO_AFFINITY)]=] [=[4096, 5, true, CONFIG_ESP_AUDIO_RENDER_MIXER_THREAD_CORE_ID)]=])
+endif()
+
+# The SPI completion ISR dereferences the descriptors embedded in the panel IO object.
+mosaico_replace_idf_source(esp_lcd spi/esp_lcd_panel_io_spi.c
+    [=[#include "esp_memory_utils.h"]=] [=[#include "esp_memory_utils.h"
+#include "esp_heap_caps.h"]=]
+    [=[spi_panel_io = calloc(1, sizeof(esp_lcd_panel_io_spi_t) + sizeof(lcd_spi_trans_descriptor_t) * io_config->trans_queue_depth);]=]
+    [=[spi_panel_io = heap_caps_calloc(1, sizeof(esp_lcd_panel_io_spi_t) + sizeof(lcd_spi_trans_descriptor_t) * io_config->trans_queue_depth, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);]=])
+
 # Board Manager 0.7.6 emits `i < 0` loops for revisions that remove no resources.
 idf_component_get_property(gen_bmgr_lib gen_bmgr_codes COMPONENT_LIB)
 set_source_files_properties("${CMAKE_SOURCE_DIR}/components/gen_bmgr_codes/gen_board_revision_v1_0.c"

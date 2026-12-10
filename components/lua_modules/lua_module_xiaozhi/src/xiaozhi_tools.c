@@ -320,18 +320,18 @@ static esp_err_t task_command(xz_tools_t t, xz_transport_t net, const char *sess
 }
 
 static esp_err_t run_async(xz_tools_t t, xz_transport_t net, const char *session, const cJSON *id,
-                           bool modern, const cJSON *args, const xz_script_t *script)
+                           bool modern, const cJSON *args, const xz_script_t *script, const char *source)
 {
     const char *name = xz_string(args, "script");
     const cJSON *inputs = cJSON_GetObjectItemCaseSensitive(args, "args");
-    if (!script || !script->parameters.async || cJSON_GetArraySize(args) != (inputs ? 2 : 1) ||
+    if (!script || !script->async || cJSON_GetArraySize(args) != (inputs ? 2 : 1) ||
             !xz_script_accepts(script, inputs)) {
         return rpc_error(net, session, id, -32602, "Expected a listed script and its declared args");
     }
     uint32_t task = 0;
     char *json = inputs ? cJSON_PrintUnformatted(inputs) : NULL;
     esp_err_t err = inputs && !json ? ESP_ERR_NO_MEM :
-                    xz_task_submit(t->owner, session, id, script, json ? json : "{}", 0, &task);
+                    xz_task_submit(t->owner, session, id, script, source, json ? json : "{}", 0, &task);
     cJSON_free(json);
     if (err != ESP_OK) {
         xz_chat_tool(t->owner, name, "rejected");
@@ -352,7 +352,7 @@ static esp_err_t run_async(xz_tools_t t, xz_transport_t net, const char *session
     return err;
 }
 
-static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, const cJSON *id, const cJSON *params, bool modern, const xz_script_t *script)
+static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, const cJSON *id, const cJSON *params, bool modern, const xz_script_t *script, const char *source)
 {
     const char *name = xz_string(params, "name");
     const cJSON *args = cJSON_GetObjectItemCaseSensitive(params, "arguments");
@@ -397,7 +397,7 @@ static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, con
     }
     t->job[0] = 0;
     if (!strcmp(name, XZ_RUN_LUA)) {
-        return run_async(t, net, session, id, modern, args, script);
+        return run_async(t, net, session, id, modern, args, script, source);
     }
     bool agent = !strcmp(name, XZ_ASK_AGENT);
     if (!agent && !script) {
@@ -426,7 +426,7 @@ static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, con
     t->next_poll = 0;
     esp_err_t err;
     if (agent) {
-        err = xz_task_submit(t->owner, session, id, NULL, text, sid, &t->agent_task);
+        err = xz_task_submit(t->owner, session, id, NULL, NULL, text, sid, &t->agent_task);
         if (err == ESP_ERR_NOT_FINISHED) {
             err = xz_task_get(t->owner, XZ_AGENT, t->agent_task, false, &t->result);
             finish(t, false, "rejected");
@@ -442,7 +442,7 @@ static esp_err_t call(xz_tools_t t, xz_transport_t net, const char *session, con
         }
     } else {
         char *json = args ? cJSON_PrintUnformatted(args) : NULL;
-        claw_lua_request_t request = {.code = script->source, .path = script->source ? NULL : script->path, .args_json = json ? json : "{}", .timeout_set = true,
+        claw_lua_request_t request = {.code = source, .path = source ? NULL : script->path, .args_json = json ? json : "{}", .timeout_set = true,
                                       .timeout_ms = script->timeout_ms, .on_complete = lua_complete, .completion_ctx = t->lua_finished
                                      };
         err = args && !json ? ESP_ERR_NO_MEM : claw_lua_runtime_submit(t->owner->lua, &request, &t->ctx, t->job);
@@ -499,9 +499,13 @@ static esp_err_t dispatch(claw_xiaozhi_handle_t owner, xz_tools_t t, xz_transpor
         if (name && !strcmp(name, XZ_RUN_LUA)) {
             name = xz_string(cJSON_GetObjectItemCaseSensitive(params, "arguments"), "script");
         }
-        xz_script_t *script = xz_script_acquire(owner, name);
-        esp_err_t err = call(t, net, session, id, params, modern, script);
+        xz_script_t *script;
+        char *source;
+        esp_err_t err = xz_script_open(owner, name, &script, &source);
+        err = err == ESP_OK ? call(t, net, session, id, params, modern, script, source) :
+              tool_result(net, session, id, modern, true, "Could not load the published Lua script");
         // Lua submit synchronously copies the selected version into the job.
+        free(source);
         xz_script_release(script);
         return err;
     }
@@ -528,7 +532,7 @@ static esp_err_t dispatch(claw_xiaozhi_handle_t owner, xz_tools_t t, xz_transpor
         esp_err_t err = xz_add_tool_list(owner, cJSON_GetObjectItemCaseSensitive(params, "cursor"), result);
         if (err == ESP_ERR_INVALID_ARG) {
             cJSON_Delete(result);
-            return rpc_error(net, session, id, -32602, "Unknown tool list cursor");
+            return rpc_error(net, session, id, -32602, "Invalid or stale tool list cursor. Restart tools/list without a cursor.");
         }
         ok = err == ESP_OK;
     } else if (strcmp(method, "ping")) {

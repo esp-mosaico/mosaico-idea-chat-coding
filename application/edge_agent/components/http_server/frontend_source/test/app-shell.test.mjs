@@ -80,8 +80,8 @@ async function setup(width, page = 'basic', approval) {
     scheduler_enabled: 'true',
     time_sync_enabled: 'true',
     mcp_server_enabled: 'true',
-    xiaozhi_enabled: 'false',
-    xiaozhi_wake_enabled: 'false',
+    xiaozhi_enabled: 'true',
+    xiaozhi_wake_enabled: 'true',
     xiaozhi_ota_url: 'https://voice.example.invalid/ota/',
     llm_backend_type: 'openai_compatible',
     llm_model: 'demo',
@@ -114,7 +114,6 @@ async function setup(width, page = 'basic', approval) {
     })),
   });
   const requests = [];
-  let activationCode = '';
   let holdWrite;
   let modelResponse = () => ({ models: ['model-b', 'model-a'], truncated: false });
   let operation = 0;
@@ -158,17 +157,11 @@ async function setup(width, page = 'basic', approval) {
         },
         automation: { router: true, scheduler: true },
         xiaozhi: {
-          state: values.xiaozhi_enabled !== 'true' ? 'disabled' : activationCode ? 'pairing' : 'ready',
-          wake_active: values.xiaozhi_enabled === 'true' && values.xiaozhi_wake_enabled === 'true' && !activationCode,
-          activation_code: activationCode,
+          state: values.xiaozhi_enabled !== 'true' ? 'disabled' : 'ready',
+          wake_active: values.xiaozhi_enabled === 'true' && values.xiaozhi_wake_enabled === 'true',
           error: 'ESP_OK',
         },
       });
-    if (path === '/api/xiaozhi/start' || path === '/api/xiaozhi/end') {
-      assert.equal(options.method, 'POST');
-      activationCode = path.endsWith('/start') ? '123456' : '';
-      return respond({ accepted: true }, 202);
-    }
     if (path === '/api/automation/rules')
       return respond({
         revision: '1',
@@ -398,29 +391,22 @@ for (const width of [360, 1440])
     }
   });
 
-test('Services applies voice settings and shows the activation code for the active session', async () => {
+test('Services manages voice settings without starting a conversation', async () => {
   const app = await setup(390, 'services');
   try {
     const doc = app.w.document;
     const button = (name) => [...doc.querySelectorAll('button')].find((item) => item.textContent === name);
     const toggle = [...doc.querySelectorAll('label')].find((label) => label.textContent === 'Xiaozhi voice');
     assert.equal(button('Start conversation'), undefined);
-    toggle.querySelector('input').click();
-    await until(() => button('Save Tab'), 'voice settings edited');
-    button('Save Tab').click();
-    await until(() => button('Start conversation'), 'voice settings applied');
-    assert.equal(app.values.xiaozhi_enabled, 'true');
+    assert.equal(toggle.querySelector('input').checked, true);
     const wake = [...doc.querySelectorAll('label')].find((label) => label.textContent.startsWith('Voice wake-up'));
-    assert.equal(wake.querySelector('input').checked, false);
+    assert.equal(wake.querySelector('input').checked, true);
+    await until(() => doc.body.textContent.includes('Listening locally'), 'wake detector active by default');
     wake.querySelector('input').click();
     await until(() => button('Save Tab') && !button('Save Tab').disabled, 'wake settings edited');
     button('Save Tab').click();
-    await until(() => doc.body.textContent.includes('Listening locally'), 'wake detector active');
-    assert.equal(app.values.xiaozhi_wake_enabled, 'true');
-    button('Start conversation').click();
-    await until(() => doc.body.textContent.includes('123456'), 'device activation code visible');
-    button('End conversation').click();
-    await until(() => !doc.body.textContent.includes('123456'), 'code cleared after session ended');
+    await until(() => !doc.body.textContent.includes('Listening locally'), 'wake detector disabled');
+    assert.equal(app.values.xiaozhi_wake_enabled, 'false');
     assert.deepEqual(app.errors, []);
   } finally {
     await app.close();

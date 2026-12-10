@@ -6,6 +6,7 @@
 #include "xiaozhi_internal.h"
 #include <stdlib.h>
 #include <string.h>
+#include "audio_hub.h"
 #include "claw_task.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -13,7 +14,6 @@
 #include "esp_netif.h"
 #include "esp_wifi.h"
 
-#define XZ_STATUS_TIMEOUT_MS 5000
 #define XZ_CONNECT_MS 25000
 #define XZ_IDLE_MS 120000
 #define XZ_DRAIN_MS 10000
@@ -60,16 +60,23 @@ void xz_state(claw_xiaozhi_handle_t s, const char *state, esp_err_t error)
         s->chat->waiting = false;
     }
     s->status.error = error;
+    s->status.activation_url[0] = 0;
     s->status.activation_code[0] = 0;
+    s->status.activation_hint[0] = 0;
     xSemaphoreGive(s->mutex);
 }
 
-void xz_activation(claw_xiaozhi_handle_t s, const char *code)
+void xz_activation(claw_xiaozhi_handle_t s, const char *code, const char *url, const char *hint)
 {
     xSemaphoreTake(s->mutex, portMAX_DELAY);
     if (!atomic_load(&s->ending)) {
+        s->status.binding_session = true;
+        strlcpy(s->status.activation_url, url ? url : "", sizeof(s->status.activation_url));
         strlcpy(s->status.state, "pairing", sizeof(s->status.state));
         strlcpy(s->status.activation_code, code, sizeof(s->status.activation_code));
+        if (!hint || strlcpy(s->status.activation_hint, hint, sizeof(s->status.activation_hint)) >= sizeof(s->status.activation_hint)) {
+            s->status.activation_hint[0] = 0;
+        }
     }
     xSemaphoreGive(s->mutex);
 }
@@ -341,7 +348,7 @@ static void restore_power_save(wifi_ps_type_t saved)
     }
 }
 
-static bool network_ready(void)
+bool xz_network_ready(void)
 {
     esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t info;
@@ -359,14 +366,19 @@ static void release_connection(claw_xiaozhi_handle_t s, connection_t *link)
     link->ep = NULL;
 }
 
-static esp_err_t prepare_connection(claw_xiaozhi_handle_t s, connection_t *link, bool interactive)
+static esp_err_t prepare_connection(claw_xiaozhi_handle_t s, connection_t *link, bool interactive, bool *binding_only)
 {
     link->ep = calloc(1, sizeof(*link->ep));
     if (!link->ep) {
         return ESP_ERR_NO_MEM;
     }
     esp_err_t err = xz_bootstrap(s, link->ep, interactive);
-    if (err != ESP_OK || !link->ep->mqtt) {
+    if (interactive) {
+        xSemaphoreTake(s->mutex, portMAX_DELAY);
+        *binding_only = s->status.binding_session;
+        xSemaphoreGive(s->mutex);
+    }
+    if (err != ESP_OK || *binding_only || !link->ep->mqtt) {
         // A WebSocket carries both control and audio and opens only on demand.
         return err;
     }
@@ -478,6 +490,7 @@ static void finish_conversation(claw_xiaozhi_handle_t s, esp_err_t err)
 {
     xSemaphoreTake(s->mutex, portMAX_DELAY);
     if (atomic_load(&s->ending)) {
+        s->status.binding_session = false;
         err = ESP_OK;
     }
     strlcpy(s->status.state, !s->enabled ? "stopping" : err == ESP_OK ? "ready" : "error", sizeof(s->status.state));
@@ -485,7 +498,9 @@ static void finish_conversation(claw_xiaozhi_handle_t s, esp_err_t err)
     if (err == ESP_OK) {
         s->status.transport_error[0] = 0;
     }
+    s->status.activation_url[0] = 0;
     s->status.activation_code[0] = 0;
+    s->status.activation_hint[0] = 0;
     s->running = false;
     atomic_store(&s->ending, !s->enabled);
     xSemaphoreGive(s->mutex);
@@ -512,7 +527,7 @@ static bool monitor_wake(claw_xiaozhi_handle_t s, wake_monitor_t *m, bool availa
 {
     xSemaphoreTake(s->mutex, portMAX_DELAY);
     uint32_t revision = s->wake_revision;
-    bool wanted = available && s->enabled && !s->running && !strcmp(s->settings.xiaozhi_wake_enabled, "true");
+    bool wanted = available && s->enabled && !s->running && !s->status.binding_session && !strcmp(s->settings.xiaozhi_wake_enabled, "true");
     xSemaphoreGive(s->mutex);
     if (!wanted && !m->detector && !m->retry_at && revision == m->revision) {
         return false;
@@ -550,7 +565,7 @@ static bool monitor_wake(claw_xiaozhi_handle_t s, wake_monitor_t *m, bool availa
         m->retry_at = esp_timer_get_time() + XZ_WAKE_RETRY_US;
     }
     // The idle IP check is rate-limited. Confirm connectivity before admission.
-    detected = detected && network_ready();
+    detected = detected && xz_network_ready();
     uint32_t created = 0;
     xSemaphoreTake(s->mutex, portMAX_DELAY);
     if (s->enabled && !s->running && s->wake_revision == revision) {
@@ -581,6 +596,7 @@ static void worker(void *ctx)
     for (;;) {
         xSemaphoreTake(s->mutex, portMAX_DELAY);
         bool enabled = s->enabled, requested = s->running;
+        bool binding_only = requested && s->status.binding_session;
         bool refresh = s->refresh_tools;
         s->refresh_tools = false;
         xSemaphoreGive(s->mutex);
@@ -594,11 +610,11 @@ static void worker(void *ctx)
         int64_t now = esp_timer_get_time();
         online = monitor.detector && !requested && now < next_ip_check;
         if (!online) {
-            online = network_ready();
+            online = xz_network_ready();
             next_ip_check = now + XZ_IDLE_POLL_MS * 1000;
         }
 #else
-        online = network_ready();
+        online = xz_network_ready();
 #endif
         bool disconnected = link.ep && (!online || (link.mqtt && (refresh || !xz_transport_connected(link.mqtt))));
         bool by_voice = false;
@@ -627,8 +643,12 @@ static void worker(void *ctx)
         }
         // Keep low-power idle. Discovery, handshake and audio benefit from prompt Wi-Fi delivery.
         wifi_ps_type_t ps = suspend_power_save();
-        esp_err_t err = link.ep ? ESP_OK : prepare_connection(s, &link, requested);
-        if (err == ESP_OK && requested && !atomic_load(&s->ending)) {
+        esp_err_t err = link.ep ? ESP_OK : prepare_connection(s, &link, requested, &binding_only);
+        if (err == ESP_OK && binding_only) {
+            // Discovery confirmed the binding. Idle discovery can reconnect for tools;
+            // audio and wake detection wait for the next explicit conversation.
+            release_connection(s, &link);
+        } else if (err == ESP_OK && requested && !atomic_load(&s->ending)) {
             err = converse(s, &link, by_voice);
         }
         restore_power_save(ps);
@@ -656,7 +676,10 @@ static void worker(void *ctx)
     s->status.wake_active = false;
     s->status.wake_error = ESP_OK;
     s->worker_live = s->running = false;
+    s->status.binding_session = false;
+    s->status.activation_url[0] = 0;
     s->status.activation_code[0] = 0;
+    s->status.activation_hint[0] = 0;
     xSemaphoreGive(s->done);
     xSemaphoreGive(s->mutex);
     claw_task_delete(NULL);
@@ -699,12 +722,7 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
         s->wake_ctx = cfg->wake_ctx;
         strcpy(s->board, cfg->board);
         strcpy(s->status.state, "disabled");
-        static const xz_parameters_t status_params = {
-            .async = true, .count = 1,
-            .fields = {{.name = "include_memory", .type = "boolean", .description = "设为 true 时附带内存使用情况，默认 false。"}}
-        };
-        err = xz_script_register(s, XZ_STATUS_TOOL, "读取本机芯片、固件、重启原因和运行时间。", cfg->status_script,
-                                 XZ_STATUS_TIMEOUT_MS, &status_params);
+        err = xz_init_status_tool(s, cfg->status_script);
     }
     if (err == ESP_OK) {
         err = xz_store_load(s);
@@ -770,6 +788,8 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, uint32_t *owned_generatio
         s->running = true;
         atomic_store(&s->ending, false);
         s->status = (claw_xiaozhi_status_t) {
+            // A retry can discover the account already bound after a local timeout.
+            .binding_session = s->status.binding_session && s->status.error != ESP_OK,
             .generation = s->status.generation + 1,
             .mqtt_connected = s->status.mqtt_connected
         };
@@ -938,7 +958,7 @@ esp_err_t claw_xiaozhi_apply_settings(claw_xiaozhi_handle_t s, const xiaozhi_set
         xSemaphoreTake(s->done, 0);
         xSemaphoreTake(s->wake, 0);
         const claw_task_config_t task = {
-            .name = "xiaozhi", .stack_size = XZ_STACK_BYTES, .priority = 5, .core_id = tskNO_AFFINITY,
+            .name = "xiaozhi", .stack_size = XZ_STACK_BYTES, .priority = 5, .core_id = AUDIO_HUB_TASK_CORE,
             .stack_policy = s->worker_stack_in_psram ? CLAW_TASK_STACK_PSRAM_ONLY : CLAW_TASK_STACK_INTERNAL_ONLY
         };
         if (claw_task_create(&task, worker, s, NULL) != pdPASS) {

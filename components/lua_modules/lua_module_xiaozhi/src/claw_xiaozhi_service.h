@@ -36,7 +36,10 @@ typedef struct {
 
 typedef struct {
     char state[24];
+    bool binding_session; /*!< This generation handles binding only. In ready state binding succeeded. */
     char activation_code[32];
+    char activation_url[XIAOZHI_URL_BYTES]; /*!< Human-facing console URL, when supplied. */
+    char activation_hint[256]; /*!< Console URL or binding instructions, valid while pairing. */
     char transport_error[128];
     esp_err_t error;
     uint32_t generation, sent_frames, played_frames, lua_calls, agent_calls;
@@ -84,6 +87,7 @@ esp_err_t claw_xiaozhi_try_end(claw_xiaozhi_handle_t service, uint32_t generatio
 /** Poll from revision zero, then pass back the last revision. Each buffer needs room for "…" and NUL. */
 esp_err_t claw_xiaozhi_try_read(claw_xiaozhi_handle_t service, uint32_t generation, uint32_t after,
                                 claw_xiaozhi_update_t *out, const claw_xiaozhi_text_t *text);
+/** Validate and persist a snapshot of the Lua file for direct calls, including after reboot. */
 esp_err_t claw_xiaozhi_register_script(claw_xiaozhi_handle_t service, const char *name, const char *description,
                                        const char *path, uint32_t timeout_ms);
 /** Close admission and drain within the caller's timeout. A timeout retains the owner for retry. */

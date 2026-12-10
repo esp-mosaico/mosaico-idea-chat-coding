@@ -21,6 +21,7 @@
 #include "esp_err.h"
 #include "esp_check.h"
 #include "esp_system.h"
+#include "esp_rom_sys.h"
 #include "esp_board_manager_includes.h"
 #include "captive_dns.h"
 #include "cmd_wifi.h"
@@ -309,6 +310,9 @@ void app_main(void)
     esp_log_level_set("http_reuse", ESP_LOG_WARN);
 
     ESP_LOGI(TAG, "Starting app");
+    if (esp_reset_reason() == ESP_RST_WDT) {
+        ESP_LOGW(TAG, "Watchdog reset: CPU0 ROM reset reason=0x%x", (unsigned)esp_rom_get_reset_reason(0));
+    }
     if (init_nvs() != ESP_OK) {
         return;
     }

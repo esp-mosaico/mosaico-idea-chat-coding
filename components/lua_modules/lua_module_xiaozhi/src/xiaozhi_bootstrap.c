@@ -19,6 +19,7 @@
 #define XZ_NVS "claw_xiaozhi"
 #define XZ_RESPONSE_BYTES 8192
 #define XZ_HTTP_TIMEOUT_MS 8000
+#define XZ_OFFICIAL_CONSOLE_URL "https://xiaozhi.me/console/"
 #define XZ_PAIR_WAIT_MS 180000
 #define XZ_PAIR_POLL_MS 3000
 
@@ -164,6 +165,17 @@ static esp_err_t parse_endpoint(const cJSON *json, xz_endpoint_t *out)
            ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
 }
 
+// Only a complete HTTP(S) address is suitable for a QR code. A provider can
+// instead return free-form instructions, which are displayed as text.
+static bool console_url(const char *value)
+{
+    if (!value || strlen(value) >= XIAOZHI_URL_BYTES || strpbrk(value, " \t\r\n")) {
+        return false;
+    }
+    const char *host = !strncmp(value, "https://", 8) ? value + 8 : !strncmp(value, "http://", 7) ? value + 7 : NULL;
+    return host && strcspn(host, "/?#") > 0;
+}
+
 static esp_err_t provision(claw_xiaozhi_handle_t s, xz_endpoint_t *ep, nvs_handle_t nvs, bool interactive)
 {
     http_body_t body = {.data = malloc(XZ_RESPONSE_BYTES + 1)};
@@ -230,7 +242,15 @@ static esp_err_t provision(claw_xiaozhi_handle_t s, xz_endpoint_t *ep, nvs_handl
             err = ESP_ERR_NOT_FINISHED;
             break;
         }
-        xz_activation(s, code ? code : "");
+        const char *hint = xz_string(activation, "message");
+        const char *site = xz_string(activation, "url");
+        if (!strcmp(url, XIAOZHI_DEFAULT_OTA_URL)) {
+            site = XZ_OFFICIAL_CONSOLE_URL;
+            hint = NULL;
+        } else if (!console_url(site)) {
+            site = console_url(hint) ? hint : NULL;
+        }
+        xz_activation(s, code ? code : "", site, hint ? hint : site);
         bool poll = challenge != NULL;
         cJSON_Delete(reply);
         char target[XIAOZHI_URL_BYTES + 10];
@@ -241,6 +261,10 @@ static esp_err_t provision(claw_xiaozhi_handle_t s, xz_endpoint_t *ep, nvs_handl
             }
             if (!poll || atomic_load(&s->ending) || esp_timer_get_time() >= deadline) {
                 break;
+            }
+            if (!xz_network_ready()) {
+                err = ESP_ERR_INVALID_STATE;
+                goto done;
             }
             err = post(target, s->board, ep, "{}", &body, &status);
             if (err == ESP_OK && status == 200) {

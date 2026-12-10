@@ -6,6 +6,7 @@
 /* audio_mixer — see include/audio_mixer.h. */
 
 #include "audio_mixer.h"
+#include "audio_hub.h"
 
 #include <inttypes.h>
 #include <limits.h>
@@ -488,7 +489,8 @@ esp_err_t audio_mixer_start(const audio_mixer_config_t *config,
     }
 
     m->running = true;
-    BaseType_t tres = xTaskCreate(mixer_task, "audio_mixer", AUDIO_MIXER_TASK_STACK, m, AUDIO_MIXER_TASK_PRIO, &m->task);
+    BaseType_t tres = xTaskCreatePinnedToCore(mixer_task, "audio_mixer", AUDIO_MIXER_TASK_STACK, m,
+                                              AUDIO_MIXER_TASK_PRIO, &m->task, AUDIO_HUB_TASK_CORE);
     if (tres != pdPASS) {
         m->running = false;
         m->task = NULL;

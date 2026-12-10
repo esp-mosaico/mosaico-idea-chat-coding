@@ -378,7 +378,7 @@ static esp_err_t start_agent(xz_task_t j, const char *prompt)
 }
 
 static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc,
-                              const xz_script_t *script, const char *input, uint32_t target, uint32_t *id)
+                              const xz_script_t *script, const char *source, const char *input, uint32_t target, uint32_t *id)
 {
     if (s->draining || !s->enabled || atomic_load(&s->ending) || s->last_task_id == INT32_MAX) {
         return ESP_ERR_INVALID_STATE;
@@ -426,7 +426,7 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, cons
         j->detached = true;
         strlcpy(j->result.script, script->name, sizeof(j->result.script));
         const claw_lua_request_t request = {
-            .code = script->source, .path = script->source ? NULL : script->path, .args_json = input, .timeout_set = true, .timeout_ms = script->timeout_ms,
+            .code = source, .path = source ? NULL : script->path, .args_json = input, .timeout_set = true, .timeout_ms = script->timeout_ms,
             .on_complete = lua_finished, .completion_ctx = j
         };
         err = claw_lua_runtime_submit(s->lua, &request, &j->ctx, j->lua_job);
@@ -450,10 +450,10 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, cons
 }
 
 esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc,
-                         const xz_script_t *script, const char *input, uint32_t target, uint32_t *id)
+                         const xz_script_t *script, const char *source, const char *input, uint32_t target, uint32_t *id)
 {
     xSemaphoreTake(s->mutex, portMAX_DELAY);
-    esp_err_t err = start_locked(s, session, rpc, script, input, target, id);
+    esp_err_t err = start_locked(s, session, rpc, script, source, input, target, id);
     xSemaphoreGive(s->mutex);
     return err;
 }
