@@ -11,6 +11,7 @@ import {
   saveFileContent,
   uploadFile,
   type FileEntry,
+  type StorageSpace,
 } from '../api/client';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -107,6 +108,7 @@ const initialEditor: EditorState = {
 export const FilesPage: Component = () => {
   const [currentPath, setCurrentPath] = createSignal('/');
   const [entries, setEntries] = createSignal<FileEntry[]>([]);
+  const [space, setSpace] = createSignal<StorageSpace>();
   const [error, setError] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(false);
   const [devMode, setDevMode] = createSignal(false);
@@ -157,7 +159,8 @@ export const FilesPage: Component = () => {
     setError(null);
     setLoading(true);
     try {
-      const data = await fetchFileList(currentPath());
+      const data = await fetchFileList(currentPath(), undefined, true);
+      setSpace(data.space);
       setCurrentPath(data.path || '/');
       setEntries(
         (data.entries ?? [])
@@ -548,6 +551,13 @@ export const FilesPage: Component = () => {
         <code class="file-location inline-flex items-center h-9 px-3 rounded-[var(--radius-sm)] border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] text-[0.82rem] font-mono text-[var(--color-text-secondary)]">
           {currentPath()}
         </code>
+        <Show when={space()}>
+          {(capacity) => (
+            <span class="text-sm text-[var(--color-text-secondary)]">
+              {tf('fileStorageSpace', { free: humanSize(capacity().free_bytes), total: humanSize(capacity().total_bytes) })}
+            </span>
+          )}
+        </Show>
       </div>
 
       <Show when={devMode()}>

@@ -3,6 +3,8 @@ dependencies:
     version: ^1.7.19
   agent_host:
     path: ../../../../components/runtime/agent_host
+  claw_utils:
+    path: ../../../../components/foundation/claw_utils
   lua_module_im:
     path: ../../../../components/lua_modules/lua_module_im
   lua_module_http_server:

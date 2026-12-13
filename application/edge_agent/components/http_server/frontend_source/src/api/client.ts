@@ -204,15 +204,19 @@ export function fetchConfigOperation(operation: number) {
 }
 
 
-export async function fetchFileList(path: string, signal?: AbortSignal) {
+export type StorageSpace = { total_bytes: number; free_bytes: number };
+
+export async function fetchFileList(path: string, signal?: AbortSignal, includeSpace = false) {
   const entries = new Map<string, FileEntry>();
+  let space: StorageSpace | undefined;
   let offset = 0;
   for (;;) {
-    const page = await request<{ path: string; entries: FileEntry[]; next_offset?: number | null }>(
-      '/api/files?path=' + encodeURIComponent(path) + '&offset=' + offset + '&limit=32',
+    const page = await request<{ path: string; entries: FileEntry[]; next_offset?: number | null; space?: StorageSpace }>(
+      '/api/files?path=' + encodeURIComponent(path) + '&offset=' + offset + '&limit=32' + (includeSpace && offset === 0 ? '&space=1' : ''),
       { signal }, 'Failed to load file list');
+    if (offset === 0) space = page.space;
     for (const entry of page.entries) entries.set(entry.path, entry);
-    if (page.next_offset == null) return { path: page.path, entries: [...entries.values()] };
+    if (page.next_offset == null) return { path: page.path, entries: [...entries.values()], space };
     if (page.next_offset <= offset) throw new Error('Invalid directory page');
     offset = page.next_offset;
   }

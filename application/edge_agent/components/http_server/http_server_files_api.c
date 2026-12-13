@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "esp_heap_caps.h"
+#include "claw_paths.h"
 #include "esp_log.h"
 
 #define HTTP_SERVER_UPLOAD_BUFFER_SIZE (16 * 1024)
@@ -162,6 +163,19 @@ static esp_err_t files_list_handler(httpd_req_t *req)
         goto no_memory;
     }
     closedir(dir);
+
+    char include_space[2];
+    uint64_t total_bytes, free_bytes;
+    if (offset == 0 && http_server_query_get(req, "space", include_space, sizeof(include_space)) == ESP_OK &&
+            strcmp(include_space, "1") == 0 && claw_paths_get_space(CLAW_PATH_DATA, &total_bytes, &free_bytes) == ESP_OK) {
+        cJSON *space = cJSON_AddObjectToObject(root, "space");
+        if (!space || !cJSON_AddNumberToObject(space, "total_bytes", (double)total_bytes) ||
+                !cJSON_AddNumberToObject(space, "free_bytes", (double)free_bytes)) {
+            cJSON_Delete(root);
+            httpd_resp_send_500(req);
+            return ESP_ERR_NO_MEM;
+        }
+    }
     return http_server_send_json_response(req, root);
 no_memory:
     closedir(dir);
