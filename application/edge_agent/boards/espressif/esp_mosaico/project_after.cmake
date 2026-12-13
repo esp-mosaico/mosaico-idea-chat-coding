@@ -6,6 +6,28 @@ include("${CMAKE_CURRENT_LIST_DIR}/idf_source.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/lwip_tcp_psram.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/newlib_file_pool.cmake")
 
+# Backport ESP-IDF 83b6b87669e4 (clear stale I2C interrupts before a transaction).
+# A completion interrupt left by an earlier NACK can run the RX ISR during a probe.
+mosaico_replace_idf_source(esp_driver_i2c i2c_master.c
+    [=[    i2c_ll_rxfifo_rst(hal->dev);
+    i2c_ll_enable_intr_mask(hal->dev, I2C_LL_MASTER_EVENT_INTR);
+    portEXIT_CRITICAL(&i2c_master->base->spinlock);]=]
+    [=[    i2c_ll_rxfifo_rst(hal->dev);
+    i2c_master->contains_read = false;
+    i2c_ll_clear_intr_mask(hal->dev, I2C_LL_INTR_MASK);
+    i2c_ll_enable_intr_mask(hal->dev, I2C_LL_MASTER_EVENT_INTR);
+    portEXIT_CRITICAL(&i2c_master->base->spinlock);]=]
+    [=[    i2c_ll_master_set_fractional_divider(hal->dev, 0, 0);
+    i2c_ll_enable_intr_mask(hal->dev, I2C_LL_MASTER_EVENT_INTR);]=]
+    [=[    i2c_ll_master_set_fractional_divider(hal->dev, 0, 0);
+    bus_handle->contains_read = false;
+    i2c_ll_clear_intr_mask(hal->dev, I2C_LL_INTR_MASK);
+    i2c_ll_enable_intr_mask(hal->dev, I2C_LL_MASTER_EVENT_INTR);]=])
+# The generated source still includes i2c_private.h from the original directory.
+idf_component_get_property(i2c_driver_lib esp_driver_i2c COMPONENT_LIB)
+idf_component_get_property(i2c_driver_dir esp_driver_i2c COMPONENT_DIR)
+target_include_directories(${i2c_driver_lib} PRIVATE "${i2c_driver_dir}")
+
 # The player exposes per-pipeline affinity but starts its command task internally.
 if(CONFIG_ESP_PLAYER_ENABLE_AUDIO)
     mosaico_replace_idf_source(espressif__esp_player src/core/esp_player.c
