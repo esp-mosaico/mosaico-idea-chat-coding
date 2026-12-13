@@ -423,6 +423,7 @@ export const en = {
   fileDownloadFolderDone: 'Folder download complete',
   fileDownloadFolderFailed: 'Folder download failed',
   fileUploadComplete: 'Upload completed',
+  fileStorageSpace: '{free} free of {total}',
   fileFolderCreated: 'Folder created',
   fileDeleteComplete: 'Delete completed',
   fileEditorTitle: 'Edit File',

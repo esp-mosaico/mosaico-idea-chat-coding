@@ -30,6 +30,7 @@ set(http_server_srcs
 set(http_server_requires
     app_config
     agent_host
+    claw_utils
     lua_module_im
     esp_http_server
     esp_http_client

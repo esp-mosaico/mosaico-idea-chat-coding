@@ -403,6 +403,7 @@ export const zhCn: Dict = {
   fileDownloadFolderDone: '文件夹下载完成',
   fileDownloadFolderFailed: '文件夹下载失败',
   fileUploadComplete: '上传完成',
+  fileStorageSpace: '可用 {free}，总容量 {total}',
   fileFolderCreated: '文件夹已创建',
   fileDeleteComplete: '删除完成',
   fileEditorTitle: '编辑文件',
