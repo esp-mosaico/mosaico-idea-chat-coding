@@ -14,11 +14,8 @@ extern "C" {
 #endif
 
 /**
- * @brief  Active base path of the writable fatfs storage.
- *
- *         The on-flash storage mount point when flash is in use, or the SD
- *         card's own mount point when an SD card is in use. Valid only after
- *         app_fs_init() has run.
+ * @brief  Active base path of writable Claw DATA.
+ *         Valid after app_fs_init() has run successfully.
  *
  * @return Mount-point string owned by this module (never NULL).
  */
@@ -50,11 +47,9 @@ esp_err_t app_fs_get_storage_space(void *ctx,
                                    uint64_t *free_bytes);
 
 /**
- * @brief  Persist a one-shot request to format the writable storage on next boot.
- *
- *         app_fs_init() consumes the request, formats the active storage (SD card
- *         or flash) before mounting it for services, then restores the recovery
- *         seed files. The caller is responsible for restarting the device.
+ * @brief  Persist a one-shot request to reset Claw DATA on next boot.
+ *         app_fs_init() clears DATA before services start and restores recovery
+ *         seeds. The caller is responsible for restarting the device.
  *
  * @param[in] ctx  Unused
  *
@@ -68,9 +63,8 @@ esp_err_t app_fs_request_storage_format(void *ctx);
  * @brief  Initialize all filesystems.
  *
  *         Must be called after esp_board_manager_init() since it relies on the
- *         board manager to detect and mount an SD card if present. The system
- *         partition is mounted first, followed by the storage (SD card or flash)
- *         and then the RAMFS.
+ *         board manager to detect and mount an SD card if present. Mounts SYSTEM
+ *         first, then prepares board-specific DATA storage followed by RAMFS.
  *
  * @return
  *       - ESP_OK  On success

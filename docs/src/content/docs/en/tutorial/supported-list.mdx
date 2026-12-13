@@ -1,0 +1,34 @@
+---
+title: Supported chips & development boards
+description: Supported chips & development boards
+---
+
+import { Steps, Aside } from '@astrojs/starlight/components';
+import { LinkCard } from 'starlight-theme-nova/components'
+import { LinkButton } from 'starlight-theme-nova/components'
+import LinkToSource from '@/components/LinkToSource.astro';
+
+## Supported chips
+
+ESP-Claw requires at least 8MB Flash and 8MB PSRAM.
+
+Currently supported:
+- ESP32-S3
+- ESP32-P4
+- ESP32-C5
+- ESP32-S31
+
+## Supported development boards
+
+See <LinkToSource relativePath="application/edge_agent/boards/" />.
+
+ESP-Mosaico (ESP32-S31, hardware v1.0 / v1.1 / v1.2) has a 6.75 MiB application slot, a 4 MiB read-only LittleFS SYSTEM partition, and writable DATA on external SPI NAND LittleFS. The left expansion slot supports a camera module. See <LinkToSource relativePath="application/edge_agent/boards/espressif/esp_mosaico/README.md" />. Run `mosaico.py setup` to fetch the pinned tools and BSP. To upgrade a FATFS build, install the new partition table and system image through ESP-Iris System Update. The new system image uses part of the old FATFS DATA partition. Export files you want to keep before upgrading and restore them afterward.
+
+<Aside title="Need to adapt a new development board?" type="tip">
+    ESP-Claw uses ESP Board Manager to support multiple development boards.
+
+    To add other boards, see the [ESP Board Manager component](https://docs.espressif.com/projects/esp-board-manager/en/latest/create-board/index.html),
+    and put the board adaptation files in <LinkToSource relativePath="application/edge_agent/boards/" />.
+
+    Welcome to submit the board adaptation code to the ESP-Claw repository via Pull Request.
+</Aside>

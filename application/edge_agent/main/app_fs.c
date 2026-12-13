@@ -15,6 +15,9 @@
 #include "ramfs.h"
 #include "wear_levelling.h"
 #include "esp_vfs_fat.h"
+#ifdef CONFIG_ESP_BOARD_ESP_MOSAICO
+#include "esp_littlefs.h"
+#endif
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_check.h"
@@ -240,6 +243,14 @@ static dev_fs_fat_handle_t *storage_sdcard_handle(void)
 
 static esp_err_t app_fs_init_system(void)
 {
+#ifdef CONFIG_ESP_BOARD_ESP_MOSAICO
+    const esp_vfs_littlefs_conf_t mount_config = {
+        .base_path = s_system_base_path,
+        .partition_label = APP_FS_SYSTEM_PARTITION_LABEL,
+        .read_only = true,
+    };
+    return esp_vfs_littlefs_register(&mount_config);
+#else
     esp_vfs_fat_mount_config_t mount_config = {
         .max_files = 8,
         .allocation_unit_size = 4096,
@@ -249,10 +260,11 @@ static esp_err_t app_fs_init_system(void)
     esp_err_t err = esp_vfs_fat_spiflash_mount_ro(s_system_base_path,
                                                   APP_FS_SYSTEM_PARTITION_LABEL,
                                                   &mount_config);
-    ESP_RETURN_ON_ERROR(err, TAG, "Failed to mount system FATFS: %s", esp_err_to_name(err));
+    ESP_RETURN_ON_ERROR(err, TAG, "Failed to mount SYSTEM: %s", esp_err_to_name(err));
 
     log_fatfs_info(s_system_base_path);
     return ESP_OK;
+#endif
 }
 
 static esp_err_t app_fs_init_storage(void)
@@ -266,6 +278,10 @@ static esp_err_t app_fs_init_storage(void)
 
     // 1. Prefer board-managed external storage registered in Board Manager (e.g. onboard SPI NAND).
     const claw_board_storage_handle_t *board_storage = storage_board_handle();
+#ifdef CONFIG_ESP_BOARD_ESP_MOSAICO
+    // Mosaico has no fallback DATA partition.
+    ESP_RETURN_ON_FALSE(board_storage, ESP_ERR_NOT_FOUND, TAG, "NAND storage unavailable");
+#endif
     if (board_storage) {
         if (strlen(board_storage->mount_point) >= sizeof(s_storage_base_path)) {
             ESP_LOGW(TAG, "Board storage path too long, falling back to SD/flash");
@@ -410,8 +426,8 @@ static esp_err_t app_fs_init_ramfs(void)
 
 esp_err_t app_fs_init(void)
 {
-    ESP_RETURN_ON_ERROR(app_fs_init_system(), TAG, "Failed to mount system FATFS");
-    ESP_RETURN_ON_ERROR(app_fs_init_storage(), TAG, "Failed to mount storage FATFS");
+    ESP_RETURN_ON_ERROR(app_fs_init_system(), TAG, "Failed to mount SYSTEM");
+    ESP_RETURN_ON_ERROR(app_fs_init_storage(), TAG, "Failed to mount DATA");
 #ifdef CONFIG_SPIRAM
     ESP_RETURN_ON_ERROR(app_fs_init_ramfs(), TAG, "Failed to mount RAMFS");
 #endif

@@ -16,7 +16,7 @@ CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 CONFIG_SPIRAM_MEMTEST=y
 
 # CPU0 PSRAM reads can time out while LVGL polls disp->flushing on CPU1.
-# Keep startup, UI events and LVGL refresh on CPU0 with the SPI2 completion interrupt.
+# Keep startup, UI events and LVGL refresh on CPU0 with the LCD SPI completion interrupt.
 CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y
 CONFIG_DISPLAY_SERVICE_PIN_TASKS_TO_CPU0=y
 # CO5300 requires 4-pixel horizontal and 2-pixel vertical flush alignment.

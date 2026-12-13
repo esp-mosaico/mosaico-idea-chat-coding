@@ -1,4 +1,5 @@
 # Included after IDF project.cmake and before project(); only for esp_mosaico.
+set(EDGE_AGENT_USE_NAND_STORAGE ON)
 option(MOSAICO_IRIS "Enable Mosaico retained Vibe Mode / Iris recovery and bundle targets" OFF)
 
 list(APPEND EXTRA_COMPONENT_DIRS
