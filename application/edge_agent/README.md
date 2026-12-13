@@ -1,24 +1,24 @@
 # Edge Agent Guide
 
-## FATFS Image Layout
+## Filesystem Images
 
-Source content for all FAT partitions lives under a single tree, with one
-subdirectory per partition:
+Source content for the system image and initial data lives under a single tree:
 
 ```text
 application/edge_agent/fatfs_image/
-├── storage/   # → storage partition (writable, mounted at /fatfs)
-└── system/    # → system partition (read-only seed, mounted at /system)
+├── storage/   # → initial DATA files
+└── system/    # → read-only image mounted at /system
 ```
 
-Each subdirectory is copied into its own build-time staging directory:
+FATFS builds stage both images independently. ESP-Mosaico builds only a LittleFS
+system image and includes `storage/` in its recovery seeds for DATA on SPI NAND.
 
 ```text
 application/edge_agent/build/fatfs_image/        # storage staging
 application/edge_agent/build/system_fs_image/    # system staging
 ```
 
-Each board can also provide optional board-specific FATFS content under its own board directory. This content is overlaid onto the `system` partition:
+Each board can provide optional content for the `system` partition in its own board directory:
 
 ```text
 application/edge_agent/boards/<vendor>/<board>/fatfs_image/

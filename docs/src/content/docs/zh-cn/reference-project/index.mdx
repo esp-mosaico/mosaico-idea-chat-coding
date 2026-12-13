@@ -24,7 +24,7 @@ docs/                                  # paired English/Chinese site
 pages/architecture/                    # LikeC4 models and local viewer
 ```
 
-SYSTEM 挂载于 `/system`，包含内置库、生成的 Skill 文档、固件 App/Skill、板级数据覆盖和恢复种子。DATA 是 flash 存储或所选 SD 卡挂载点。C 使用 `claw_paths`，Lua 使用 `storage.get_root_dir()`。
+SYSTEM 挂载于 `/system`，包含内置库、生成的 Skill 文档、固件 App/Skill、板级数据覆盖和恢复种子。ESP-Mosaico 的 SYSTEM 使用只读 LittleFS，DATA 位于外部 SPI NAND。其他开发板的 DATA 使用 Flash 上的 FATFS 或所选 SD 卡。C 使用 `claw_paths`，Lua 使用 `storage.get_root_dir()`。
 
 可写 Agent 状态、历史、记忆、用户 App/Skill/脚本、路由规则、调度定义和 inbox 附件属于 DATA。结果引用是带配额和有效期的 runtime 临时文件。原生配置和运行检查点还使用 NVS。
 

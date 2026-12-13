@@ -62,7 +62,7 @@ model {
       metadata { source 'application/edge_agent/CMakeLists.txt' }
     }
     data_image = artifact 'storage.bin · initial seed' {
-      description '可写 DATA 初始镜像；Mosaico 仅首次 install 包包含它，Iris 日常更新保留 DATA'
+      description '使用 FATFS 的开发板生成可写 DATA 初始镜像'
       metadata { source 'application/edge_agent/CMakeLists.txt' }
     }
     firmware = artifact 'edge_agent.bin' {
@@ -89,9 +89,10 @@ model {
   build_support.lua_module_builder -[builds]-> build_support.skill_builder '先生成 builtin_lua_modules Skill，再同步打包'
   build_support.skill_builder -[builds]-> build.system_stage '3. 同步 /skills'
   build_support.lua_module_builder -[builds]-> build.system_stage '3. 同步 builtin/lib 与模块 fs_image；冲突报错'
-  build.system_stage -[builds]-> build.system_image 'FATFS 打包'
+  build.system_stage -[builds]-> build.system_image 'Mosaico 使用 LittleFS，其他板使用 FATFS'
   build.data_sources -[builds]-> build.data_stage '独立复制 DATA seed'
   build.data_stage -[builds]-> build.data_image 'FATFS 打包'
   build.system_image -[builds]-> esp.storage.system '固件 SYSTEM 挂载 /system'
   build.data_image -[builds]-> esp.storage.data 'flash DATA 的初始种子；运行时也可选 SD'
+  build.data_sources -[builds]-> build.system_stage 'Mosaico 随 SYSTEM 打包 DATA 恢复种子'
 }

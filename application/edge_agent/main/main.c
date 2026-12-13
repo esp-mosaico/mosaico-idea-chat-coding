@@ -303,6 +303,12 @@ __attribute__((weak)) void edge_agent_board_start(void)
 {
 }
 
+/* Boards with a recovery firmware can handle a failed filesystem startup. */
+__attribute__((weak)) void edge_agent_board_storage_failed(esp_err_t error)
+{
+    ESP_ERROR_CHECK(error);
+}
+
 void app_main(void)
 {
     edge_agent_board_start();
@@ -337,7 +343,11 @@ void app_main(void)
     ESP_ERROR_CHECK(claw_hw_registry_create(&s_hw_registry));
     ESP_ERROR_CHECK(claw_hw_board_init(s_hw_registry));
     ESP_ERROR_CHECK(esp_board_manager_init());
-    ESP_ERROR_CHECK(app_fs_init());
+    esp_err_t storage_err = app_fs_init();
+    if (storage_err != ESP_OK) {
+        edge_agent_board_storage_failed(storage_err);
+        return;
+    }
 
     /* Publish the resolved storage roots so any component can compose paths
      * without knowing whether data lives on flash or an SD card. */

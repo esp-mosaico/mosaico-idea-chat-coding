@@ -18,6 +18,16 @@ ESP-Mosaico is an **ESP32-S31** development board. The hardware revision is stor
 
 There is no onboard camera or SD card. A camera module can be connected through the left expansion slot.
 
+Run `python3 mosaico.py setup` from this board directory to install or update
+the pinned BSP and host tools.
+
+Claw mounts the system image as read-only LittleFS and stores writable files in
+`/nand/claw` on the SPI NAND LittleFS volume provisioned by Vibe Mode. Storage
+reset clears the Claw directory and restores the built-in defaults. When updating
+from a FATFS build, use an Iris System Update bundle with the new partition table
+and system image. Claw starts with the NAND directory and its default files on
+the first upgrade from FATFS.
+
 The product cell is rated 3.7 V nominal / 65 mAh. Application gauge startup
 preserves learned FCC when the stored design capacity matches. The BQ27220
 driver is resolved through the BSP and used without a build-local source
@@ -41,9 +51,9 @@ All I2C addresses below are 7-bit addresses.
 | BMI270 | I2C `0x69`, INT 2 |
 | BMM150 | I2C `0x11` and `0x12`, shared INT 2 |
 | BQ27220 | I2C `0x55` |
-| LCD QSPI (SPI2) | CS 50, D0 36, D1 51, D2 35, D3 9, TE 43 |
+| LCD QSPI (SPI3) | CS 50, D0 36, D1 51, D2 35, D3 9, TE 43 |
 | LCD clock / reset | v1.0: SCLK 44, RST 42; v1.1/v1.2: SCLK 42, RST 44 |
-| SPI NAND (SPI3) | CLK 20, MOSI 21, MISO 22, CS 23, HOLD 24, WP 25 |
+| SPI NAND (SPI2, 40 MHz) | CLK 20, MOSI 21, MISO 22, CS 23, HOLD 24, WP 25 |
 | Buttons / motor | AI 7 and BOOT 61 (active-low); motor 8 (active-high) |
 | Power control | 3.3 V rail 60 (active-low), shutdown 57 (open-drain, active-low); v1.0 codec rail 56 (active-high) |
 | Status LED | v1.0 only: GPIO3, active-low |

@@ -32,7 +32,7 @@ views {
     build_support.lua_module_builder -> build_support.skill_builder '生成文档 Skill'
     build_support.skill_builder -> build.system_stage '3. 同步 Skills'
     build_support.lua_module_builder -> build.system_stage '3. 同步模块资源'
-    build.system_stage -> build.system_image 'FATFS 打包'
+    build.system_stage -> build.system_image 'Mosaico 使用 LittleFS，其他板使用 FATFS'
 
     include build.system_sources with { title '应用 SYSTEM'; description ''; technology ''; navigateTo storage }
     include build.board_overlay with { title '板级覆盖'; description ''; technology '' }

@@ -31,6 +31,12 @@ void edge_agent_board_start(void)
     iris_ota_support_start();
 }
 
+void edge_agent_board_storage_failed(esp_err_t error)
+{
+    ESP_LOGE(TAG, "Claw storage unavailable: %s. Returning to Vibe Mode", esp_err_to_name(error));
+    ESP_ERROR_CHECK_WITHOUT_ABORT(iris_ota_support_enter_recovery());
+}
+
 /* I2S installs its DMA interrupts on the core calling the driver. Board
  * Manager owns the configuration and handle until this synchronous call returns. */
 typedef struct {

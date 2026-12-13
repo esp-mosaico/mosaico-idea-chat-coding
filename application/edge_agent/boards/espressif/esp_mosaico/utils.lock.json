@@ -1,4 +1,8 @@
 {
   "url": "https://github.com/esp-mosaico/esp-mosaico-utils.git",
-  "commit": "c5688aec14fa943ecd3813338cf9b7030dc03734"
+  "commit": "c5688aec14fa943ecd3813338cf9b7030dc03734",
+  "bsp": {
+    "url": "https://github.com/esp-mosaico/esp-mosaico-bsp.git",
+    "commit": "6077c56952df6faa41f6625a05714333d253275f"
+  }
 }

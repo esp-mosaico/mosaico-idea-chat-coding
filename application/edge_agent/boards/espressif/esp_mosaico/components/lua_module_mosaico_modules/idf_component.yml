@@ -7,6 +7,4 @@ targets:
 
 dependencies:
   mosaico_module_mgr:
-    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
-    version: "ee49819"
-    path: components/mosaico_module_mgr
+    path: ../../.deps/esp-mosaico-bsp/components/mosaico_module_mgr

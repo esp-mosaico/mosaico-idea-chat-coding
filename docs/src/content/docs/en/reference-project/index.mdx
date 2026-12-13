@@ -24,7 +24,7 @@ docs/                                  # paired English/Chinese site
 pages/architecture/                    # LikeC4 models and local viewer
 ```
 
-SYSTEM mounts at `/system` and contains built-in libraries, generated Skill documentation, baked Apps/Skills, board data overlays, and recovery seeds. DATA is flash storage or the selected SD-card mount. Use `claw_paths` in C and `storage.get_root_dir()` in Lua.
+SYSTEM mounts at `/system` and contains built-in libraries, generated Skill documentation, baked Apps/Skills, board data overlays, and recovery seeds. On ESP-Mosaico, SYSTEM is read-only LittleFS and DATA is on external SPI NAND. Other boards use FATFS on flash or a selected SD card for DATA. Use `claw_paths` in C and `storage.get_root_dir()` in Lua.
 
 Writable Agent state, history, memory, user Apps/Skills/scripts, router rules, scheduler definitions, and inbox attachments belong to DATA. Result references are temporary runtime-owned files with quotas and expiry. Native configuration and runtime checkpoints also use NVS.
 
