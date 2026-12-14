@@ -76,7 +76,7 @@ return receipt -- {status="accepted", event_id=...}
 
 ## Agent 阶段与定时调度
 
-Agent 桥为已完成工具调用发布 `agent_stage`，为生命周期／usage 发布 `agent_event`。可添加显式 Lua 规则处理它们。完整助手输出、错误和输入请求文本通过 `out_message` 发送，部分 token 保留在内部。
+Agent 桥为工具回执和结果发布 `agent_stage`。载荷中的 `background=true` 表示工具仍在后台执行，收到 `background=false` 时再按 `ok` 判断执行是否成功。生命周期和用量事件使用 `agent_event`。可添加显式 Lua 规则处理它们。完整助手输出、错误和输入请求文本通过 `out_message` 发送，部分 token 保留在内部。
 
 `require("scheduler")` 管理原生计划，触发发布 `source="scheduler"` 事件。触发回执表示入队；固件保持 `running`，直到 Router 动作完成后才更新次数、成功时间或错误。`agent_input` 完成仅表示 actor 接纳；`im_send` 完成表示后端返回。重启后的不确定运行记为错误，不自动重放。
 

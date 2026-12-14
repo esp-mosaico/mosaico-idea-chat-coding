@@ -1033,7 +1033,10 @@ fn write_iteration_event(event: IterationEvent) -> Result<ClawAgentEvent, CabiEr
                 tool_result: ClawAgentToolResultEvent {
                     call: tool_call_event(&call)?,
                     ok: output.ok,
-                    background: output.content.starts_with(DETACHED_ACCEPTED_PREFIX),
+                    background: output.content.starts_with(DETACHED_ACCEPTED_PREFIX)
+                        || (output.ok
+                            && output.content.len() <= TOOL_RESULT_PREVIEW_BYTES
+                            && crate::lua_tools::background_receipt(&call.name, &output.content)),
                     summary: tool_result_preview(&output.content)?,
                 },
             },

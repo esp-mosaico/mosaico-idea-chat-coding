@@ -270,6 +270,9 @@ static void discovery(claw_xiaozhi_handle_t s, xz_transport_t net, const char *p
     assert(member(member(ask, "properties"), "claw_session_id") && cJSON_GetArraySize(member(ask, "required")) == 1);
     const cJSON *sessions = member(tool(list, XZ_AGENT_SESSIONS), "inputSchema");
     assert(cJSON_GetArraySize(member(member(member(sessions, "properties"), "action"), "enum")) == 3);
+    const cJSON *exec = member(tool(list, XZ_LUA_EXEC), "inputSchema");
+    assert(member(member(exec, "properties"), "yield_time_ms") && !member(member(exec, "properties"), "code"));
+    assert(tool(list, XZ_LUA_RUN) && tool(list, XZ_LUA_JOBS) && tool(list, XZ_LUA_STOP));
     const cJSON *run = tool(list, XZ_RUN_LUA);
     const char *desc = xz_string(run, "description");
     assert(strstr(desc, "get_lua_result"));
@@ -287,7 +290,7 @@ static void discovery(claw_xiaozhi_handle_t s, xz_transport_t net, const char *p
     cJSON_Delete(idle);
 }
 
-static cJSON *call(xz_tools_t t, xz_transport_t net, int id, const char *name, const char *args)
+static void begin_call(xz_tools_t t, xz_transport_t net, int id, const char *name, const char *args)
 {
     cJSON_Delete(net->reply);
     net->reply = NULL;
@@ -300,7 +303,12 @@ static cJSON *call(xz_tools_t t, xz_transport_t net, int id, const char *name, c
     assert(cJSON_AddItemToObject(params, "arguments", cJSON_Parse(args)));
     assert(xz_tools_message(t, net, "voice", rpc) == ESP_OK);
     cJSON_Delete(rpc);
-    if (!strcmp(name, XZ_RUN_LUA)) {
+}
+
+static cJSON *call(xz_tools_t t, xz_transport_t net, int id, const char *name, const char *args)
+{
+    begin_call(t, net, id, name, args);
+    if (!strcmp(name, XZ_RUN_LUA) || !strcmp(name, XZ_LUA_RUN)) {
         assert(net->reply);
     }
     while (!net->reply) {
@@ -315,7 +323,12 @@ static cJSON *call(xz_tools_t t, xz_transport_t net, int id, const char *name, c
 static const char *answer(const cJSON *rpc)
 {
     const cJSON *body = member(rpc, "result");
-    assert(cJSON_IsFalse(member(body, "isError")));
+    if (!cJSON_IsFalse(member(body, "isError"))) {
+        char *error = cJSON_PrintUnformatted(rpc);
+        fprintf(stderr, "Unexpected MCP response %s\n", error);
+        cJSON_free(error);
+        abort();
+    }
     return xz_string(cJSON_GetArrayItem(member(body, "content"), 0), "text");
 }
 
@@ -524,7 +537,7 @@ static int background(claw_xiaozhi_handle_t s, xz_tools_t t, xz_transport_t net,
 {
     atomic_store(&s->agent->wait, true);
     int id = receipt(call(t, net, rpc, XZ_ASK_AGENT, "{\"text\":\"private result\"}"), "running");
-    assert(!xz_agent_take_hint(s, "voice"));
+    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
     atomic_store(&s->agent->wait, false);
     wait_task(s, XZ_AGENT, id, XZ_TASK_DONE);
     return id;
@@ -547,7 +560,7 @@ static void hints(claw_xiaozhi_handle_t s, xz_transport_t net)
     xz_chat_begin(s, "request");
     int id = background(s, t, net, 1);
     xz_chat_reply(s, "working");
-    assert(!xz_agent_take_hint(s, "different"));
+    assert(!xz_task_take_hint(s, XZ_AGENT, "different"));
     send_hint(t, net);
     char hint[48];
     assert(s->status.agent_hint_id == (uint32_t)id && !s->status.agent_hint_read);
@@ -567,29 +580,29 @@ static void hints(claw_xiaozhi_handle_t s, xz_transport_t net)
     assert(!*s->chat->turns[1].user && !strcmp(s->chat->turns[1].reply, "result"));
     assert(!xz_tools_hint_echo(t, "user request"));
     xz_tools_on_listen(t);
-    assert(!xz_agent_take_hint(s, "voice"));
+    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
 
     id = background(s, t, net, 5);
     net->drop = true;
     send_hint(t, net);
     net->drop = false;
-    assert(!xz_agent_take_hint(s, "voice"));
+    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
     assert(receipt(call(t, net, 6, XZ_GET_AGENT, "{}"), "done") == id);
 
     id = background(s, t, net, 7);
     assert(receipt(call(t, net, 8, XZ_GET_AGENT, "{}"), "done") == id);
-    assert(!xz_agent_take_hint(s, "voice"));
+    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
 
     id = background(s, t, net, 9);
-    host_advance_time(XZ_AGENT_HINT_MS * 1000LL);
-    assert(!xz_agent_take_hint(s, "voice"));
+    host_advance_time(XZ_TASK_HINT_MS * 1000LL);
+    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
     assert(receipt(call(t, net, 10, XZ_GET_AGENT, "{}"), "done") == id);
 
     id = background(s, t, net, 11);
     xz_tools_close(t);
     s->running = false;
     assert(claw_xiaozhi_start_conversation(s) == ESP_OK && xz_tools_open(s, &t) == ESP_OK);
-    assert(!xz_agent_take_hint(s, "voice"));
+    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
     assert(receipt(call(t, net, 1, XZ_GET_AGENT, "{}"), "done") == id);
     assert(!s->status.agent_hint_id && !s->status.agent_hint_read);
 
@@ -600,14 +613,14 @@ static void hints(claw_xiaozhi_handle_t s, xz_transport_t net)
     assert(receipt(call(t, net, 3, XZ_CANCEL_AGENT, args), "cancelling") == id);
     atomic_store(&s->agent->wait, false);
     wait_task(s, XZ_AGENT, id, XZ_TASK_CANCELLED);
-    assert(!xz_agent_take_hint(s, "voice"));
+    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
 
     atomic_store(&s->agent->wait, true);
     id = receipt(call(t, net, 4, XZ_ASK_AGENT, "{\"text\":\"fail\"}"), "running");
     atomic_store(&s->agent->wait, false);
     wait_task(s, XZ_AGENT, id, XZ_TASK_FAILED);
     send_hint(t, net);
-    assert(!xz_agent_take_hint(s, "voice"));
+    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
     snprintf(args, sizeof(args), "{\"task_id\":%d}", id);
     rpc = call(t, net, 5, XZ_GET_AGENT, args);
     assert(cJSON_IsTrue(member(member(rpc, "result"), "isError")));
@@ -630,6 +643,98 @@ static void failures(claw_xiaozhi_handle_t s, xz_tools_t t, xz_transport_t net, 
         assert(!strcmp(xz_string(body, "status"), "failed") && xz_string(body, "error") && !member(body, "result"));
         cJSON_Delete(body);
     }
+}
+
+static void adaptive_lua(claw_xiaozhi_handle_t s, xz_transport_t net, const char *gate)
+{
+    xz_tools_t t;
+    assert(claw_xiaozhi_start_conversation(s) == ESP_OK && xz_tools_open(s, &t) == ESP_OK);
+    const char *bad[] = {
+        "{\"script\":\"echo\",\"code\":\"return true\"}",
+        "{\"script\":\"echo\",\"args\":{\"n\":1},\"path\":\"/system/test.lua\"}",
+        "{\"script\":\"echo\",\"args\":{\"n\":1},\"timeout_ms\":0}",
+        "{\"script\":\"echo\",\"args\":{\"n\":1},\"timeout_ms\":120001}",
+        "{\"script\":\"echo\",\"args\":{\"n\":1},\"yield_time_ms\":-1}",
+        "{\"script\":\"legacy\",\"yield_time_ms\":1}"
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        assert(member(call(t, net, 10, XZ_LUA_EXEC, bad[i]), "error"));
+    }
+    assert(member(call(t, net, 11, XZ_LUA_RUN, "{\"script\":\"legacy\"}"), "error"));
+    assert(!s->status.lua_calls);
+
+    cJSON *body = cJSON_Parse(answer(call(t, net, 12, XZ_LUA_EXEC, "{\"script\":\"echo\",\"args\":{\"n\":4},\"yield_time_ms\":0}")));
+    assert(!strcmp(xz_string(body, "status"), "done") && member(body, "value")->valueint == 4);
+    cJSON_Delete(body);
+    assert(!xz_task_take_hint(s, XZ_LUA, "voice"));
+
+    char source[512];
+    snprintf(source, sizeof(source), "print('started'); while true do local f=io.open('%s','r'); if f then f:close(); break end end; return 42", gate);
+    uint32_t revision;
+    xz_parameters_t fields = {.async = true};
+    assert(xz_script_publish(s, "delayed", "wait for file", source, WAIT_MS, &fields, &revision) == ESP_OK);
+    const char *args = "{\"script\":\"delayed\",\"yield_time_ms\":1}";
+    body = cJSON_Parse(answer(call(t, net, 13, XZ_LUA_EXEC, args)));
+    assert(!strcmp(xz_string(body, "status"), "running") && cJSON_IsTrue(member(body, "accepted")));
+    int task = member(body, "task_id")->valueint;
+    char job[sizeof(claw_lua_job_id_t)], query[128];
+    assert(strlcpy(job, xz_string(body, "job_id"), sizeof(job)) == sizeof(job) - 1);
+    cJSON_Delete(body);
+    assert(receipt(call(t, net, 13, XZ_LUA_EXEC, args), "running") == task && s->status.lua_calls == 2);
+    assert(strstr(answer(call(t, net, 14, XZ_LUA_JOBS, "{\"action\":\"list\"}")), job));
+    snprintf(query, sizeof(query), "{\"action\":\"get\",\"job_id\":\"%s\"}", job);
+    assert(receipt(call(t, net, 15, XZ_LUA_JOBS, query), "running") == task);
+    FILE *file = fopen(gate, "w");
+    assert(file && !fclose(file));
+    wait_task(s, XZ_LUA, task, XZ_TASK_DONE);
+    assert(!xz_task_take_hint(s, XZ_LUA, "other"));
+    send_hint(t, net);
+    char hint[48];
+    snprintf(hint, sizeof(hint), XZ_LUA_HINT " %d", task);
+    assert(!strcmp(xz_string(net->reply, "text"), hint) && xz_tools_hint_echo(t, hint));
+    assert(cJSON_IsTrue(member(member(call(t, net, 16, XZ_GET_AGENT, "{}"), "result"), "isError")));
+    assert(receipt(call(t, net, 17, XZ_GET_LUA, "{}"), "done") == task);
+    xz_tools_on_listen(t);
+    assert(!xz_task_take_hint(s, XZ_LUA, "voice"));
+    body = cJSON_Parse(answer(call(t, net, 18, XZ_LUA_JOBS, query)));
+    assert(member(body, "value")->valueint == 42);
+    cJSON_Delete(body);
+    snprintf(query, sizeof(query), "{\"action\":\"tail\",\"job_id\":\"%s\",\"since_seq\":\"0\"}", job);
+    assert(strstr(answer(call(t, net, 19, XZ_LUA_JOBS, query)), "started"));
+    assert(remove(gate) == 0);
+    assert(xz_script_unpublish(s, "delayed") == ESP_OK);
+
+    const char *wait = "{\"script\":\"echo\",\"args\":{\"n\":1,\"wait\":true}}";
+    body = cJSON_Parse(answer(call(t, net, 20, XZ_LUA_RUN, wait)));
+    task = member(body, "task_id")->valueint;
+    snprintf(query, sizeof(query), "{\"job_id\":\"%s\"}", xz_string(body, "job_id"));
+    cJSON_Delete(body);
+    assert(receipt(call(t, net, 21, XZ_LUA_STOP, query), "stopping") == task);
+    wait_task(s, XZ_LUA, task, XZ_TASK_CANCELLED);
+    assert(!xz_task_take_hint(s, XZ_LUA, "voice"));
+
+    // Waiting for a receipt must never restart the script or extend its deadline.
+    begin_call(t, net, 22, "echo", "{\"n\":1,\"wait\":true}");
+    assert(!net->reply);
+    host_advance_time(2000 * 1000LL);
+    assert(xz_tools_poll(t, net) == ESP_OK && !net->reply);
+    host_advance_time(1100 * 1000LL);
+    assert(xz_tools_poll(t, net) == ESP_OK && net->reply);
+    task = receipt(member(net->reply, "payload"), "running");
+    host_advance_time((XZ_TOOL_TIMEOUT_MS - 3000) * 1000LL);
+    wait_task(s, XZ_LUA, task, XZ_TASK_TIMEOUT);
+    assert(receipt(call(t, net, 23, XZ_GET_LUA, "{}"), "timeout") == task);
+    assert(!xz_task_take_hint(s, XZ_LUA, "voice"));
+    cJSON *failed = call(t, net, 24, XZ_LUA_EXEC, "{\"script\":\"echo\",\"args\":{\"n\":-1}}");
+    assert(cJSON_IsTrue(member(member(failed, "result"), "isError")));
+
+    // Explicit synchronous calls remain owned by the conversation until completion.
+    begin_call(t, net, 25, XZ_LUA_EXEC, "{\"script\":\"echo\",\"args\":{\"n\":1,\"wait\":true},\"yield_time_ms\":0}");
+    host_advance_time(3100 * 1000LL);
+    assert(xz_tools_poll(t, net) == ESP_OK && !net->reply);
+    xz_tools_close(t);
+    wait_task(s, XZ_DIRECT, 0, XZ_TASK_CANCELLED);
+    s->running = false;
 }
 
 static void conversation(claw_xiaozhi_handle_t s, xz_transport_t net)
@@ -655,7 +760,7 @@ static void conversation(claw_xiaozhi_handle_t s, xz_transport_t net)
     cJSON *hello = cJSON_Parse(answer(call(t, net, 5, XZ_ASK_AGENT, "{\"text\":\"hello\"}")));
     assert(!strcmp(xz_string(hello, "result"), "hello") && member(hello, "claw_session_id")->valueint == 1);
     cJSON_Delete(hello);
-    assert(!xz_agent_take_hint(s, "voice"));
+    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
     assert(!strcmp(answer(call(t, net, 6, "legacy", "{\"n\":42}")), "42"));
     xz_tools_close(t);
     s->running = false;
@@ -949,6 +1054,7 @@ int main(int argc, char **argv)
     discovery(s, &net, path);
     quiet_window();
     hints(s, &net);
+    adaptive_lua(s, &net, draft);
     conversation(s, &net);
     session_flow(s, &net);
     published_scripts(s, &net, draft);
@@ -985,6 +1091,7 @@ int main(int argc, char **argv)
     xz_script_release(restored);
     assert(claw_lua_runtime_start(lua) == ESP_OK);
     xz_tools_t tools;
+    s->enabled = true;
     assert(xz_tools_open(s, &tools) == ESP_OK);
     assert(!strcmp(answer(call(tools, &net, 1, "echo", "{\"n\":21}")), "21"));
     assert(member(call(tools, &net, 2, "echo", "{}"), "error"));
@@ -994,6 +1101,7 @@ int main(int argc, char **argv)
     snprintf(apps_dir, sizeof(apps_dir), "%s/apps", argv[1]);
     assert(mkdir(apps_dir, 0700) == 0);
     desktop_flow(s, &net, apps_dir);
+    assert(claw_xiaozhi_stop(s, WAIT_MS) == ESP_OK);
     assert(claw_lua_runtime_stop(lua, WAIT_MS) == ESP_OK);
     assert(claw_im_gateway_stop(cfg.gateway, WAIT_MS) == ESP_OK);
     assert(claw_xiaozhi_delete(s) == ESP_OK);

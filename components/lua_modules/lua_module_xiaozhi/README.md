@@ -42,17 +42,21 @@ The desktop service starts the installed entry with its manifest arguments. The 
 
 ## Lua tools
 
-Xiaozhi can discover tools while MQTT is idle and call them during a conversation. Calling a script by its registered tool name waits for its JSON result. Ending the conversation cancels an unfinished direct call. The built-in `read_device_status` reports the chip, firmware, reset reason and uptime. Its optional boolean `include_memory` defaults to `false`.
+Xiaozhi can discover tools while MQTT is idle and call them during a conversation. Calling a script by its registered name returns the JSON value directly when it finishes during the foreground wait. A script published with `async=true` may return a running receipt instead. Ending the conversation cancels a call that is still in the foreground. The built-in `read_device_status` reports the chip, firmware, reset reason and uptime. Its optional boolean `include_memory` defaults to `false`.
 
 | Device MCP tool | Inputs and behavior |
 | --- | --- |
+| `lua_exec` | Takes a registered `script` and optional `args`. For `async=true` the foreground wait defaults to 3000 ms. Set `yield_time_ms=0` to wait for completion. Other scripts always wait. Returns a job snapshot with `value` on success or a running receipt with `job_id` and `task_id`. |
+| `lua_run` | Takes an `async=true` script and optional `args`. Returns a receipt immediately. Both launch tools accept a positive `timeout_ms` up to the registered limit. |
+| `lua_jobs` | Use `action="list"` for retained voice jobs, `"get"` or `"tail"` with a string `job_id` for a snapshot or logs. Logs require a retained runtime record. Optional `since_seq` is a decimal string and `max_bytes` is 1..1024. |
+| `lua_stop` | Requests cancellation by string `job_id`. Check the returned status. |
 | `run_lua_async` | Takes a registered `script` name and an optional `args` object. Returns `task_id`, `script` and `status` immediately. A `running` receipt confirms acceptance. |
 | `get_lua_result` | Takes an optional integer `task_id`. Omit it to check the latest Lua task. A `done` receipt includes the script's JSON value in `result`. Failed tasks include an `error` message. |
 | `cancel_lua_task` | Requires a Lua `task_id`. Cancellation is cooperative. Check again if the status is `cancelling`. Prior side effects cannot be undone. |
 
 For example, Xiaozhi can call `run_lua_async` with `{"script":"read_device_status","args":{"include_memory":true}}`. Each eligible script advertises background support and its inputs in its own tool declaration. The device accepts only listed names. It never takes a script path or source code from this tool.
 
-One background Lua task can run alongside an Agent task and direct calls, subject to runtime capacity. It survives the end of the conversation or a lost connection. Check its status before resubmitting. The newest four Lua tasks remain in memory across conversations. Terminal states are `done`, `failed`, `timeout` and `cancelled`. Keep the serialized result within 4095 bytes and the runtime inline limit. A result too large to deliver can fail after the script has already performed its actions.
+One background Lua task can run alongside an Agent task and one foreground call, subject to runtime capacity. If the background slot is occupied, a foreground call continues waiting until it finishes or can yield. A second immediate background request returns busy. An accepted background task survives the end of the conversation or a lost connection. Check its status before resubmitting. The newest four background Lua tasks and the latest foreground call remain in memory across conversations. Terminal states are `done`, `failed`, `timeout` and `stopped`. The older tools that use `task_id` report `cancelling` and `cancelled` for `stopping` and `stopped`. Keep the serialized result within 4095 bytes and the runtime inline limit. A result too large to deliver can fail after the script has already performed its actions.
 
 ### Publish a script for Xiaozhi
 
@@ -80,7 +84,7 @@ return require("xiaozhi").publish_script({
 })
 ```
 
-Set `async=true` to enable `run_lua_async`. With the example inputs, the receipt contains `direct_call={name="countdown",arguments={seconds=10}}` and `async_call={name="run_lua_async",arguments={script="countdown",args={seconds=10}}}`. Omit `arguments` to publish without preparing specific inputs. Xiaozhi can then submit `{"script":"countdown","args":{"seconds":10}}`. Only the nested object becomes Lua's global `args`. The direct tool takes `{"seconds":10}`. A connected client can refresh its catalogue on a tool-list change notification. For a newly published asynchronous script, `run_lua_async` accepts its registered name immediately, including on a cached connection.
+Set `async=true` to allow foreground calls to yield and enable `lua_run` and `run_lua_async`. With the example inputs, the receipt contains `direct_call={name="countdown",arguments={seconds=10}}` and `async_call={name="run_lua_async",arguments={script="countdown",args={seconds=10}}}`. Omit `arguments` to publish without preparing specific inputs. Xiaozhi can then submit `{"script":"countdown","args":{"seconds":10}}`. Only the nested object becomes Lua's global `args`. The direct tool takes `{"seconds":10}`. A connected client can refresh its catalogue on a tool-list change notification. For a newly published asynchronous script, `run_lua_async` accepts its registered name immediately, including on a cached connection.
 
 - Declare up to six named inputs with `type`, `description` and optional `required=true`. Supported types are `string`, `boolean`, `integer` (signed 32-bit), `number`, `object` and `array`. Describe defaults, units and ranges. Apply defaults and validate ranges and nested values in the script.
 - Declared inputs are checked on both call paths. Missing required inputs, wrong types, unknown keys and duplicate keys are rejected before execution. With `async=true` and no declarations the script accepts no inputs. For `register_script`, omitting both `async` and `parameters` preserves the original direct call and its untyped arguments.
@@ -106,9 +110,9 @@ Task receipts include `claw_session_id`, `title`, `task_id`, `status` and `resul
 
 Everyone using the device shares the selected session. Voice can use public Web and IM sessions in the catalog and returns their names and delegated results to the configured Xiaozhi server. Each persistent session keeps its original source. Voice turns reply to their own task. Web continuations of a voice session reply in Web.
 
-After sending a `running` receipt, the device can prompt Xiaozhi to read the result of the latest Agent task. It waits for `done` or `failed`, playback to finish, and 1.2 seconds of quiet microphone input. Within 60 seconds of accepting the task, it attempts one `listen` message with `state="detect"` and `text="agent done N"` in the original voice session. The prompt carries only the task number. A terminal lookup, cancellation, a newer Agent task or the end of the session suppresses the prompt.
+After a `running` receipt, the device may prompt Xiaozhi to read the result of the latest Agent task or a retained Lua task. It waits for playback to finish and 1.2 seconds of quiet microphone input. Within 60 seconds of completion, failure or timeout, it attempts one `listen` message with `state="detect"` and `text="agent done N"` or `text="lua done N"` in the original conversation. A terminal lookup, cancellation or the end of the conversation suppresses the prompt. Only the latest Agent request can trigger an Agent prompt.
 
-The device accepts only `get_agent_result` for that number during the prompt turn. A new user utterance takes precedence. Automatic speech depends on the server accepting the prompt and the model calling the tool. If you hear no result, ask Xiaozhi to check the task or read it on the chat page. Background Lua tasks do not send prompts.
+During the prompt turn the device accepts only the corresponding `get_agent_result` or `get_lua_result` for that number. A new user utterance takes precedence. Automatic speech depends on the server accepting the prompt and the model calling the tool. If you hear no result, ask Xiaozhi to check the task or read it on the chat page.
 
 In `xiaozhi.status()` and the `xiaozhi` object in `GET /api/status`, `agent_hint_id` is the most recent task number sent as a prompt in this conversation, or zero. `agent_hint_read` becomes true when the device answers a matching lookup during the prompt turn. Playback is tracked separately by `played_frames`. These fields reset when a new conversation starts.
 

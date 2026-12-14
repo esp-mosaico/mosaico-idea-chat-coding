@@ -71,10 +71,12 @@ pub(crate) type ResolveRoute =
     unsafe extern "C" fn(*mut c_void, u32, u32, RouteCallback, *mut c_void) -> c_int;
 
 extern "C" {
-    pub(crate) fn claw_lua_runtime_submit(
+    pub(crate) fn claw_lua_runtime_submit_tool(
         runtime: *mut c_void,
         request: *const LuaRequest,
         context: *const ExecutionContext,
+        yield_time_ms: *const u32,
+        wait_ms: *mut u32,
         job_id: *mut c_char,
     ) -> c_int;
     pub(crate) fn claw_lua_runtime_get(

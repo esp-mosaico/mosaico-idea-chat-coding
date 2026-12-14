@@ -76,7 +76,7 @@ Defaults: 16 queued events, 5 s per script (`timeout_ms` up to 30 s), 35 s per e
 
 ## Agent stages and schedules
 
-The Agent bridge emits `agent_stage` for completed tool calls and `agent_event` for lifecycle/usage events. Add explicit Lua rules to react to them. Completed assistant/error/input-request text is sent through `out_message`; partial tokens remain internal.
+The Agent bridge emits `agent_stage` for tool receipts and results. A payload with `background=true` means work is still running. When `background=false`, check `ok` for success or failure. Lifecycle and usage events use `agent_event`. Add explicit Lua rules to react to them. Completed assistant/error/input-request text is sent through `out_message`; partial tokens remain internal.
 
 `require("scheduler")` manages native schedules publishing `source="scheduler"` events. Trigger receipts mean admission; firmware state stays `running` until Router actions finish, then updates counts, success time or error. `agent_input` completion means actor acceptance; `im_send` completion means backend return. An uncertain in-flight operation becomes an error after restart without automatic replay.
 

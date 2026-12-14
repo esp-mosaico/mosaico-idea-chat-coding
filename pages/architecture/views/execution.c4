@@ -24,7 +24,7 @@ views {
   dynamic view tool_execution {
     variant sequence
     title '细节 · 一次工具调用'
-    description '仅在模型请求工具时发生。固件工具调用 Lua；脚本结果返回 Agent 后继续推理。普通 IM 转发不走这条路径。'
+    description 'lua_exec 限时等待，超过等待时间后保留原 Job，完成回调让 Agent 继续推理。小智委派由外层等待，避免重复通知。'
     order 23
 
     esp.rust.core -> llm '请求推理'

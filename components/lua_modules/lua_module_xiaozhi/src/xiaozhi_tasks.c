@@ -26,12 +26,12 @@ struct xz_task {
     cJSON *rpc_id;
     char *prompt;
     SemaphoreHandle_t wake, stopped;
-    claw_lua_job_id_t lua_job;
+    int64_t completed_us;
     uint32_t target, turn;
     agent_host_input_control_t input;
     char *routed_text;
     char output_id[sizeof(((claw_event_t *)0)->event_id)];
-    bool active, detached, ended, delivered, submitting;
+    bool active, ended, delivered, submitting;
     esp_err_t delivery_error;
     bool hint_pending;
     xz_task_result_t result;
@@ -41,6 +41,18 @@ const char *xz_task_phase_name(xz_task_phase_t phase)
 {
     static const char *const names[] = {"running", "cancelling", "done", "failed", "timeout", "cancelled", "busy"};
     return names[phase];
+}
+
+// The legacy voice task API uses cancelling/cancelled for both Lua and Agent.
+const char *xz_lua_status_name(xz_task_phase_t phase)
+{
+    if (phase == XZ_TASK_CANCELLING) {
+        return claw_lua_job_status_name(CLAW_LUA_JOB_STOPPING);
+    }
+    if (phase == XZ_TASK_CANCELLED) {
+        return claw_lua_job_status_name(CLAW_LUA_JOB_STOPPED);
+    }
+    return xz_task_phase_name(phase);
 }
 
 static void fail(xz_task_t j, const char *reason)
@@ -298,6 +310,7 @@ static void agent_worker(void *arg)
         j->result.text[0] = 0;
     }
     j->result.request_id = 0;
+    j->completed_us = esp_timer_get_time();
     j->active = false;
     xSemaphoreGive(j->stopped);
     xSemaphoreGive(s->mutex);
@@ -319,7 +332,7 @@ static void dispose(xz_task_t j)
     }
 }
 
-xz_task_phase_t xz_lua_result(const claw_lua_job_snapshot_t *snap, esp_err_t err, char text[XZ_TOOL_RESULT_BYTES])
+static xz_task_phase_t xz_lua_result(const claw_lua_job_snapshot_t *snap, esp_err_t err, char text[XZ_TOOL_RESULT_BYTES])
 {
     if (err != ESP_OK) {
         strlcpy(text, esp_err_to_name(err), XZ_TOOL_RESULT_BYTES);
@@ -358,6 +371,7 @@ static void lua_finished(const char *id, claw_lua_job_status_t status, void *arg
     claw_lua_runtime_snapshot_free(&snap);
     xSemaphoreTake(s->mutex, portMAX_DELAY);
     j->result.phase = phase;
+    j->completed_us = esp_timer_get_time();
     j->active = false;
     xSemaphoreGive(j->stopped);
     xSemaphoreGive(s->mutex);
@@ -377,21 +391,50 @@ static esp_err_t start_agent(xz_task_t j, const char *prompt)
     return ESP_OK;
 }
 
+static void retain_task(xz_task_t *jobs, xz_task_t job, size_t keep)
+{
+    dispose(jobs[keep - 1]);
+    memmove(&jobs[1], jobs, (keep - 1) * sizeof(jobs[0]));
+    jobs[0] = job;
+}
+
+// The voice worker owns the pending RPC. Transfer its original job, including
+// its callback context, only when the single background slot is free.
+bool xz_lua_try_yield(claw_xiaozhi_handle_t s, uint32_t id)
+{
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    xz_task_t j = s->jobs[XZ_DIRECT][0];
+    xz_task_t previous = s->jobs[XZ_LUA][0];
+    bool ready = j && j->result.id == id && j->active && j->result.phase == XZ_TASK_RUNNING &&
+                 (!previous || !previous->active);
+    if (ready) {
+        s->jobs[XZ_DIRECT][0] = NULL;
+        retain_task(s->jobs[XZ_LUA], j, XZ_TASK_HISTORY);
+    }
+    xSemaphoreGive(s->mutex);
+    return ready;
+}
+
 static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc,
-                              const xz_script_t *script, const char *source, const char *input, uint32_t target, uint32_t *id)
+                              const xz_lua_call_t *lua, const char *input, uint32_t target, uint32_t *id)
 {
     if (s->draining || !s->enabled || atomic_load(&s->ending) || s->last_task_id == INT32_MAX) {
         return ESP_ERR_INVALID_STATE;
     }
-    xz_task_t *jobs = s->jobs[script ? XZ_LUA : XZ_AGENT];
-    for (size_t i = 0; i < XZ_TASK_HISTORY && jobs[i]; ++i) {
-        xz_task_t j = jobs[i];
-        if (j->ctx.session_id == s->status.generation && !strcmp(j->rpc_session, session) && xz_same_id(j->rpc_id, rpc)) {
-            if (target != j->target) {
-                return ESP_ERR_INVALID_ARG;
+    const xz_script_t *script = lua ? lua->script : NULL;
+    xz_task_kind_t kind = !script ? XZ_AGENT : lua->background ? XZ_LUA : XZ_DIRECT;
+    xz_task_t *jobs = s->jobs[kind];
+    // A foreground RPC may already have moved into the background history.
+    for (size_t k = kind == XZ_DIRECT ? XZ_LUA : kind; k <= kind; ++k) {
+        for (size_t i = 0; i < XZ_TASK_HISTORY && s->jobs[k][i]; ++i) {
+            xz_task_t j = s->jobs[k][i];
+            if (j->ctx.session_id == s->status.generation && !strcmp(j->rpc_session, session) && xz_same_id(j->rpc_id, rpc)) {
+                if (target != j->target || (script && strcmp(j->result.script, script->name))) {
+                    return ESP_ERR_INVALID_ARG;
+                }
+                *id = j->result.id;
+                return ESP_OK;
             }
-            *id = j->result.id;
-            return ESP_OK;
         }
     }
     if (jobs[0] && jobs[0]->active) {
@@ -419,17 +462,22 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, cons
         .source = CLAW_EXECUTION_MCP, .session_id = s->status.generation,
         .principal = "xiaozhi", .channel = "xiaozhi", .chat_id = j->chat,
         .correlation_id = j->correlation, .tool_call_id = j->correlation,
-        .deadline_us = esp_timer_get_time() + (script ? (int64_t)script->timeout_ms * 1000 : XZ_AGENT_BUDGET_US)
+        .deadline_us = esp_timer_get_time() + (lua ? (int64_t)lua->timeout_ms * 1000 : XZ_AGENT_BUDGET_US)
     };
     esp_err_t err;
     if (script) {
-        j->detached = true;
         strlcpy(j->result.script, script->name, sizeof(j->result.script));
         const claw_lua_request_t request = {
-            .code = source, .path = source ? NULL : script->path, .args_json = input, .timeout_set = true, .timeout_ms = script->timeout_ms,
+            .code = lua->source, .path = lua->source ? NULL : script->path, .args_json = input, .timeout_set = true, .timeout_ms = lua->timeout_ms,
             .on_complete = lua_finished, .completion_ctx = j
         };
-        err = claw_lua_runtime_submit(s->lua, &request, &j->ctx, j->lua_job);
+        uint32_t wait_ms = 0;
+        const uint32_t strict = 0;
+        err = claw_lua_runtime_submit_tool(s->lua, &request, &j->ctx, script->async ? lua->yield_time_ms : &strict,
+                                           lua->background ? NULL : &wait_ms, j->result.job_id);
+        if (err == ESP_OK && wait_ms) {
+            j->result.yield_at_us = esp_timer_get_time() + (int64_t)wait_ms * 1000;
+        }
     } else {
         err = start_agent(j, input);
     }
@@ -437,9 +485,7 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, cons
         dispose(j);
         return err;
     }
-    dispose(jobs[XZ_TASK_HISTORY - 1]);
-    memmove(&jobs[1], jobs, (XZ_TASK_HISTORY - 1) * sizeof(jobs[0]));
-    jobs[0] = j;
+    retain_task(jobs, j, kind == XZ_DIRECT ? 1 : XZ_TASK_HISTORY);
     *id = s->last_task_id = j->result.id;
     if (script) {
         ++s->status.lua_calls;
@@ -450,10 +496,10 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, cons
 }
 
 esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc,
-                         const xz_script_t *script, const char *source, const char *input, uint32_t target, uint32_t *id)
+                         const xz_lua_call_t *lua, const char *input, uint32_t target, uint32_t *id)
 {
     xSemaphoreTake(s->mutex, portMAX_DELAY);
-    esp_err_t err = start_locked(s, session, rpc, script, source, input, target, id);
+    esp_err_t err = start_locked(s, session, rpc, lua, input, target, id);
     xSemaphoreGive(s->mutex);
     return err;
 }
@@ -461,8 +507,8 @@ esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session, const cJS
 static esp_err_t cancel_locked(xz_task_t j)
 {
     if (j && j->result.phase == XZ_TASK_RUNNING) {
-        if (j->lua_job[0]) {
-            esp_err_t err = claw_lua_runtime_cancel(j->owner->lua, j->lua_job, &j->ctx);
+        if (j->result.job_id[0]) {
+            esp_err_t err = claw_lua_runtime_cancel(j->owner->lua, j->result.job_id, &j->ctx);
             if (err != ESP_OK) {
                 return err;
             }
@@ -488,6 +534,9 @@ static void snapshot(const xz_task_result_t *r, xz_task_result_t *out)
 {
     out->id = r->id;
     out->phase = r->phase;
+    out->yield_at_us = r->yield_at_us;
+    out->detached = r->detached;
+    strlcpy(out->job_id, r->job_id, sizeof(out->job_id));
     out->claw_session_id = r->claw_session_id;
     out->request_id = r->phase == XZ_TASK_RUNNING ? r->request_id : 0;
     strlcpy(out->title, r->title, sizeof(out->title));
@@ -516,41 +565,105 @@ esp_err_t xz_task_get(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id,
     return err;
 }
 
-void xz_agent_detach(claw_xiaozhi_handle_t s, uint32_t id, bool receipted)
+// Only expose retained voice jobs. A runtime ID alone never grants access
+// to an Agent job, a child VM or an unrelated service.
+static xz_task_t lua_find_locked(claw_xiaozhi_handle_t s, const char *id)
+{
+    for (size_t k = XZ_LUA; k < XZ_TASK_KINDS; ++k) {
+        for (size_t i = 0; i < XZ_TASK_HISTORY && s->jobs[k][i]; ++i) {
+            xz_task_t j = s->jobs[k][i];
+            if (!strcmp(id, j->result.job_id)) {
+                return j;
+            }
+        }
+    }
+    return NULL;
+}
+
+esp_err_t xz_lua_select(claw_xiaozhi_handle_t s, const char *id, bool cancel, xz_task_result_t *out)
 {
     xSemaphoreTake(s->mutex, portMAX_DELAY);
-    xz_task_t j = s->jobs[XZ_AGENT][0];
-    if (j && j->result.id == id && !j->detached) {
-        j->detached = true;
+    xz_task_t j = lua_find_locked(s, id);
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    if (j) {
+        err = cancel ? cancel_locked(j) : ESP_OK;
+        snapshot(&j->result, out);
+    }
+    xSemaphoreGive(s->mutex);
+    return err;
+}
+
+esp_err_t xz_lua_tail(claw_xiaozhi_handle_t s, const char *id, uint64_t since, uint32_t max_bytes, char **out)
+{
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    xz_task_t j = lua_find_locked(s, id);
+    esp_err_t err = j ? claw_lua_runtime_tail(s->lua, id, &j->ctx, since, max_bytes, out) : ESP_ERR_NOT_FOUND;
+    xSemaphoreGive(s->mutex);
+    return err;
+}
+
+esp_err_t xz_lua_list(claw_xiaozhi_handle_t s, cJSON *list)
+{
+    bool ok = true;
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    for (size_t k = XZ_LUA; ok && k < XZ_TASK_KINDS; ++k) {
+        for (size_t i = 0; ok && i < XZ_TASK_HISTORY && s->jobs[k][i]; ++i) {
+            const xz_task_result_t *r = &s->jobs[k][i]->result;
+            cJSON *row = cJSON_CreateObject();
+            if (!cJSON_AddItemToArray(list, row)) {
+                cJSON_Delete(row);
+                ok = false;
+                break;
+            }
+            ok = cJSON_AddStringToObject(row, "job_id", r->job_id) && cJSON_AddNumberToObject(row, "task_id", r->id) &&
+                 cJSON_AddStringToObject(row, "script", r->script) && cJSON_AddStringToObject(row, "status", xz_lua_status_name(r->phase));
+        }
+    }
+    xSemaphoreGive(s->mutex);
+    return ok ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+void xz_task_detach(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id, bool receipted)
+{
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    xz_task_t j = s->jobs[kind][0];
+    if (j && j->result.id == id && !j->result.detached) {
+        j->result.detached = true;
         j->hint_pending = receipted;
     }
     xSemaphoreGive(s->mutex);
 }
 
-void xz_agent_dismiss_hint(claw_xiaozhi_handle_t s, uint32_t id)
+void xz_task_dismiss_hint(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id)
 {
     xSemaphoreTake(s->mutex, portMAX_DELAY);
-    xz_task_t j = s->jobs[XZ_AGENT][0];
-    if (j && j->result.id == id) {
-        j->hint_pending = false;
+    for (size_t i = 0; i < XZ_TASK_HISTORY && s->jobs[kind][i]; ++i) {
+        xz_task_t j = s->jobs[kind][i];
+        if (j->result.id == id) {
+            j->hint_pending = false;
+            break;
+        }
     }
     xSemaphoreGive(s->mutex);
 }
 
-// A newer Agent request supersedes the hint, never the retained result. Claim
-// once before publishing: a failed send may still have reached the peer.
-uint32_t xz_agent_take_hint(claw_xiaozhi_handle_t s, const char *session)
+// Claim once before publishing. Even a failed send may have reached the peer.
+uint32_t xz_task_take_hint(claw_xiaozhi_handle_t s, xz_task_kind_t kind, const char *session)
 {
     uint32_t id = 0;
     xSemaphoreTake(s->mutex, portMAX_DELAY);
-    xz_task_t j = s->jobs[XZ_AGENT][0];
-    if (j && j->hint_pending && !j->active && s->running && !atomic_load(&s->ending) &&
-            j->ctx.session_id == s->status.generation && *session && !strcmp(session, j->rpc_session)) {
-        j->hint_pending = false;
-        int64_t admitted = j->ctx.deadline_us - XZ_AGENT_BUDGET_US;
-        if (esp_timer_get_time() < admitted + XZ_AGENT_HINT_MS * 1000LL &&
-                (j->result.phase == XZ_TASK_DONE || j->result.phase == XZ_TASK_FAILED)) {
-            id = j->result.id;
+    // Only the newest Agent request can speak. Queue retained Lua completions in order.
+    size_t count = kind == XZ_AGENT ? 1 : XZ_TASK_HISTORY;
+    while (count) {
+        xz_task_t j = s->jobs[kind][--count];
+        if (j && j->hint_pending && !j->active && s->running && !atomic_load(&s->ending) &&
+                j->ctx.session_id == s->status.generation && *session && !strcmp(session, j->rpc_session)) {
+            j->hint_pending = false;
+            if (esp_timer_get_time() - j->completed_us < XZ_TASK_HINT_MS * 1000LL &&
+                    (j->result.phase == XZ_TASK_DONE || j->result.phase == XZ_TASK_FAILED || j->result.phase == XZ_TASK_TIMEOUT)) {
+                id = j->result.id;
+                break;
+            }
         }
     }
     xSemaphoreGive(s->mutex);
@@ -563,7 +676,7 @@ const xz_task_result_t *xz_task_background_locked(claw_xiaozhi_handle_t s)
     for (size_t k = 0; k < XZ_TASK_KINDS; ++k) {
         for (size_t i = 0; i < XZ_TASK_HISTORY && s->jobs[k][i]; ++i) {
             xz_task_t j = s->jobs[k][i];
-            if (j->detached) {
+            if (j->result.detached) {
                 if (!latest || j->result.id > latest->id) {
                     latest = &j->result;
                 }

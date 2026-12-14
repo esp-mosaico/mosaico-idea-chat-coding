@@ -19,9 +19,11 @@ Agent 通过固定的 Lua 工具运行代码，再用 `require("模块名")` 调
 
 | 工具 | 输入 | 行为 |
 | --- | --- | --- |
-| `lua_exec` | `code` 或 `path` 恰好一个；可选 `args`、`timeout_ms` | 等待返回值和打印输出；异步等待不会占住其他 session 的执行器 |
+| `lua_exec` | `code` 或 `path` 恰好一个；可选 `args`、`yield_time_ms`、`timeout_ms` | 返回结果和打印输出。超过前台等待时间后返回 `running` 和 `job_id`，完成后通知原 Agent |
 | `lua_run` | `path`；可选 `args`、`timeout_ms`、`name`、`exclusive`、`replace` | 返回 accepted 与 job ID；结果和打印输出随后交给发起它的 Agent |
 | `lua_jobs` | `action=list/get/tail/stop` | 列出自己的任务、获取状态或结果、读取日志或请求取消；get/tail/stop 要求 `job_id` 或 `name` 恰好一个，stop 也可用 `all=true` 并按 `exclusive` 筛选，`wait_ms` 为 0–10000 毫秒。其他 action 使用的字段会被忽略 |
+
+`yield_time_ms` 只控制前台等待时间，固件默认 3000 毫秒，可通过 `CONFIG_CLAW_LUA_DEFAULT_YIELD_MS` 修改。设为 `0` 会一直等待脚本结束。收到 `running` 后，原任务继续执行，无需重新提交或轮询。依赖脚本结果的步骤应等实际结果到达后再执行。小智通过 `ask_agent` 委派时，外层负责转后台，内部 `lua_exec` 等待最终结果。
 
 后台任务的 `name` 和 `exclusive` 最多 31 个 UTF-8 字节。`replace=true` 遇到已有活动任务时会请求取消并返回 busy，等旧任务释放资源后才可再次提交，不允许两个任务重叠持有同一个独占资源。
 
@@ -126,6 +128,8 @@ PNG 使用 DATA 下尚不存在的 `.png` 路径，返回路径、类型、尺�
 ## 原生接口与模块边界
 
 原生入口在 <LinkToSource relativePath="components/runtime/claw_lua_runtime/include/claw_lua_runtime.h" />。调用方使用 `create/start/submit/get/list/tail/cancel/stop/delete`，不需要依赖 Lua 头文件。
+
+交互式工具使用 `claw_lua_runtime_submit_tool` 提交一次并获取等待时间。调用方在自己的事件循环内等待，转后台时保留原回调及其上下文。
 
 成功的 `submit` 接管可选 `on_complete` 回调，VM 清理后在锁外调用一次；拒绝提交时不调用。回调期间任务记录保持有效，可以读取快照。快照和返回 buffer 必须用 runtime 对应的释放函数处理；停止超时后必须保留实例，等待任务退出再删除。
 

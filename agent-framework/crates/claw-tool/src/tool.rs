@@ -14,26 +14,22 @@ pub type DetachedToolFuture<'a> =
     Pin<Box<dyn Future<Output = ToolResult<DetachedTool>> + Send + 'a>>;
 pub type ToolResult<T> = Result<T, ToolInvokeError>;
 
-/// The two settlements produced by a dynamically detached tool.
-///
-/// The accepted output is returned to the current model turn. The completion
-/// future is transferred to the owning Agent runtime and may finish after that
-/// turn has ended.
-pub struct DetachedTool {
-    accepted: ToolOutput,
-    completion: ToolCompletionFuture,
+/// A tool may finish during its foreground wait or return a receipt and
+/// transfer its single remaining completion to the owning Agent.
+pub enum DetachedTool {
+    Completed(ToolOutput),
+    Running {
+        accepted: ToolOutput,
+        completion: ToolCompletionFuture,
+    },
 }
 
 impl DetachedTool {
     pub fn new(accepted: ToolOutput, completion: ToolCompletionFuture) -> Self {
-        Self {
+        Self::Running {
             accepted,
             completion,
         }
-    }
-
-    pub(crate) fn into_parts(self) -> (ToolOutput, ToolCompletionFuture) {
-        (self.accepted, self.completion)
     }
 }
 
