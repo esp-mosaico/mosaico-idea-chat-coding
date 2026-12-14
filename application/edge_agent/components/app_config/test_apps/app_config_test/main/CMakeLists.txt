@@ -2,6 +2,8 @@ set(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../../../..")
 
 idf_component_register(
     SRCS "test_settings.c"
+         "test_trial.c"
+         "${REPO_ROOT}/application/edge_agent/main/app_trial.c"
          "mock_nvs.c"
          "mock_task.c"
          "../../../app_config.c"
@@ -17,9 +19,12 @@ idf_component_register(
          "${REPO_ROOT}/components/lua_modules/lua_module_time/src/service/time_settings.c"
          "${REPO_ROOT}/components/lua_modules/lua_module_time/src/service/time_sync_settings.c"
          "${REPO_ROOT}/components/lua_modules/lua_module_web_search/src/web_search_settings.c"
+         "${REPO_ROOT}/components/lua_modules/lua_module_xiaozhi/src/xiaozhi_settings.c"
          "${REPO_ROOT}/components/network/wifi_manager/wifi_settings.c"
          "${REPO_ROOT}/components/runtime/agent_host/src/llm_settings.c"
     PRIV_INCLUDE_DIRS "../../../include"
+                      "${REPO_ROOT}/application/edge_agent/main"
+                      "${REPO_ROOT}/application/edge_agent/boards/espressif/esp_mosaico/components/mosaico_trial/include"
                       "${REPO_ROOT}/agent-framework/crates/claw-cabi/include"
                       "${REPO_ROOT}/components/lua_modules/lua_module_http/src"
                       "${REPO_ROOT}/components/lua_modules/lua_module_im/src"
@@ -28,6 +33,7 @@ idf_component_register(
                       "${REPO_ROOT}/components/lua_modules/lua_module_scheduler/src"
                       "${REPO_ROOT}/components/lua_modules/lua_module_time/src/service"
                       "${REPO_ROOT}/components/lua_modules/lua_module_web_search/src"
+                      "${REPO_ROOT}/components/lua_modules/lua_module_xiaozhi/src"
                       "${REPO_ROOT}/components/network/wifi_manager/include"
                       "${REPO_ROOT}/components/runtime/agent_host/include"
     PRIV_REQUIRES claw_lua_runtime claw_test_runner claw_utils cjson nvs_flash settings unity
@@ -35,6 +41,7 @@ idf_component_register(
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    CONFIG_LLM_TRIAL_ENABLE=1
     CONFIG_APP_WIFI_SSID=""
     CONFIG_APP_WIFI_PASSWORD=""
     CONFIG_APP_SEARCH_HTTP_ALLOWLIST="*"

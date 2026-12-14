@@ -40,6 +40,9 @@
 #include "time_sync_settings.h"
 #include "wechat_settings.h"
 #include "xiaozhi_settings.h"
+#if CONFIG_LLM_TRIAL_ENABLE
+#include "app_trial.h"
+#endif
 #if CONFIG_APP_XIAOZHI
 #include "claw_xiaozhi_service.h"
 #endif
@@ -113,6 +116,9 @@ struct app_runtime_t {
     mcp_mdns_handle_t mcp_discovery;
     app_pkg_handle_t pkg;
     app_lua_modules_handle_t modules;
+#if CONFIG_LLM_TRIAL_ENABLE
+    app_trial_handle_t trial;
+#endif
     app_cli_handle_t cli;
     http_server_runtime_t http; // Filled before admission opens
 };
@@ -373,6 +379,30 @@ static esp_err_t resolve_tool_route(void *ctx, uint32_t session_id, uint32_t tur
     return agent_host_resolve_route(ctx, session_id, turn_id, callback, callback_ctx);
 }
 
+static esp_err_t publish_llm(void *ctx, const llm_settings_t *settings, const claw_agent_api_config_t *api)
+{
+    app_runtime_handle_t rt = ctx;
+    ESP_RETURN_ON_ERROR(app_lua_modules_configure_llm(rt->modules, settings, api), TAG, "Configure image inspection");
+    return claw_agent_link_api(api, CLAW_AGENT_API_PURPOSE_ROOT_AGENT, true);
+}
+
+#if CONFIG_LLM_TRIAL_ENABLE
+static bool trial_online(void *ctx)
+{
+    app_runtime_handle_t rt = ctx;
+    return wifi_manager_wait_connected(rt->core.wifi, 0) == ESP_OK;
+}
+
+static esp_err_t enable_trial(app_runtime_handle_t rt, const llm_settings_t *llm, bool at_boot)
+{
+    if (!rt->trial) {
+        const app_trial_config_t config = {.ctx = rt, .online = trial_online, .publish = publish_llm};
+        ESP_RETURN_ON_ERROR(app_trial_create(&config, &rt->trial), TAG, "Create Trial provider");
+    }
+    return app_trial_enable(rt->trial, llm, at_boot);
+}
+#endif
+
 static esp_err_t start_agent(app_runtime_handle_t rt, const llm_settings_t *llm)
 {
     const claw_agent_config_t config = {
@@ -387,9 +417,15 @@ static esp_err_t start_agent(app_runtime_handle_t rt, const llm_settings_t *llm)
     ESP_LOGI(TAG, "Initializing AgentSystem backend=%s base_url=%s model=%s token=%s",
              llm->llm_backend_type[0] ? llm->llm_backend_type : "(unbound)",
              llm->llm_base_url[0] ? llm->llm_base_url : "(empty)", llm->llm_model[0] ? llm->llm_model : "(empty)",
-             llm->llm_api_key[0] ? "configured" : "missing");
+             llm_settings_is_trial(llm) ? "device-managed" : llm->llm_api_key[0] ? "configured" : "missing");
     ESP_RETURN_ON_ERROR(claw_agent_init(&config), TAG, "Failed to initialize AgentSystem");
     rt->agent_initialized = true;
+#if CONFIG_LLM_TRIAL_ENABLE
+    if (llm_settings_is_trial(llm)) {
+        ESP_RETURN_ON_ERROR(claw_agent_start(), TAG, "Start unbound agent");
+        return enable_trial(rt, llm, true);
+    }
+#endif
     if (llm_settings_is_configured(llm)) {
         claw_agent_api_config_t api;
         llm_settings_to_api_config(llm, &api);
@@ -605,6 +641,12 @@ static esp_err_t drain(void *ctx, int64_t deadline)
 {
     app_runtime_handle_t rt = ctx;
 #define REMAINING() claw_lifecycle_remaining_ms(deadline)
+#if CONFIG_LLM_TRIAL_ENABLE
+    if (rt->trial) {
+        ESP_RETURN_ON_ERROR(app_trial_delete(rt->trial, REMAINING()), TAG, "Drain Trial provider");
+        rt->trial = NULL;
+    }
+#endif
 #if CONFIG_APP_SYSTEM_UI_ENABLE
     ESP_RETURN_ON_ERROR(system_ui_quiesce(REMAINING()), TAG, "Drain System UI");
 #endif
@@ -734,10 +776,17 @@ static esp_err_t drain(void *ctx, int64_t deadline)
 
 static esp_err_t configure_llm(app_runtime_handle_t rt, const llm_settings_t *llm)
 {
-    ESP_RETURN_ON_ERROR(app_lua_modules_configure_llm(rt->modules, llm), TAG, "Configure image inspection");
+#if CONFIG_LLM_TRIAL_ENABLE
+    if (llm_settings_is_trial(llm)) {
+        return enable_trial(rt, llm, false);
+    }
+    if (rt->trial) {
+        app_trial_pause(rt->trial);
+    }
+#endif
     claw_agent_api_config_t api;
     llm_settings_to_api_config(llm, &api);
-    return claw_agent_link_api(&api, CLAW_AGENT_API_PURPOSE_ROOT_AGENT, true);
+    return publish_llm(rt, llm, &api);
 }
 
 static esp_err_t configure_skills_lab(app_runtime_handle_t rt, const skills_lab_settings_t *settings)
