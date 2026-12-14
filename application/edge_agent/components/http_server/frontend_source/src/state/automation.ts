@@ -63,6 +63,7 @@ export type AutomationIssue =
   | 'autoIssueScriptPath'
   | 'autoIssueJsonObject'
   | 'autoIssueActionsCount'
+  | 'autoIssueScriptReply'
   | 'autoIssueActionField'
   | 'autoIssueTimeoutInvalid';
 
@@ -347,6 +348,7 @@ export function cleanRule(rule: Rule): Rule {
 function cleanAction(action: RuleAction): RuleAction {
   const out: RuleAction = { type: action.type };
   if (action.fail_open) out.fail_open = true;
+  if (action.type === 'run_script' && action.reply) out.reply = true;
   if (action.type !== 'drop' && action.input)
     out.input = Object.fromEntries(Object.entries(action.input).filter(([, value]) => !isBlank(value)));
   return out;
@@ -361,7 +363,9 @@ export function validateRule(rule: Rule, rules: Rule[], index: number): Automati
   for (const value of Object.values(rule.match ?? {}))
     if (typeof value === 'string' && byteLength(value) > RULE_FIELD_MAX_BYTES) return 'autoIssueFieldTooLong';
   if (!rule.actions.length || rule.actions.length > RULE_MAX_ACTIONS) return 'autoIssueActionsCount';
+  if (rule.actions.filter((action) => action.reply).length > 1) return 'autoIssueScriptReply';
   for (const action of rule.actions) {
+    if (action.reply && action.type !== 'run_script') return 'autoIssueScriptReply';
     const input = action.input ?? {};
     if (REQUIRED_INPUTS[action.type].some((key) => typeof input[key] !== 'string' || !input[key])) return 'autoIssueActionField';
     const timeout = input.timeout_ms;

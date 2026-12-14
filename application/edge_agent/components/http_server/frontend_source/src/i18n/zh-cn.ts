@@ -590,6 +590,8 @@ export const zhCn: Dict = {
   autoActionEmitEvent: '发布事件',
   autoActionAppCommand: 'App 命令',
   autoActionDrop: '丢弃事件',
+  autoScriptReply: '将脚本结果返回给请求方',
+  autoIssueScriptReply: '每条规则只能选一个脚本返回结果。',
   autoFailOpen: '失败时继续',
   autoInputText: '交给 Agent 的文本',
   autoInputMessage: '消息内容',

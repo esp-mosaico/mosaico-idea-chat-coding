@@ -169,6 +169,24 @@ typedef struct {
 } claw_lua_job_snapshot_t;
 
 /**
+ * @brief Copy only the terminal JSON value without decoding or exposing job metadata.
+ *
+ * @param[in] handle Runtime instance
+ * @param[in] id Exact job identifier
+ * @param[in] context Trusted job owner
+ * @param[out] field Static envelope key (value, error or result_ref)
+ * @param[out] json Owned JSON value, release with free()
+ * @return
+ *       - ESP_OK                Value copied
+ *       - ESP_ERR_NOT_FOUND     Unknown or inaccessible job
+ *       - ESP_ERR_NOT_FINISHED  Job still active
+ *       - ESP_ERR_INVALID_ARG   Invalid inputs
+ *       - ESP_ERR_NO_MEM        Allocation failed
+ */
+esp_err_t claw_lua_runtime_copy_result(claw_lua_runtime_handle_t handle, const char *id,
+                                       const claw_execution_context_t *context, const char **field, char **json);
+
+/**
  * @brief Create a Lua runtime instance in the stopped state
  *
  * @param[in]  config  Runtime configuration; strings are copied, hw_registry is borrowed
@@ -237,6 +255,23 @@ esp_err_t claw_lua_runtime_delete(claw_lua_runtime_handle_t handle);
  */
 esp_err_t claw_lua_runtime_submit(claw_lua_runtime_handle_t handle, const claw_lua_request_t *request,
                                   const claw_execution_context_t *context, claw_lua_job_id_t out_id);
+
+/**
+ * @brief Read the maximum inline JSON payload supported by the runtime
+ *
+ * @param[in] handle Runtime instance, or NULL
+ * @return Configured byte limit, or zero for NULL
+ */
+size_t claw_lua_runtime_inline_limit(claw_lua_runtime_handle_t handle);
+
+/**
+ * @brief Resolve a foreground wait using the shared tool yield policy
+ *
+ * @param[in] yield_time_ms Requested wait in milliseconds, or NULL for the configured default
+ * @param[in] timeout_ms    Effective execution limit, or zero for no limit
+ * @return Foreground wait in milliseconds, or zero to wait through completion
+ */
+uint32_t claw_lua_foreground_wait_ms(const uint32_t *yield_time_ms, uint32_t timeout_ms);
 
 /**
  * @brief Submit a tool once and resolve its nonblocking foreground wait policy

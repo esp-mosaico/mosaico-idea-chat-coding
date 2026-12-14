@@ -1,5 +1,5 @@
 idf_component_register(SRCS "src/xiaozhi_settings.c" INCLUDE_DIRS "src"
-    REQUIRES settings claw_utils claw_lua_runtime agent_host lua_module_im lua_module_app
+    REQUIRES settings claw_utils claw_lua_runtime agent_host lua_module_im lua_module_app lua_module_router
     PRIV_REQUIRES audio_hub esp_http_client esp_event esp_timer esp_hw_support esp_app_format esp_wifi esp_netif
                   nvs_flash lwip mbedtls)
 if(CONFIG_APP_XIAOZHI)

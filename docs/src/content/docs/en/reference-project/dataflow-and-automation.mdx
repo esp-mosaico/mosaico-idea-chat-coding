@@ -51,7 +51,7 @@ Text mode defaults to `exact`. `prefix` trims leading ASCII whitespace, requires
 | --- | --- |
 | `agent_input` | `{text,session_id?,request_id?}`; defaults to the trusted host Session/request; completes on Rust actor acceptance |
 | `im_send` | `{message,channel?,chat_id?,message_id?,event_type?,link_url?,link_label?}`; completes when the backend returns |
-| `run_script` | `{path,args?,timeout_ms?}`; positive timeout, at most 30 s |
+| `run_script` | `{path,args?,timeout_ms?}`; positive timeout, at most 30 s. The action may set top-level `reply=true` |
 | `emit_event` | Typed event envelope with required `source` and `event_type` |
 | `drop` | No input; stop this event |
 
@@ -91,3 +91,9 @@ The schema describes static structure. Firmware also enforces UTF-8 byte lengths
 <Code code={RouterRulesSchema} lang="json" />
 
 Web history marks a successful outbound router workflow as `processed`. Custom scripts may perform operations other than sending a message, so this state is not a delivery acknowledgement. `failed` indicates a routing/script error. Saved Agent output remains available in history.
+
+## Xiaozhi tool routing
+
+Xiaozhi publishes `ask_agent` to Router through IM. Registered scripts and session, desktop and task commands use `source="xiaozhi"` and `event_type="tool"`. The `event_key` is the actual script or command name and `event.payload` contains the arguments. Calling the same script by name, `lua_exec` or `lua_run` matches the same key. The device keeps the selected version at admission. Existing tools work without individual rules.
+
+In the web rule editor, enable “Return the script result to the requester” on one run-script action to take over a tool call. Enable it only when you intend to replace the tool. Auxiliary actions run first. If matching can continue and no action explicitly replies, Router runs the original tool. Voice accepts inline results only. See [Wait for a script result](@lang/reference-lua/router).

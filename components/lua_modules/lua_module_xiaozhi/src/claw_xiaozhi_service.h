@@ -9,14 +9,14 @@
 #include "claw_app_service.h"
 #include "claw_im_session.h"
 #include "claw_im_gateway.h"
-#include "claw_lua_runtime.h"
+#include "claw_event_router.h"
 #include "claw_service_ref.h"
 #include "xiaozhi_settings.h"
 
 typedef struct claw_xiaozhi_service *claw_xiaozhi_handle_t;
 
 typedef struct {
-    claw_lua_runtime_handle_t lua;
+    claw_event_router_handle_t router;
     agent_host_handle_t agent;
     claw_im_session_handle_t sessions;
     claw_im_catalog_handle_t catalog;

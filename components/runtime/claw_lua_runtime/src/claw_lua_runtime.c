@@ -681,6 +681,17 @@ esp_err_t claw_lua_runtime_submit(claw_lua_runtime_handle_t handle, const claw_l
 #define CONFIG_CLAW_LUA_DEFAULT_YIELD_MS 3000
 #endif
 
+size_t claw_lua_runtime_inline_limit(claw_lua_runtime_handle_t handle)
+{
+    return handle ? handle->config.max_inline_result_bytes : 0;
+}
+
+uint32_t claw_lua_foreground_wait_ms(const uint32_t *yield_time_ms, uint32_t timeout_ms)
+{
+    uint32_t wait = yield_time_ms ? *yield_time_ms : CONFIG_CLAW_LUA_DEFAULT_YIELD_MS;
+    return timeout_ms && wait >= timeout_ms ? 0 : wait;
+}
+
 esp_err_t claw_lua_runtime_submit_tool(claw_lua_runtime_handle_t handle, const claw_lua_request_t *request,
                                        const claw_execution_context_t *context, const uint32_t *yield_time_ms,
                                        uint32_t *out_wait_ms, claw_lua_job_id_t out_id)
@@ -688,10 +699,9 @@ esp_err_t claw_lua_runtime_submit_tool(claw_lua_runtime_handle_t handle, const c
     if (!handle || !request || !request->on_complete) {
         return ESP_ERR_INVALID_ARG;
     }
-    uint32_t wait = yield_time_ms ? *yield_time_ms : CONFIG_CLAW_LUA_DEFAULT_YIELD_MS;
     uint32_t timeout = request->timeout_set ? request->timeout_ms : handle->config.default_timeout_ms;
     if (out_wait_ms) {
-        *out_wait_ms = timeout && wait >= timeout ? 0 : wait;
+        *out_wait_ms = claw_lua_foreground_wait_ms(yield_time_ms, timeout);
     }
     return claw_lua_runtime_submit(handle, request, context, out_id);
 }
@@ -768,6 +778,24 @@ static lua_job_t *runtime_find_locked(claw_lua_runtime_handle_t handle, const ch
     return newest;
 }
 
+static bool runtime_add_error(cJSON *root, const lua_job_t *job)
+{
+    cJSON *error = cJSON_AddObjectToObject(root, "error");
+    bool ok = error && cJSON_AddStringToObject(error, "code",
+                                               job->outcome == CLAW_LUA_VM_RESULT_ERROR ? "result_delivery_failed" :
+                                               job->outcome == CLAW_LUA_VM_TIMEOUT ? "timeout" :
+                                               job->outcome == CLAW_LUA_VM_STOPPED ? "cancelled" : "execution_failed") &&
+              cJSON_AddStringToObject(error, "message", job->error ? job->error : "execution resources unavailable");
+    if (job->error && strstr(job->error, "stack traceback:")) {
+        ok = ok && cJSON_AddStringToObject(error, "traceback", job->error) &&
+             cJSON_AddBoolToObject(error, "traceback_truncated", strstr(job->error, "[traceback truncated]") != NULL);
+    }
+    if (job->request.path) {
+        ok = ok && cJSON_AddStringToObject(error, "path", job->request.path);
+    }
+    return ok;
+}
+
 static cJSON *runtime_job_json(const lua_job_t *job, bool result)
 {
     cJSON *root = cJSON_CreateObject();
@@ -799,19 +827,7 @@ static cJSON *runtime_job_json(const lua_job_t *job, bool result)
             ok = ok && cJSON_AddRawToObject(root, "result_ref", job->reference_json);
         }
         if (job->error || (job->status != CLAW_LUA_JOB_DONE && !job->value_json && !job->reference_json)) {
-            cJSON *error = cJSON_AddObjectToObject(root, "error");
-            ok = ok && error && cJSON_AddStringToObject(error, "code",
-                                                        job->outcome == CLAW_LUA_VM_RESULT_ERROR ? "result_delivery_failed" :
-                                                        job->outcome == CLAW_LUA_VM_TIMEOUT ? "timeout" :
-                                                        job->outcome == CLAW_LUA_VM_STOPPED ? "cancelled" : "execution_failed") &&
-                 cJSON_AddStringToObject(error, "message", job->error ? job->error : "execution resources unavailable");
-            if (job->error && strstr(job->error, "stack traceback:")) {
-                ok = ok && cJSON_AddStringToObject(error, "traceback", job->error) &&
-                     cJSON_AddBoolToObject(error, "traceback_truncated", strstr(job->error, "[traceback truncated]") != NULL);
-            }
-            if (job->request.path) {
-                ok = ok && cJSON_AddStringToObject(error, "path", job->request.path);
-            }
+            ok = ok && runtime_add_error(root, job);
         }
     }
     if (!ok) {
@@ -819,6 +835,38 @@ static cJSON *runtime_job_json(const lua_job_t *job, bool result)
         return NULL;
     }
     return root;
+}
+
+esp_err_t claw_lua_runtime_copy_result(claw_lua_runtime_handle_t h, const char *id,
+                                       const claw_execution_context_t *context, const char **field, char **json)
+{
+    if (!h || !id || !runtime_context_valid(context) || !field || !json) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *json = NULL;
+    *field = NULL;
+    xSemaphoreTake(h->mutex, portMAX_DELAY);
+    lua_job_t *job = runtime_find_locked(h, id, context);
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    if (job && !strcmp(job->id, id)) {
+        if (!claw_lua_job_status_terminal(job->status)) {
+            err = ESP_ERR_NOT_FINISHED;
+        } else {
+            *field = job->reference_json ? "result_ref" : job->status == CLAW_LUA_JOB_DONE ? "value" : "error";
+            if (job->reference_json || job->value_json) {
+                *json = strdup(job->reference_json ? job->reference_json : job->value_json);
+            } else {
+                cJSON *root = cJSON_CreateObject();
+                if (root && runtime_add_error(root, job)) {
+                    *json = cJSON_PrintUnformatted(cJSON_GetObjectItemCaseSensitive(root, "error"));
+                }
+                cJSON_Delete(root);
+            }
+            err = *json ? ESP_OK : ESP_ERR_NO_MEM;
+        }
+    }
+    xSemaphoreGive(h->mutex);
+    return err;
 }
 
 esp_err_t claw_lua_runtime_get(claw_lua_runtime_handle_t handle, const char *selector,

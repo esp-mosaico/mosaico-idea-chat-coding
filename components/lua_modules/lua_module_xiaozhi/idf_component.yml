@@ -1,4 +1,6 @@
 dependencies:
+  lua_module_router:
+    path: ../lua_module_router
   lua_module_app:
     path: ../lua_module_app
   espressif/cjson: '*'
