@@ -61,3 +61,5 @@ The request uses the original `event_id`. The foreground wait defaults to 3000 m
 Router checks reachable actions in a single rule snapshot. No match, a missing responder or multiple responders produce `no_match`, `no_reply` or `duplicate_reply` before any action runs. Router delivers the reply after all actions finish. If an auxiliary action fails later, the script result remains available and `router.result(event_id)` reports the routing error. Ordinary publications ignore the reply flag.
 
 Only the original host identity, Agent and session can read `reply_result`. An unfinished request returns `pending`. Unknown, unauthorized, expired or evicted IDs return `not_found`. By default eight requests share 32 KiB and completed records expire after 300 seconds. The default inline script limit is 4 KiB, also capped by Lua. `router.stats()` reports `reply_count` and `reply_bytes`. Reboot clears the records.
+
+When Xiaozhi consumes a query response, Router releases it once callbacks and waiting readers finish. The original script reply and routing receipt follow their own retention rules.

@@ -145,6 +145,11 @@ is normalized into a structured error. Other multiple returns are rejected.
 False is a successful value. JSON null and empty container tags are shared
 with the JSON module. Large integer IDs must be strings on 32-bit Lua.
 
+Native consumers can acquire an immutable payload by exact job ID and trusted
+owner with `claw_lua_runtime_acquire_result()`. Release each acquired reference
+with `claw_result_release()`. Readers keep the bytes even when the runtime
+reuses a job slot or shuts down. A reference keeps neither logs nor files alive.
+
 The result encoder writes independently of the log ring. Values larger than
 the inline limit are streamed into a temporary file; only a fully written and
 committed file is published as result_ref. A reference contains path, format,

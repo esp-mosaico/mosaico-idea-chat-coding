@@ -51,12 +51,12 @@ Xiaozhi can discover tools while MQTT is idle and call them during a conversatio
 | `lua_jobs` | Use `action="list"` for retained voice jobs, `"get"` or `"tail"` with a string `job_id` for a snapshot or logs. Logs require a retained runtime record. Optional `since_seq` is a decimal string and `max_bytes` is 1..1024. |
 | `lua_stop` | Requests cancellation by string `job_id`. Check the returned status. |
 | `run_lua_async` | Takes a registered `script` name and an optional `args` object. Returns `task_id`, `script` and `status` immediately. A `running` receipt confirms acceptance. |
-| `get_lua_result` | Takes an optional integer `task_id`. Omit it to check the latest Lua task. A `done` receipt includes the script's JSON value in `result`. Failed tasks include an `error` message. |
+| `get_lua_result` | Takes an optional integer `task_id`. Omit it to check the latest Lua task. A `done` receipt includes the script's inline JSON value in `result` when available. Failed tasks include an `error` message. |
 | `cancel_lua_task` | Requires a Lua `task_id`. Cancellation is cooperative. Check again if the status is `cancelling`. Prior side effects cannot be undone. |
 
 For example, Xiaozhi can call `run_lua_async` with `{"script":"read_device_status","args":{"include_memory":true}}`. Each eligible script advertises background support and its inputs in its own tool declaration. The device accepts only listed names. It never takes a script path or source code from this tool.
 
-One background Lua task can run alongside an Agent task and one foreground call, subject to runtime capacity. If the background slot is occupied, a foreground call continues waiting until it finishes or can yield. A second immediate background request returns busy. An accepted background task survives the end of the conversation or a lost connection. Check its status before resubmitting. The newest four background Lua tasks and the latest foreground call remain in memory across conversations. Terminal states are `done`, `failed`, `timeout` and `stopped`. The older tools that use `task_id` report `cancelling` and `cancelled` for `stopping` and `stopped`. Keep the serialized result within 4095 bytes and the runtime inline limit. A result too large to deliver can fail after the script has already performed its actions.
+One background Lua task can run alongside an Agent task and one foreground call, subject to runtime capacity. If the background slot is occupied, a foreground call continues waiting until it finishes or can yield. A second immediate background request returns busy. An accepted background task survives the end of the conversation or a lost connection. Check its status before resubmitting. The newest four background Lua tasks and the latest foreground call remain in memory across conversations. Terminal states are `done`, `failed`, `timeout` and `stopped`. The older tools that use `task_id` report `cancelling` and `cancelled` for `stopping` and `stopped`. Keep the serialized result within 4095 bytes and the runtime inline limit. If the result exceeds either limit, the receipt keeps the execution status and includes `delivery_error="result_too_large"` instead of the value. This also applies to direct calls by name. Report the status and avoid repeating the action.
 
 ### Publish a script for Xiaozhi
 
@@ -148,5 +148,6 @@ audio remain local to the voice service.
 An explicit `run_script` with `reply=true` replaces the default tool for that
 request. Dropping or consuming the request suppresses the default. The voice
 `job_id` is the Router event ID used by get, tail and stop. Reading logs needs
-both the Router reply record and the runtime job. Oversized results fail
-explicitly on the voice channel. The peer never receives a private result reference.
+both the Router reply record and the runtime job. Voice history can still return
+an inline result after either record expires. The peer never receives a private
+result reference.

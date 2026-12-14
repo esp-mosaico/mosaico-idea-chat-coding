@@ -8,6 +8,7 @@
 #include <stdatomic.h>
 #include "cJSON.h"
 #include "claw_xiaozhi_service.h"
+#include "claw_result.h"
 #include "lua.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -67,7 +68,8 @@ typedef struct {
     char approval_tool[XZ_TOOL_NAME];
     char title[CLAW_SESSION_TITLE_SIZE];
     char script[XZ_TOOL_NAME]; // Registered Lua name, empty for Agent tasks.
-    char text[XZ_TOOL_RESULT_BYTES];
+    claw_result_handle_t payload;
+    const char *delivery_error; // Static code, independent of the execution phase.
 } xz_task_result_t;
 
 typedef struct xz_task *xz_task_t;
@@ -250,6 +252,11 @@ typedef struct {
 } xz_app_receipt_t;
 esp_err_t xz_desktop_command(claw_xiaozhi_handle_t s, const char *session, const cJSON *id, const cJSON *args,
                              const claw_execution_context_t *ctx, xz_app_receipt_t *last, cJSON **out);
+// Snapshots must start zeroed. Refresh replaces the reference under the
+// service lock. Drop the last reference after use, including on transport errors.
+void xz_task_drop_payload(xz_task_result_t *result);
+const char *xz_task_text(const xz_task_result_t *result);
+esp_err_t xz_task_set_text(xz_task_result_t *result, const char *text);
 const char *xz_task_phase_name(xz_task_phase_t phase);
 const char *xz_lua_status_name(xz_task_phase_t phase);
 // A registered script takes JSON arguments. NULL selects the Agent and takes prompt text.

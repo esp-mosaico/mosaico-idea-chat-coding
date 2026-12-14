@@ -230,6 +230,8 @@ ESP-Mosaico 和其他编译时启用 `CONFIG_APP_XIAOZHI_WAKE_WORD` 的音频板
 
 对支持后台运行的脚本，按名称调用和 `lua_exec` 默认等待 3 秒，后台槽可用时返回 `running` 和任务编号。槽已占用时继续等待。给 `lua_exec` 设置 `yield_time_ms=0` 可等待最终结果。`lua_run` 直接在后台运行。两者的 `timeout_ms` 只能缩短注册时限。使用 `lua_jobs` 列出任务或按 `job_id` 查询结果、读取日志，使用 `lua_stop` 按编号取消。原有的 `run_lua_async`、`get_lua_result` 和 `cancel_lua_task` 仍可使用整数 `task_id`。
 
+如果结果超过语音返回上限，小智会收到 `delivery_error="result_too_large"`，`status` 仍表示脚本执行状态。看到 `done` 表示脚本已成功执行，无需重试。即使执行日志已过期，仍可按编号查询语音历史中保留的内联结果。
+
 让 Claw 生成 Lua 文件后，可请它用 `xiaozhi.publish_script` 发布为小智工具。语音服务开启时即可发布，包括对话期间。发布回执包含工具名、版本和参数声明。只要求创建时，Claw 报告发布结果；同时要求运行时，可传入本次参数，回执会给出完整的调用方式。设为 `async=true` 后，小智可以在当前对话用 `run_lua_async` 立即执行；刷新目录后也可直接按名调用。用 `xiaozhi.list_scripts()` 分页查看已发布脚本，用 `xiaozhi.unpublish_script(name)` 下架。下架或更新前已启动的任务继续使用原版本。示例见 <LinkToSource relativePath="components/lua_modules/lua_module_xiaozhi/README.md" />。
 
 同一时间可运行一个 Agent 任务和一个后台 Lua 任务。Agent 最多运行 5 分钟，Lua 使用注册时指定的超时，最长 2 分钟。结束对话或掉线后，后台任务可继续执行。设备内存中分别保留两类任务最近 4 条记录。关闭语音服务、切换服务发现地址或重启设备会终止任务并清空结果。`register_script` 和 `publish_script` 都保存脚本源码和工具声明。删除草稿后仍可调用，设备重启时自动恢复。需要移除时调用 `unpublish_script`。

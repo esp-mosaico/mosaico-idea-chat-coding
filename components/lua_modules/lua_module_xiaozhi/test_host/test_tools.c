@@ -344,15 +344,16 @@ static int receipt(const cJSON *rpc, const char *phase)
 
 static void wait_task(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id, xz_task_phase_t phase)
 {
-    xz_task_result_t snap;
+    xz_task_result_t snap = {0};
     do {
         usleep(1000);
         assert(xz_task_get(s, kind, id, false, &snap) == ESP_OK);
     } while (snap.phase < XZ_TASK_DONE);
     if (snap.phase != phase) {
         fprintf(stderr, "task %u (%s): expected %s, got %s: %s\n", id, snap.script, xz_task_phase_name(phase),
-                xz_task_phase_name(snap.phase), snap.text);
+                xz_task_phase_name(snap.phase), xz_task_text(&snap));
     }
+    xz_task_drop_payload(&snap);
     assert(snap.phase == phase);
 }
 
@@ -483,8 +484,9 @@ static void catalogue_pages(claw_lua_runtime_handle_t runtime, claw_xiaozhi_hand
     FILE *file = fopen(gate, "w");
     assert(file && !fclose(file));
     wait_task(s, XZ_LUA, task, XZ_TASK_DONE);
-    xz_task_result_t done;
-    assert(xz_task_get(s, XZ_LUA, task, false, &done) == ESP_OK && !strcmp(done.text, "1"));
+    xz_task_result_t done = {0};
+    assert(xz_task_get(s, XZ_LUA, task, false, &done) == ESP_OK && !strcmp(xz_task_text(&done), "1"));
+    xz_task_drop_payload(&done);
     // Budget exhaustion leaves the accepted entries usable, and removal frees capacity.
     char name[XZ_TOOL_NAME];
     unsigned added = 0;
@@ -642,11 +644,25 @@ static void failures(claw_xiaozhi_handle_t s, xz_tools_t t, xz_transport_t net, 
     const char *cases[] = {"{\"script\":\"echo\",\"args\":{\"n\":-1}}", "{\"script\":\"echo\",\"args\":{\"n\":0}}"};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         id = receipt(call(t, net, 32 + i, XZ_RUN_LUA, cases[i]), NULL);
-        wait_task(s, XZ_LUA, id, XZ_TASK_FAILED);
+        wait_task(s, XZ_LUA, id, i ? XZ_TASK_DONE : XZ_TASK_FAILED);
         cJSON *body = cJSON_Parse(answer(call(t, net, 40 + i, XZ_GET_LUA, "{}")));
-        assert(!strcmp(xz_string(body, "status"), "failed") && xz_string(body, "error") && !member(body, "result"));
+        assert(!member(body, "result") && !member(body, "result_ref"));
+        if (i) {
+            assert(!strcmp(xz_string(body, "status"), "done") && !member(body, "error"));
+            assert(!strcmp(xz_string(body, "delivery_error"), "result_too_large"));
+        } else {
+            assert(!strcmp(xz_string(body, "status"), "failed") && xz_string(body, "error"));
+        }
         cJSON_Delete(body);
     }
+    // A synchronous call by name must not expose a private result path or
+    // turn a completed action into a request to retry it.
+    const char *large = answer(call(t, net, 42, "echo", "{\"n\":0}"));
+    assert(!strstr(large, "result_ref") && !strstr(large, ".json"));
+    cJSON *receipt = cJSON_Parse(large);
+    assert(!strcmp(xz_string(receipt, "status"), "done"));
+    assert(!strcmp(xz_string(receipt, "delivery_error"), "result_too_large"));
+    cJSON_Delete(receipt);
 }
 
 static void adaptive_lua(claw_xiaozhi_handle_t s, xz_transport_t net, const char *gate)
@@ -1013,7 +1029,8 @@ static void desktop_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_
 
 // Exercise the real rule snapshot. Override a registered script and block
 // session creation. Neither the wrapper nor the native command can bypass it.
-static void routed_tools(claw_xiaozhi_handle_t s, xz_transport_t net, struct agent_host_t *agent, const char *path)
+static void routed_tools(claw_xiaozhi_handle_t s, xz_transport_t net, struct agent_host_t *agent, const char *path,
+                         claw_lua_runtime_handle_t runtime, size_t job_slots)
 {
     FILE *file = fopen(path, "w");
     assert(file && fputs("return args.n + 1", file) >= 0 && !fclose(file));
@@ -1041,11 +1058,48 @@ static void routed_tools(claw_xiaozhi_handle_t s, xz_transport_t net, struct age
     assert(claw_event_router_reply_result(s->router, job, &ctx, &reply) == ESP_OK);
     free(reply);
     cJSON_Delete(body);
+    // The public job is an event ID. Match the native job through the owner,
+    // then verify that all three services handed off the same immutable value.
+    xz_task_result_t snapshot = {0};
+    assert(xz_lua_select(s, job, false, &snapshot) == ESP_OK && snapshot.payload);
+    char *list = NULL;
+    assert(claw_lua_runtime_list(runtime, &ctx, &list) == ESP_OK);
+    cJSON *jobs = cJSON_Parse(list), *row;
+    claw_lua_runtime_buffer_free(list);
+    claw_lua_job_id_t native_id = {0};
+    cJSON_ArrayForEach(row, jobs) {
+        const char *id = xz_string(row, "job_id");
+        claw_result_handle_t result = NULL;
+        if (claw_lua_runtime_acquire_result(runtime, id, &ctx, &result) == ESP_OK) {
+            if (result == snapshot.payload) {
+                strlcpy(native_id, id, sizeof(native_id));
+            }
+            claw_result_release(result);
+        }
+    }
+    cJSON_Delete(jobs);
+    assert(*native_id && !strcmp(xz_task_text(&snapshot), "10"));
+    xz_task_drop_payload(&snapshot);
     unsigned before = atomic_load(&agent->created);
     cJSON *result = member(call(tools, net, 303, XZ_AGENT_SESSIONS, "{\"action\":\"create\"}"), "result");
     assert(cJSON_IsTrue(member(result, "isError")) && atomic_load(&agent->created) == before);
     host_advance_time(301LL * 1000000);
     assert(claw_event_router_reply_result(s->router, job, &ctx, &reply) == ESP_ERR_NOT_FOUND);
+    for (size_t i = 0; i <= job_slots; ++i) {
+        run_config(runtime, CLAW_EXECUTION_SERVICE, "return false");
+    }
+    claw_result_handle_t gone = NULL;
+    assert(claw_lua_runtime_acquire_result(runtime, native_id, &ctx, &gone) == ESP_ERR_NOT_FOUND);
+    char query[128];
+    snprintf(query, sizeof(query), "{\"action\":\"get\",\"job_id\":\"%s\"}", job);
+    body = cJSON_Parse(answer(call(tools, net, 304, XZ_LUA_JOBS, query)));
+    assert(!strcmp(xz_string(body, "status"), "done") && member(body, "value")->valueint == 10);
+    cJSON_Delete(body);
+    // Readers can still finish after the voice history advances.
+    assert(xz_lua_select(s, job, false, &snapshot) == ESP_OK);
+    assert(!strcmp(answer(call(tools, net, 305, "echo", "{\"n\":10}")), "11"));
+    assert(!strcmp(xz_task_text(&snapshot), "10"));
+    xz_task_drop_payload(&snapshot);
     xz_tools_close(tools);
 }
 
@@ -1155,7 +1209,7 @@ int main(int argc, char **argv)
     snprintf(apps_dir, sizeof(apps_dir), "%s/apps", argv[1]);
     assert(mkdir(apps_dir, 0700) == 0);
     desktop_flow(lua, s, &net, apps_dir);
-    routed_tools(s, &net, &agent, draft);
+    routed_tools(s, &net, &agent, draft, lua, config.max_jobs);
     cJSON_Delete(net.reply);
     assert(claw_xiaozhi_stop(s, WAIT_MS) == ESP_OK);
     assert(claw_lua_runtime_stop(lua, WAIT_MS) == ESP_OK);

@@ -26,25 +26,46 @@ struct router_reply_t {
     char principal[128];
     claw_router_reply_fn callback;
     void *ctx;
-    const char *status, *field, *error;
-    char *body;
+    const char *status, *error; // Static names and Router-generated errors only.
+    claw_result_handle_t result;
     size_t bytes;
     int64_t expires; // Zero while pinned.
-    bool terminal;
+    bool terminal, pollable, consumed;
     claw_lua_wait_node_t *waiters;
     size_t readers;
     claw_lua_job_id_t job;
     router_execution_t *command; // Non-NULL only while waiting for the owner's poll.
 };
 
+static void drop_payload_locked(claw_event_router_handle_t h, router_reply_t *r)
+{
+    h->reply_bytes -= r->bytes;
+    r->bytes = 0;
+    claw_result_release(r->result);
+    r->result = NULL;
+}
+
 static void remove_reply(claw_event_router_handle_t h, router_reply_t **link)
 {
     router_reply_t *r = *link;
     *link = r->next;
     h->reply_count--;
-    h->reply_bytes -= r->bytes;
-    free(r->body);
+    drop_payload_locked(h, r);
     free(r);
+}
+
+// A poll can win the race with the result worker. Keep the record pinned only
+// until the worker and any already registered waiters have dropped their loans.
+static void retire_consumed_locked(claw_event_router_handle_t h, router_reply_t *r)
+{
+    if (r->consumed && r->expires && !r->readers) {
+        for (router_reply_t **p = &h->replies; *p; p = &(*p)->next) {
+            if (*p == r) {
+                remove_reply(h, p);
+                return;
+            }
+        }
+    }
 }
 
 void router_replies_free(claw_event_router_handle_t h)
@@ -105,6 +126,7 @@ esp_err_t router_reply_reserve_locked(claw_event_router_handle_t h, router_event
     r->source = packet->context.source;
     r->session = packet->context.session_id;
     r->agent = packet->context.agent_id;
+    r->pollable = request->responder && request->responder->command;
     r->callback = request->callback;
     r->ctx = request->ctx;
     packet->reply = r;
@@ -157,21 +179,20 @@ end:
 }
 
 static void store_locked(claw_event_router_handle_t h, router_reply_t *r, const char *status,
-                         const char *field, char *body)
+                         claw_result_handle_t result)
 {
-    size_t bytes = body ? strlen(body) + 1 : 0;
+    size_t bytes = result ? claw_result_size(result) + 1 : 0;
     while (bytes <= REPLY_STORAGE_BYTES && bytes > REPLY_STORAGE_BYTES - h->reply_bytes && evict_oldest(h)) {
     }
-    if (!body || bytes > REPLY_STORAGE_BYTES - h->reply_bytes) {
-        free(body);
+    if (!result || bytes > REPLY_STORAGE_BYTES - h->reply_bytes) {
+        claw_result_release(result);
         r->error = REPLY_ERROR("result_delivery_failed");
         return;
     }
     r->bytes = bytes;
     h->reply_bytes += bytes;
-    r->body = body;
+    r->result = result;
     r->status = status;
-    r->field = field;
 }
 
 void router_reply_started(router_execution_t *e)
@@ -183,21 +204,32 @@ void router_reply_started(router_execution_t *e)
 
 void router_reply_capture(router_execution_t *e, const char *id, claw_lua_job_status_t status)
 {
-    const char *field = NULL;
-    char *body = NULL;
+    claw_result_handle_t result = NULL;
     claw_event_router_handle_t h = e->owner;
-    esp_err_t err = claw_lua_runtime_copy_result(h->config.runtime, id, &e->native_context, &field, &body);
+    esp_err_t err = claw_lua_runtime_acquire_result(h->config.runtime, id, &e->native_context, &result);
     router_lock(h);
     store_locked(h, e->packet->reply, status == CLAW_LUA_JOB_STOPPED ? "cancelled" : claw_lua_job_status_name(status),
-                 field, err == ESP_OK ? body : NULL);
+                 err == ESP_OK ? result : NULL);
     router_unlock(h);
 }
 
-static void fail_reply(router_reply_t *r, const char *status, const char *error)
+static void fail_reply(claw_event_router_handle_t h, router_reply_t *r, const char *status, const char *error)
 {
-    r->field = "error";
-    r->error = error;
+    // Cancellation can supersede a captured script value before routing ends.
+    drop_payload_locked(h, r);
     r->status = status;
+    r->error = error;
+    // Lua can render static errors directly. Native callback and poll consumers
+    // share a single handle. Never evict another reply to allocate an error.
+    size_t bytes = strlen(error) + 1;
+    if ((r->callback || r->pollable) && bytes <= REPLY_STORAGE_BYTES - h->reply_bytes) {
+        r->result = claw_result_take(CLAW_RESULT_ERROR, strdup(error));
+        if (r->result) {
+            r->bytes = bytes;
+            h->reply_bytes += bytes;
+            r->error = NULL;
+        }
+    }
 }
 
 void router_reply_finish_locked(claw_event_router_handle_t h, router_event_t *packet)
@@ -207,14 +239,14 @@ void router_reply_finish_locked(claw_event_router_handle_t h, router_event_t *pa
         return;
     }
     if (packet->cancelled || h->stopping) {
-        fail_reply(r, "cancelled", REPLY_ERROR("cancelled"));
+        fail_reply(h, r, "cancelled", REPLY_ERROR("cancelled"));
     } else if (packet->result.last_error == ESP_ERR_TIMEOUT && (!r->status || !strcmp(r->status, "cancelled"))) {
-        fail_reply(r, "timeout", REPLY_ERROR("timeout"));
+        fail_reply(h, r, "timeout", REPLY_ERROR("timeout"));
     } else if (!r->status) {
         const char *error = packet->result.last_error == CLAW_LUA_ERR_BUSY ? REPLY_ERROR("busy") :
                             packet->result.last_error == ESP_ERR_NO_MEM ? REPLY_ERROR("no_memory") :
                             REPLY_ERROR("action_failed");
-        fail_reply(r, "failed", r->error ? r->error : error);
+        fail_reply(h, r, "failed", r->error ? r->error : error);
     }
     // A later auxiliary action can fail without invalidating an actual
     // business result. Its error stays available in router.result(id).
@@ -231,13 +263,14 @@ void router_reply_notify(claw_event_router_handle_t h, router_event_t *packet)
         return;
     }
     if (r->callback) {
-        r->callback(r->ctx, r->id, r->status, r->field, r->error ? r->error : r->body);
+        r->callback(r->ctx, r->id, r->status, r->result);
     }
     router_lock(h);
     r->callback = NULL;
     r->ctx = NULL;
     r->expires = esp_timer_get_time() + REPLY_TTL_US;
     packet->reply = NULL;
+    retire_consumed_locked(h, r);
     router_unlock(h);
 }
 
@@ -314,6 +347,7 @@ esp_err_t lua_module_router_wait_reply(claw_event_router_handle_t h, lua_State *
     }
     router_lock(h);
     r->readers--;
+    retire_consumed_locked(h, r);
     router_unlock(h);
     return err;
 }
@@ -335,19 +369,20 @@ esp_err_t claw_event_router_reply_result(claw_event_router_handle_t h, const cha
         router_unlock(h);
         return ESP_ERR_NOT_FINISHED;
     }
-    // Terminal data is immutable. Pin it while serializing outside the lock.
-    r->readers++;
+    // Status and local errors are static. The result reference is independent
+    // of reply history while the caller serializes the envelope outside the lock.
+    const char *status = r->status, *error = r->error;
+    claw_result_handle_t result = claw_result_retain(r->result);
     router_unlock(h);
     cJSON *obj = cJSON_CreateObject();
     if (obj && cJSON_AddStringToObject(obj, "event_id", id) &&
-            cJSON_AddStringToObject(obj, "status", r->status) &&
-            cJSON_AddRawToObject(obj, r->field, r->error ? r->error : r->body)) {
+            cJSON_AddStringToObject(obj, "status", status) &&
+            cJSON_AddRawToObject(obj, error ? "error" : claw_result_field(result),
+                                 error ? error : claw_result_data(result))) {
         *json = cJSON_PrintUnformatted(obj);
     }
     cJSON_Delete(obj);
-    router_lock(h);
-    r->readers--;
-    router_unlock(h);
+    claw_result_release(result);
     return *json ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
@@ -407,30 +442,42 @@ bool router_command_cancel_locked(router_execution_t *e)
 
 esp_err_t claw_event_router_poll_command(claw_event_router_handle_t h, const char *id,
                                          const claw_execution_context_t *ctx, claw_router_command_fn serve,
-                                         void *arg, char **json)
+                                         void *arg, claw_result_handle_t *result)
 {
-    if (!h || !id || !ctx || !ctx->principal || !serve || !json) {
+    if (!h || !id || !ctx || !ctx->principal || !serve || !result) {
         return ESP_ERR_INVALID_ARG;
     }
-    *json = NULL;
+    *result = NULL;
     router_lock(h);
     router_reply_t *r = owned_reply(h, id, ctx);
-    router_execution_t *e = r ? r->command : NULL;
+    if (!r || !r->pollable || r->consumed) {
+        router_unlock(h);
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (r->terminal) {
+        *result = claw_result_retain(r->result);
+        r->consumed = true;
+        retire_consumed_locked(h, r);
+        router_unlock(h);
+        return *result ? ESP_OK : ESP_ERR_NO_MEM;
+    }
+    router_execution_t *e = r->command;
     if (!e || e->packet->cancelled || h->stopping || esp_timer_get_time() >= e->native_context.deadline_us) {
         router_unlock(h);
-        return claw_event_router_reply_result(h, id, ctx, json);
+        return ESP_ERR_NOT_FINISHED;
     }
     // Claim once. The coordinator now drains this call even on cancellation.
     r->command = NULL;
     router_unlock(h);
     char *body = NULL;
     esp_err_t err = serve(arg, &body);
+    claw_result_handle_t payload = claw_result_take(err == ESP_OK ? CLAW_RESULT_VALUE : CLAW_RESULT_ERROR, body);
     router_lock(h);
     if (esp_timer_get_time() >= e->native_context.deadline_us) {
-        free(body);
+        claw_result_release(payload);
         err = ESP_ERR_TIMEOUT;
     } else {
-        store_locked(h, r, err == ESP_OK ? "done" : "failed", err == ESP_OK ? "value" : "error", body);
+        store_locked(h, r, err == ESP_OK ? "done" : "failed", payload);
     }
     e->completion_error = err;
     e->completed = true;

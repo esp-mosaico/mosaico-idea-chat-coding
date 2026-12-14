@@ -15,6 +15,8 @@
 
 #define XZ_AGENT_BUDGET_US (300LL * 1000000)
 #define XZ_AGENT_STACK_BYTES (12 * 1024)
+#define XZ_DELIVERY_TOO_LARGE "result_too_large"
+#define XZ_DELIVERY_NO_MEMORY "no_memory"
 
 // Nothing here borrows the voice worker, transport, RPC envelope or subtitle ring.
 // The service mutex protects callbacks, lookup and cancellation. Only the
@@ -32,7 +34,7 @@ struct xz_task {
     char *routed_text;
     char output_id[sizeof(((claw_event_t *)0)->event_id)];
     bool active, ended, delivered, submitting;
-    esp_err_t delivery_error;
+    esp_err_t im_error;
     bool hint_pending;
     xz_task_result_t result;
 };
@@ -55,10 +57,41 @@ const char *xz_lua_status_name(xz_task_phase_t phase)
     return xz_task_phase_name(phase);
 }
 
+void xz_task_drop_payload(xz_task_result_t *result)
+{
+    claw_result_release(result->payload);
+    result->payload = NULL;
+    result->delivery_error = NULL;
+}
+
+const char *xz_task_text(const xz_task_result_t *result)
+{
+    if (result->delivery_error) {
+        return result->delivery_error;
+    }
+    return result->payload ? claw_result_data(result->payload) : "";
+}
+
+// IM owns the input text only until its callback returns.
+esp_err_t xz_task_set_text(xz_task_result_t *result, const char *text)
+{
+    xz_task_drop_payload(result);
+    if (strnlen(text, XZ_TOOL_RESULT_BYTES) == XZ_TOOL_RESULT_BYTES) {
+        result->delivery_error = XZ_DELIVERY_TOO_LARGE;
+        return ESP_ERR_INVALID_SIZE;
+    }
+    result->payload = claw_result_take(CLAW_RESULT_TEXT, strdup(text));
+    if (!result->payload) {
+        result->delivery_error = XZ_DELIVERY_NO_MEMORY;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
 static void fail(xz_task_t j, const char *reason)
 {
     j->result.phase = XZ_TASK_FAILED;
-    strlcpy(j->result.text, reason, sizeof(j->result.text));
+    (void)xz_task_set_text(&j->result, reason);
 }
 
 // Only the last output of the original user turn is a voice reply. Router
@@ -70,8 +103,8 @@ static void finish_output(xz_task_t j)
     }
     if (!j->output_id[0]) {
         fail(j, "Agent finished without a text response");
-    } else if (j->delivery_error != ESP_OK) {
-        fail(j, esp_err_to_name(j->delivery_error));
+    } else if (j->im_error != ESP_OK) {
+        fail(j, esp_err_to_name(j->im_error));
     } else if (j->delivered) {
         j->result.phase = XZ_TASK_DONE;
     } else {
@@ -146,7 +179,7 @@ bool claw_xiaozhi_agent_event(claw_xiaozhi_handle_t s, const agent_host_event_t 
         case CLAW_AGENT_EVENT_KIND_OUTPUT_END:
             strlcpy(j->output_id, outbound_id ? outbound_id : "", sizeof(j->output_id));
             j->delivered = false;
-            j->delivery_error = ESP_OK;
+            j->im_error = ESP_OK;
             break;
         case CLAW_AGENT_EVENT_KIND_TURN_ENDED:
             j->ended = true;
@@ -165,7 +198,7 @@ bool claw_xiaozhi_agent_event(claw_xiaozhi_handle_t s, const agent_host_event_t 
         case CLAW_AGENT_EVENT_KIND_CANCELLED:
         case CLAW_AGENT_EVENT_KIND_INTERRUPTED:
             j->result.phase = XZ_TASK_CANCELLED;
-            j->result.text[0] = 0;
+            xz_task_drop_payload(&j->result);
             break;
         default:
             break;
@@ -189,10 +222,9 @@ esp_err_t xz_im_receive(const claw_im_gateway_message_t *message, void *ctx)
     xz_task_t j = s->jobs[XZ_AGENT][0];
     esp_err_t err = ESP_ERR_NOT_FOUND;
     if (running_on(j, message->session_id) && !strcmp(message->message_id, j->output_id) && !j->delivered) {
-        err = strlcpy(j->result.text, message->message, sizeof(j->result.text)) < sizeof(j->result.text) ?
-              ESP_OK : ESP_ERR_INVALID_SIZE;
+        err = xz_task_set_text(&j->result, message->message);
         j->delivered = true;
-        j->delivery_error = err;
+        j->im_error = err;
         finish_output(j);
     }
     xSemaphoreGive(s->mutex);
@@ -211,7 +243,7 @@ void claw_xiaozhi_route_finished(claw_xiaozhi_handle_t s, const claw_event_t *ev
             fail(j, err == ESP_OK ? "Router did not send the prompt to Agent" : esp_err_to_name(err));
             xSemaphoreGive(j->wake);
         } else if (j->output_id[0] && !strcmp(event->event_id, j->output_id) && !j->delivered) {
-            j->delivery_error = err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
+            j->im_error = err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
             finish_output(j);
         }
     }
@@ -288,12 +320,12 @@ static void agent_worker(void *arg)
     if (j->result.phase == XZ_TASK_RUNNING) {
         if (err == ESP_ERR_NOT_FINISHED) {
             j->result.phase = XZ_TASK_BUSY;
-            strlcpy(j->result.text, "Session busy. No input submitted.", sizeof(j->result.text));
+            (void)xz_task_set_text(&j->result, "Session busy. No input submitted.");
         } else if (err != ESP_OK && err != ESP_ERR_TIMEOUT) {
             fail(j, esp_err_to_name(err));
         } else {
             j->result.phase = XZ_TASK_TIMEOUT;
-            strlcpy(j->result.text, "Agent task timed out", sizeof(j->result.text));
+            (void)xz_task_set_text(&j->result, "Agent task timed out");
         }
     }
     bool cancel = accepted && !j->ended && (j->result.phase == XZ_TASK_CANCELLING || j->result.phase == XZ_TASK_TIMEOUT);
@@ -307,7 +339,7 @@ static void agent_worker(void *arg)
     }
     if (j->result.phase == XZ_TASK_CANCELLING) {
         j->result.phase = XZ_TASK_CANCELLED;
-        j->result.text[0] = 0;
+        xz_task_drop_payload(&j->result);
     }
     j->result.request_id = 0;
     j->completed_us = esp_timer_get_time();
@@ -326,15 +358,16 @@ static void dispose(xz_task_t j)
         if (j->wake) {
             vSemaphoreDelete(j->wake);
         }
+        xz_task_drop_payload(&j->result);
         cJSON_Delete(j->rpc_id);
         free(j->prompt);
         free(j);
     }
 }
 
-// The result worker pins the reply until return. Stop drains the task before
-// disposing its storage. Never forward a private file reference to the peer.
-static void script_finished(void *arg, const char *id, const char *status, const char *field, const char *json)
+// The callback borrows a sealed payload. Keep only deliverable results, never
+// private file descriptors. The voice limit cannot change the script outcome.
+static void script_finished(void *arg, const char *id, const char *status, claw_result_handle_t result)
 {
     (void)id;
     xz_task_t j = arg;
@@ -342,14 +375,14 @@ static void script_finished(void *arg, const char *id, const char *status, const
     xz_task_phase_t phase = !strcmp(status, "done") ? XZ_TASK_DONE :
                             !strcmp(status, "timeout") ? XZ_TASK_TIMEOUT :
                             !strcmp(status, "cancelled") ? XZ_TASK_CANCELLED : XZ_TASK_FAILED;
-    if (!strcmp(field, "result_ref") || strlen(json) >= XZ_TOOL_RESULT_BYTES) {
-        json = "Script returned no inline result or exceeded the device tool limit";
-        if (phase == XZ_TASK_DONE) {
-            phase = XZ_TASK_FAILED;
-        }
-    }
     xSemaphoreTake(s->mutex, portMAX_DELAY);
-    strlcpy(j->result.text, json, sizeof(j->result.text));
+    if (!result) {
+        j->result.delivery_error = XZ_DELIVERY_NO_MEMORY;
+    } else if (claw_result_kind(result) == CLAW_RESULT_REFERENCE || claw_result_size(result) >= XZ_TOOL_RESULT_BYTES) {
+        j->result.delivery_error = XZ_DELIVERY_TOO_LARGE;
+    } else {
+        j->result.payload = claw_result_retain(result);
+    }
     j->result.phase = phase;
     j->completed_us = esp_timer_get_time();
     j->active = false;
@@ -530,18 +563,18 @@ void xz_tasks_cancel_locked(claw_xiaozhi_handle_t s)
 
 static void snapshot(const xz_task_result_t *r, xz_task_result_t *out)
 {
-    out->id = r->id;
-    out->phase = r->phase;
-    out->yield_at_us = r->yield_at_us;
-    out->detached = r->detached;
-    strlcpy(out->job_id, r->job_id, sizeof(out->job_id));
-    out->claw_session_id = r->claw_session_id;
-    out->request_id = r->phase == XZ_TASK_RUNNING ? r->request_id : 0;
-    strlcpy(out->title, r->title, sizeof(out->title));
-    strlcpy(out->approval_tool, r->approval_tool, sizeof(out->approval_tool));
-    strlcpy(out->script, r->script, sizeof(out->script));
-    // Only publish the last, terminal output.
-    strlcpy(out->text, out->phase >= XZ_TASK_DONE ? r->text : "", sizeof(out->text));
+    xz_task_drop_payload(out);
+    *out = *r;
+    if (r->phase != XZ_TASK_RUNNING) {
+        out->request_id = 0;
+    }
+    // Never publish intermediate Agent output or borrow storage after unlock.
+    if (r->phase >= XZ_TASK_DONE) {
+        out->payload = claw_result_retain(r->payload);
+    } else {
+        out->payload = NULL;
+        out->delivery_error = NULL;
+    }
 }
 
 esp_err_t xz_task_get(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id, bool cancel, xz_task_result_t *out)
@@ -696,6 +729,7 @@ bool xz_task_view_locked(claw_xiaozhi_handle_t s, xz_task_result_t *view)
         return true;
     }
     if (view->id) {
+        xz_task_drop_payload(view);
         view->id = 0;
         return true;
     }

@@ -199,7 +199,7 @@ esp_err_t claw_xiaozhi_try_read(claw_xiaozhi_handle_t s, uint32_t generation, ui
         text->result[0] = 0;
     } else if (text->completed_task != r->id) {
         text->result[0] = 0;
-        append_text(text->result, text->result_size, r->text);
+        append_text(text->result, text->result_size, xz_task_text(r));
     }
     xSemaphoreGive(s->mutex);
     return ESP_OK;
@@ -223,6 +223,7 @@ static int close_view(lua_State *L)
             claw_service_ref_release(v->ref);
         }
     }
+    xz_task_drop_payload(&v->task);
     memset(v, 0, sizeof(*v));
     return 0;
 }
@@ -266,6 +267,8 @@ static int poll_view(lua_State *L)
     claw_xiaozhi_status_t status = {.state = "disabled"};
     uint32_t first = 0, newest_revision = 0;
     bool waiting = false, unavailable = false, task_changed = false;
+    // Also drops the staging reference if a previous Lua allocation raised.
+    xz_task_drop_payload(&v->task);
     v->row.id = 0;
     claw_xiaozhi_handle_t s = claw_service_ref_acquire(v->ref);
     if (s) {
@@ -311,8 +314,8 @@ static int poll_view(lua_State *L)
             lua_createtable(L, 0, 3);
             lua_pushinteger(L, v->task.id); lua_setfield(L, -2, "id");
             field(L, "phase", xz_task_phase_name(v->task.phase));
-            field(L, "result", v->task.text);
-            memset(v->task.text, 0, sizeof(v->task.text));
+            field(L, "result", xz_task_text(&v->task));
+            xz_task_drop_payload(&v->task);
         } else {
             lua_pushboolean(L, false);
         }
