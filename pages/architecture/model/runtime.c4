@@ -218,7 +218,7 @@ model {
   esp.main.agent_bridge -[calls]-> esp.lua_modules.xiaozhi.service '校验委派路由，关联 Agent 轮次，隔离权限请求'
   esp.lua_modules.xiaozhi.service -[calls]-> esp.runtime.agent_host '路由匹配后独占空闲会话，按本轮回复路由请求中断'
   esp.lua_modules.im.gateway -[event_flow]-> esp.lua_modules.xiaozhi.service '按会话与输出事件标识交付结果，轮次结束后返回 MCP 回执'
-  esp.lua_modules.xiaozhi.service -[calls]-> esp.runtime.claw_lua_runtime '校验参数并提交选中的脚本版本，按任务编号查询或取消后台作业'
+  esp.lua_modules.xiaozhi.service -[calls]-> esp.runtime.claw_lua_runtime '按注册名校验脚本，共用 Lua 工具提交与等待策略，完成回调触发语音提醒'
   esp.lua_modules.scheduler.api -[calls]-> esp.lua_modules.scheduler.service '调度定义与状态'
   esp.http -[calls]-> esp.lua_modules.router.service '自动化页：读取规则；按 revision 整表 CAS 替换'
   esp.http -[calls]-> esp.lua_modules.scheduler.service '自动化页：借用 service ref 列表、增删改、启停与立即触发'

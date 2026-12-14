@@ -50,6 +50,14 @@ menu "Lua runtime budgets"
         int "Temporary result lifetime in seconds"
         range 1 86400
         default 600
+    config CLAW_LUA_DEFAULT_YIELD_MS
+        int "Time to wait for an interactive Lua tool before returning a job ID (ms)"
+        range 0 3600000
+        default 3000
+        help
+            Applies to lua_exec and background-capable voice scripts. Zero
+            waits for the terminal result. This does not limit job runtime.
+
     config CLAW_LUA_DEFAULT_TIMEOUT_MS
         int "Default execution deadline in milliseconds"
         range 100 3600000

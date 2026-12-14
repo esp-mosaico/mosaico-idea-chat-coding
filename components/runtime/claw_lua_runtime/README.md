@@ -23,6 +23,12 @@ by `max_concurrent + 1`, so unrelated router keys can run Lua concurrently witho
 removing the reserved slot's protection against ordinary job saturation.
 Admission failure is explicit; CLAW_LUA_ERR_BUSY means no new job was accepted.
 
+Interactive callers use `claw_lua_runtime_submit_tool` with an owned completion
+callback. Pass a wait output for `lua_exec` or NULL for `lua_run`.
+The default foreground wait is configurable (3000 ms). Explicit zero waits
+for completion. The caller keeps the same job, callback and execution deadline
+when a positive wait expires. Query, tail and cancel use the original identity.
+
 When timeout_set is false, the configured default applies. An explicitly
 specified zero timeout runs until cancelled; a host deadline takes precedence.
 Cancellation changes a live job to stopping. The terminal stopped state is

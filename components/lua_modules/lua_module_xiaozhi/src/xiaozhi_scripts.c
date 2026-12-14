@@ -31,7 +31,7 @@ static const struct {
     },
     {XZ_GET_AGENT, "收到设备提示 " XZ_AGENT_HINT " N 时，必须用 task_id=N 查询并按实际状态和结果播报。用户可随时查询，省略编号查最近一次 Agent 任务。", "task_id", false},
     {XZ_CANCEL_AGENT, "仅在用户明确要求停止时取消指定 ESP-Claw Agent 任务。先查询编号，已执行的操作无法撤回。", "task_id", true},
-    {XZ_GET_LUA, "查询 run_lua_async 的进度或结果。省略 task_id 查询最近一次 Lua 任务，重连后也可查询。", "task_id", false},
+    {XZ_GET_LUA, "收到设备提示 " XZ_LUA_HINT " N 时用 task_id=N 查询并按结果播报。省略编号查最近一次 Lua 后台任务。", "task_id", false},
     {XZ_CANCEL_LUA, "仅在用户明确要求停止时按 task_id 取消后台 Lua 任务。已执行的操作无法撤回。", "task_id", true},
 };
 
@@ -156,7 +156,7 @@ static cJSON *property(cJSON *schema, const char *name, const char *type, const 
 
 static bool describe_script(cJSON *list, const xz_script_t *script)
 {
-    static const char hint[] = " 本调用等待结果。需后台执行时用 " XZ_RUN_LUA "。";
+    static const char hint[] = " 耗时较长时返回任务编号。可用 " XZ_LUA_RUN " 立即转后台。";
     char description[sizeof(script->description) + sizeof(hint)];
     snprintf(description, sizeof(description), "%s%s", script->description, script->async ? hint : "");
     cJSON *schema = tool_schema(list, script->name, description);
@@ -197,7 +197,60 @@ static bool describe_apps(cJSON *list, const char *name)
            cJSON_AddFalseToObject(schema, "additionalProperties");
 }
 
-static bool describe_native(cJSON *list, const char *app_tool)
+static size_t script_index(claw_xiaozhi_handle_t s, const char *name);
+
+static const char *const lua_methods[] = {XZ_LUA_EXEC, XZ_LUA_RUN, XZ_LUA_JOBS, XZ_LUA_STOP};
+
+bool xz_lua_method(const char *name, size_t length)
+{
+    for (size_t i = 0; i < sizeof(lua_methods) / sizeof(lua_methods[0]); ++i) {
+        if (length == strlen(lua_methods[i]) && !strncmp(name, lua_methods[i], length)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool describe_lua_methods(claw_xiaozhi_handle_t s, cJSON *list)
+{
+    for (size_t i = 0; i < sizeof(lua_methods) / sizeof(lua_methods[0]); ++i) {
+        const char *name = lua_methods[i];
+        if (script_index(s, name) < s->script_count) {
+            // An older published script retains its name after a firmware upgrade.
+            continue;
+        }
+        bool exec = !strcmp(name, XZ_LUA_EXEC), run = !strcmp(name, XZ_LUA_RUN), jobs = !strcmp(name, XZ_LUA_JOBS);
+        const char *desc = exec ? "执行已注册脚本。支持后台的脚本等待较久会返回 job_id，勿重复提交。仅 args 传入脚本。" :
+                           run ? "立即后台运行支持异步的已注册脚本。用 lua_jobs 查询，勿重复提交。" :
+                           jobs ? "list 列出保留的 Lua 任务，get 查结果，tail 读日志。get 和 tail 需 job_id。" :
+                           "仅在用户要求停止时按 job_id 取消 Lua 任务。";
+        cJSON *schema = tool_schema(list, name, desc);
+        if (!schema || !cJSON_AddFalseToObject(schema, "additionalProperties")) {
+            return false;
+        }
+        if (exec || run) {
+            if (!property(schema, "script", "string", "已注册的工具名", true) ||
+                    !property(schema, "args", "object", "按工具声明填写", false) ||
+                    !property(schema, "timeout_ms", "integer", "执行时限，仅可缩短", false) ||
+                    (exec && !property(schema, "yield_time_ms", "integer", "等待毫秒数，0 等待执行完成", false))) {
+                return false;
+            }
+        } else if (!property(schema, "job_id", "string", "返回的 Lua 作业编号", !jobs)) {
+            return false;
+        } else if (jobs) {
+            cJSON *action = property(schema, "action", "string", NULL, true);
+            cJSON *values = cJSON_AddArrayToObject(action, "enum");
+            if (!values || !add_name(values, "list") || !add_name(values, "get") || !add_name(values, "tail") ||
+                    !property(schema, "since_seq", "string", "日志偏移，十进制", false) ||
+                    !property(schema, "max_bytes", "integer", "日志字节数，1..1024", false)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool describe_native(claw_xiaozhi_handle_t s, cJSON *list, const char *app_tool)
 {
     bool ok = true;
     for (size_t i = 0; ok && i < sizeof(commands) / sizeof(commands[0]); ++i) {
@@ -216,7 +269,7 @@ static bool describe_native(cJSON *list, const char *app_tool)
                  property(schema, "title", "string", "仅 create，省略时由首条消息命名", false);
         }
     }
-    return ok && describe_async(list) && (!*app_tool || describe_apps(list, app_tool));
+    return ok && describe_lua_methods(s, list) && describe_async(list) && (!*app_tool || describe_apps(list, app_tool));
 }
 
 static int compare_parameters(const void *a, const void *b)
@@ -254,7 +307,7 @@ static bool parse_cursor(claw_xiaozhi_handle_t s, const char *token, size_t *ind
     char *end;
     errno = 0;
     unsigned long offset = strtoul(digits, &end, 10);
-    if (!isdigit((unsigned char)*digits) || *end || errno || offset >= s->script_count) {
+    if (!isdigit((unsigned char) * digits) || *end || errno || offset >= s->script_count) {
         return false;
     }
     *index = offset;
@@ -288,7 +341,7 @@ static esp_err_t tool_page(claw_xiaozhi_handle_t s, const cJSON *cursor, cJSON *
             return ESP_ERR_INVALID_ARG;
         }
     } else {
-        if (!describe_native(list, s->app_tool_name)) {
+        if (!describe_native(s, list, s->app_tool_name)) {
             return ESP_ERR_NO_MEM;
         }
         char *native = cJSON_PrintUnformatted(list);
@@ -530,6 +583,9 @@ static esp_err_t register_script(claw_xiaozhi_handle_t s, const char *name, cons
                                  const stored_record_t *stored, uint32_t *revision)
 {
     if (!s || (name && !strcmp(name, s->app_tool_name)) || (source && strlen(source) > s->max_script_bytes)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (name && !stored && xz_lua_method(name, strlen(name))) {
         return ESP_ERR_INVALID_ARG;
     }
     xz_script_t *script = NULL;

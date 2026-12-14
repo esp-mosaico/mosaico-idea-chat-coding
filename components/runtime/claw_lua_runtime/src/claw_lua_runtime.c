@@ -676,6 +676,26 @@ esp_err_t claw_lua_runtime_submit(claw_lua_runtime_handle_t handle, const claw_l
     return runtime_submit(handle, request, context, out_id, NULL, NULL, NULL);
 }
 
+#ifndef CONFIG_CLAW_LUA_DEFAULT_YIELD_MS
+// The standalone host fixture builds without Kconfig.
+#define CONFIG_CLAW_LUA_DEFAULT_YIELD_MS 3000
+#endif
+
+esp_err_t claw_lua_runtime_submit_tool(claw_lua_runtime_handle_t handle, const claw_lua_request_t *request,
+                                       const claw_execution_context_t *context, const uint32_t *yield_time_ms,
+                                       uint32_t *out_wait_ms, claw_lua_job_id_t out_id)
+{
+    if (!handle || !request || !request->on_complete) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint32_t wait = yield_time_ms ? *yield_time_ms : CONFIG_CLAW_LUA_DEFAULT_YIELD_MS;
+    uint32_t timeout = request->timeout_set ? request->timeout_ms : handle->config.default_timeout_ms;
+    if (out_wait_ms) {
+        *out_wait_ms = timeout && wait >= timeout ? 0 : wait;
+    }
+    return claw_lua_runtime_submit(handle, request, context, out_id);
+}
+
 esp_err_t claw_lua_ipc_submit(claw_lua_runtime_handle_t handle, const claw_lua_request_t *request,
                               const claw_execution_context_t *context, const claw_lua_ipc_config_t *config,
                               claw_lua_job_id_t id, claw_lua_ipc_handle_t *endpoint)

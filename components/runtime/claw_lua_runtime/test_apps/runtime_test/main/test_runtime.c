@@ -497,9 +497,10 @@ TEST_CASE("runtime completion callbacks observe pinned terminal records", "[runt
     static const struct {
         const char *code;
         claw_lua_job_status_t status;
+        uint32_t yield_ms, expected_wait_ms;
     } cases[] = {
-        {"return false", CLAW_LUA_JOB_DONE}, {"error('failed')", CLAW_LUA_JOB_FAILED},
-        {"while true do end", CLAW_LUA_JOB_TIMEOUT}, {"while true do end", CLAW_LUA_JOB_STOPPED},
+        {"return false", CLAW_LUA_JOB_DONE, 0, 0}, {"error('failed')", CLAW_LUA_JOB_FAILED, 10, 10},
+        {"while true do end", CLAW_LUA_JOB_TIMEOUT, 30, 0}, {"while true do end", CLAW_LUA_JOB_STOPPED, 60, 0},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         probe.expected = cases[i].status;
@@ -509,7 +510,11 @@ TEST_CASE("runtime completion callbacks observe pinned terminal records", "[runt
         claw_lua_job_id_t id;
         esp_err_t submitted = CLAW_LUA_ERR_BUSY;
         for (unsigned n = 0; n < RUNTIME_WAIT_POLLS && submitted == CLAW_LUA_ERR_BUSY; ++n) {
-            submitted = claw_lua_runtime_submit(runtime, &request, &s_context, id);
+            uint32_t wait_ms = UINT32_MAX;
+            submitted = claw_lua_runtime_submit_tool(runtime, &request, &s_context, &cases[i].yield_ms, &wait_ms, id);
+            if (submitted == ESP_OK) {
+                TEST_ASSERT_EQUAL(cases[i].expected_wait_ms, wait_ms);
+            }
             if (submitted == CLAW_LUA_ERR_BUSY) {
                 vTaskDelay(RUNTIME_POLL_TICKS);
             }

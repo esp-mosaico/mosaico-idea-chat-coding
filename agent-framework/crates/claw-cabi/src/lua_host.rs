@@ -61,6 +61,20 @@ impl InvocationContext {
         })
     }
 
+    // The voice delegate owns its foreground wait and consumes only the
+    // original turn. A second detached turn would lose the voice reply.
+    pub(crate) fn outer_waits_for_turn(&self) -> bool {
+        const VOICE_CHANNEL: &[u8] = b"xiaozhi\0";
+        self.route.as_ref().is_some_and(|route| {
+            route
+                .channel
+                .iter()
+                .take(VOICE_CHANNEL.len())
+                .map(|&b| b as u8)
+                .eq(VOICE_CHANNEL.iter().copied())
+        })
+    }
+
     fn ffi(&self) -> ExecutionContext {
         ExecutionContext {
             source: MODEL_SOURCE,
@@ -202,6 +216,8 @@ impl LuaHost {
         mut request: LuaRequest,
         context: Arc<InvocationContext>,
         path_rule: Option<&str>,
+        yield_time_ms: Option<u32>,
+        wait_ms: Option<&mut u32>,
     ) -> ToolResult<(String, ToolCompletionFuture)> {
         let (sender, receiver) = oneshot::channel();
         let completion = Box::new(JobCompletion {
@@ -219,8 +235,18 @@ impl LuaHost {
         if request.on_approval.is_some() {
             execution.approval_policy = CLAW_APPROVAL_ASK;
         }
-        let error =
-            unsafe { claw_lua_runtime_submit(self.runtime, &request, &execution, id.as_mut_ptr()) };
+        let error = unsafe {
+            claw_lua_runtime_submit_tool(
+                self.runtime,
+                &request,
+                &execution,
+                yield_time_ms
+                    .as_ref()
+                    .map_or(core::ptr::null(), core::ptr::from_ref),
+                wait_ms.map_or(core::ptr::null_mut(), core::ptr::from_mut),
+                id.as_mut_ptr(),
+            )
+        };
         if error != ESP_OK {
             drop(unsafe { Box::from_raw(raw) });
             return Err(match path_rule {

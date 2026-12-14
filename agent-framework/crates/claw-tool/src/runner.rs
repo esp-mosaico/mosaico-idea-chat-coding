@@ -245,8 +245,16 @@ fn start_detached(
     Box::pin(
         async move {
             let output = match tool.invoke_detached(&invocation).await {
-                Ok(detached) => {
-                    let (accepted, future, on_delivered) = detached.into_parts();
+                Ok(super::DetachedTool::Completed(output)) => {
+                    // Dropping the sender drains the detached stream without a second result.
+                    trace_result(&output, false);
+                    output
+                }
+                Ok(super::DetachedTool::Running {
+                    accepted,
+                    completion: future,
+                    on_delivered,
+                }) => {
                     let _ = completion.send((future, on_delivered));
                     accepted
                 }
@@ -367,8 +375,14 @@ mod tests {
     }
 
     impl DetachedToolHandler for DynamicDetachedTool {
-        fn invoke<'a>(&'a self, _call: &'a ToolInvocation) -> DetachedToolFuture<'a> {
-            Box::pin(async {
+        fn invoke<'a>(&'a self, call: &'a ToolInvocation) -> DetachedToolFuture<'a> {
+            Box::pin(async move {
+                if call.id() == Some("inline") {
+                    return Ok(DetachedTool::Completed(ToolOutput {
+                        content: "inline".into(),
+                        ok: true,
+                    }));
+                }
                 Ok(DetachedTool::new(
                     ToolOutput {
                         content: "accepted-with-id".to_owned(),
@@ -448,6 +462,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unwrap_used)]
     fn dynamic_detached_tool_controls_accepted_and_completed_outputs() {
         let mut tools = ToolSet::empty();
         assert!(tools
@@ -463,6 +478,13 @@ mod tests {
         let Ok(call) = ToolInvocation::try_new(Some("call-dynamic"), "dynamic", "{}") else {
             return;
         };
+
+        let inline = ToolInvocation::try_new(Some("inline"), "dynamic", "{}").unwrap();
+        let (join, detach) = ToolRunner::new(&tools).run(vec![inline]);
+        let joined = block_on(join.collect::<Vec<_>>());
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined.first().unwrap().1.content, "inline");
+        assert!(block_on(detach.unwrap().collect::<Vec<_>>()).is_empty());
 
         let (join, detach) = ToolRunner::new(&tools).run(vec![call]);
         let joined = block_on(join.collect::<Vec<_>>());

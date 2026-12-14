@@ -239,6 +239,29 @@ esp_err_t claw_lua_runtime_submit(claw_lua_runtime_handle_t handle, const claw_l
                                   const claw_execution_context_t *context, claw_lua_job_id_t out_id);
 
 /**
+ * @brief Submit a tool once and resolve its nonblocking foreground wait policy
+ *
+ * The caller races its own event loop against on_complete. On expiry retain
+ * the same callback and job ID for background delivery. Never resubmit.
+ *
+ * @param[in]  handle         Lua runtime handle
+ * @param[in]  request        Job request with a required completion callback
+ * @param[in]  context        Trusted execution context
+ * @param[in]  yield_time_ms  Optional override, NULL uses the build default, zero waits for completion
+ * @param[out] out_wait_ms    NULL for immediate background execution, otherwise the wait in milliseconds.
+ *                            Zero means wait for completion, including when the job timeout comes first.
+ * @param[out] out_id         Assigned job ID on success
+ *
+ * @return
+ *       - ESP_OK               Job accepted
+ *       - ESP_ERR_INVALID_ARG  Missing handle, request or completion callback
+ *       - Others               Errors from claw_lua_runtime_submit()
+ */
+esp_err_t claw_lua_runtime_submit_tool(claw_lua_runtime_handle_t handle, const claw_lua_request_t *request,
+                                       const claw_execution_context_t *context, const uint32_t *yield_time_ms,
+                                       uint32_t *out_wait_ms, claw_lua_job_id_t out_id);
+
+/**
  * @brief Retrieve a snapshot of a job by ID or name
  *
  *        Caller must free out with claw_lua_runtime_snapshot_free().

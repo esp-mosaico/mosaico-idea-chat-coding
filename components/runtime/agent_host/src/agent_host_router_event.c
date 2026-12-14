@@ -130,14 +130,18 @@ static esp_err_t translate(const agent_host_event_t *view, agent_host_router_eve
         event->text = (char *)view->text;
         ok = add_counter(payload, "turn_id", view->turn_id);
         break;
-    case CLAW_AGENT_EVENT_KIND_TOOL_CALL:
+    case CLAW_AGENT_EVENT_KIND_TOOL_CALL: {
+        const claw_agent_tool_result_event_t *result = &raw->data.tool_result;
         kind = "tool_call";
         type = "agent_stage";
-        event->text = "Tool completed";
-        ok = add_string(payload, "tool_call_id", raw->data.tool_call.id) &&
-             add_string(payload, "tool_name", raw->data.tool_call.name) &&
-             add_string(payload, "arguments_json", raw->data.tool_call.arguments_json);
+        event->text = result->background ? "Tool running in background" : result->ok ? "Tool completed" : "Tool failed";
+        ok = add_string(payload, "tool_call_id", result->call.id) &&
+             add_string(payload, "tool_name", result->call.name) &&
+             add_string(payload, "arguments_json", result->call.arguments_json) &&
+             cJSON_AddBoolToObject(payload, "ok", result->ok) &&
+             cJSON_AddBoolToObject(payload, "background", result->background);
         break;
+    }
     case CLAW_AGENT_EVENT_KIND_ITERATION_STARTED:
         kind = "iteration_started";
         ok = add_counter(payload, "iteration_id", raw->data.iteration.iteration_id);

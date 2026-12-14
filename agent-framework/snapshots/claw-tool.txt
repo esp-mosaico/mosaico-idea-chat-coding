@@ -3,6 +3,15 @@ pub use claw_tool::Action
 pub use claw_tool::Resource
 pub use claw_tool::RiskClass
 pub macro claw_tool::tool_metadata!
+pub enum claw_tool::DetachedTool
+pub claw_tool::DetachedTool::Completed(claw_tool::ToolOutput)
+pub claw_tool::DetachedTool::Running
+pub claw_tool::DetachedTool::Running::accepted: claw_tool::ToolOutput
+pub claw_tool::DetachedTool::Running::completion: claw_tool::ToolCompletionFuture
+pub claw_tool::DetachedTool::Running::on_delivered: core::option::Option<alloc::boxed::Box<(dyn core::ops::function::FnOnce() + core::marker::Send + 'static)>>
+impl claw_tool::DetachedTool
+pub fn claw_tool::DetachedTool::new(claw_tool::ToolOutput, claw_tool::ToolCompletionFuture) -> Self
+pub fn claw_tool::DetachedTool::with_on_delivered(self, impl core::ops::function::FnOnce() + core::marker::Send + 'static) -> Self
 pub enum claw_tool::ToolError
 pub claw_tool::ToolError::InvalidArguments(alloc::string::String)
 pub claw_tool::ToolError::InvalidArgumentsJson(alloc::string::String)
@@ -30,10 +39,6 @@ pub fn claw_tool::DetachedOutput::acknowledge(&mut self)
 pub fn claw_tool::DetachedOutput::into_parts(self) -> (claw_tool::ToolInvocation, claw_tool::ToolOutput)
 pub fn claw_tool::DetachedOutput::invocation(&self) -> &claw_tool::ToolInvocation
 pub fn claw_tool::DetachedOutput::output(&self) -> &claw_tool::ToolOutput
-pub struct claw_tool::DetachedTool
-impl claw_tool::DetachedTool
-pub fn claw_tool::DetachedTool::new(claw_tool::ToolOutput, claw_tool::ToolCompletionFuture) -> Self
-pub fn claw_tool::DetachedTool::with_on_delivered(self, impl core::ops::function::FnOnce() + core::marker::Send + 'static) -> Self
 pub struct claw_tool::RetryCount
 impl claw_tool::RetryCount
 pub fn claw_tool::RetryCount::extra(u32) -> Self

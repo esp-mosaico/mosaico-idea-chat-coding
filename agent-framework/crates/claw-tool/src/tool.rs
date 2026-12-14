@@ -15,34 +15,35 @@ pub type DetachedToolFuture<'a> =
 pub type ToolResult<T> = Result<T, ToolInvokeError>;
 pub(crate) type DeliveryAck = Box<dyn FnOnce() + Send + 'static>;
 
-/// The two settlements produced by a dynamically detached tool.
-///
-/// The accepted output is returned to the current model turn. The completion
-/// future is transferred to the owning Agent runtime and may finish after that
-/// turn has ended.
-pub struct DetachedTool {
-    accepted: ToolOutput,
-    completion: ToolCompletionFuture,
-    on_delivered: Option<DeliveryAck>,
+/// A tool may finish during its foreground wait or return a receipt and
+/// transfer its single remaining completion to the owning Agent.
+pub enum DetachedTool {
+    Completed(ToolOutput),
+    Running {
+        accepted: ToolOutput,
+        completion: ToolCompletionFuture,
+        on_delivered: Option<DeliveryAck>,
+    },
 }
 
 impl DetachedTool {
     pub fn new(accepted: ToolOutput, completion: ToolCompletionFuture) -> Self {
-        Self {
+        Self::Running {
             accepted,
             completion,
             on_delivered: None,
         }
     }
 
-    /// Register a callback invoked once when the completed output is delivered into context.
+    /// Register a callback for delivery of a background result into context.
     pub fn with_on_delivered(mut self, on_delivered: impl FnOnce() + Send + 'static) -> Self {
-        self.on_delivered = Some(Box::new(on_delivered));
+        if let Self::Running {
+            on_delivered: ack, ..
+        } = &mut self
+        {
+            *ack = Some(Box::new(on_delivered));
+        }
         self
-    }
-
-    pub(crate) fn into_parts(self) -> (ToolOutput, ToolCompletionFuture, Option<DeliveryAck>) {
-        (self.accepted, self.completion, self.on_delivered)
     }
 }
 
