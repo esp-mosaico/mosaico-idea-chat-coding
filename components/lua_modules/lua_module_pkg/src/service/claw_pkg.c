@@ -376,9 +376,9 @@ static bool config_valid(const claw_pkg_config_t *config)
 static esp_err_t prepare_directories(claw_pkg_handle_t pkg)
 {
     char path[PKG_PATH_SIZE];
-    // Staged trees never survive a reboot; recovery has already settled the journal.
+    // Recovery settled the journal. Reuse the staging directory to avoid a LittleFS allocation scan on every boot.
     ESP_RETURN_ON_ERROR(pkg_store_path(pkg, true, PKG_STAGING_DIR, NULL, path, sizeof(path)), TAG, "staging path");
-    esp_err_t err = claw_utils_file_remove_tree(path, PKG_TREE_DEPTH);
+    esp_err_t err = claw_utils_file_clear_directory(path, PKG_TREE_DEPTH);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Stale staging cleanup failed: %s", esp_err_to_name(err));
     }
@@ -421,12 +421,14 @@ esp_err_t claw_pkg_create(const claw_pkg_config_t *config, claw_pkg_handle_t *ou
         err = claw_service_ref_create(&pkg->ref);
     }
     if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Recovering package state");
         err = pkg_recover(pkg);
     }
     if (err == ESP_OK) {
         err = prepare_directories(pkg);
     }
     if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Package storage ready");
         const claw_task_config_t task = {
             .name = "claw_pkg", .stack_size = config->task_stack, .priority = config->task_priority,
             .core_id = tskNO_AFFINITY, .stack_policy = CLAW_TASK_STACK_INTERNAL_ONLY, // Writes flash
