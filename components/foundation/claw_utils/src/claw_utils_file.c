@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -281,7 +282,7 @@ FILE *claw_utils_file_create_exclusive(const char *path)
     return file;
 }
 
-static esp_err_t remove_tree(const char *path, unsigned depth, unsigned max_depth)
+static esp_err_t remove_tree(const char *path, unsigned depth, unsigned max_depth, bool keep_directory)
 {
     struct stat st;
     if (file_stat(path, &st)) {
@@ -298,8 +299,15 @@ static esp_err_t remove_tree(const char *path, unsigned depth, unsigned max_dept
         return ESP_FAIL;
     }
     esp_err_t err = ESP_OK;
-    struct dirent *item;
-    while (err == ESP_OK && (item = readdir(dir))) {
+    while (err == ESP_OK) {
+        errno = 0;
+        struct dirent *item = readdir(dir);
+        if (!item) {
+            if (errno) {
+                err = ESP_FAIL;
+            }
+            break;
+        }
         if (!strcmp(item->d_name, ".") || !strcmp(item->d_name, "..")) {
             continue;
         }
@@ -307,12 +315,14 @@ static esp_err_t remove_tree(const char *path, unsigned depth, unsigned max_dept
         if (asprintf(&child, "%s/%s", path, item->d_name) < 0) {
             err = ESP_ERR_NO_MEM;
         } else {
-            err = remove_tree(child, depth + 1, max_depth);
+            err = remove_tree(child, depth + 1, max_depth, false);
             free(child);
         }
     }
-    closedir(dir);
-    if (err == ESP_OK && rmdir(path)) {
+    if (closedir(dir) && err == ESP_OK) {
+        err = ESP_FAIL;
+    }
+    if (err == ESP_OK && !keep_directory && rmdir(path)) {
         err = ESP_FAIL;
     }
     return err;
@@ -323,5 +333,13 @@ esp_err_t claw_utils_file_remove_tree(const char *path, unsigned max_depth)
     if (!path || !path[0]) {
         return ESP_ERR_INVALID_ARG;
     }
-    return remove_tree(path, 0, max_depth);
+    return remove_tree(path, 0, max_depth, false);
+}
+
+esp_err_t claw_utils_file_clear_directory(const char *path, unsigned max_depth)
+{
+    if (!path || !path[0]) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return remove_tree(path, 0, max_depth, true);
 }
