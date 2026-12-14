@@ -1,0 +1,23 @@
+menu "Claw event router"
+
+    config CLAW_ROUTER_REPLY_COUNT
+        int "Concurrent and retained request replies"
+        range 1 128
+        default 8
+
+    config CLAW_ROUTER_REPLY_BYTES
+        int "Total reply payload budget in bytes"
+        range 4096 1048576
+        default 32768
+
+    config CLAW_ROUTER_REPLY_INLINE_BYTES
+        int "Inline reply limit in bytes (also limited by Lua)"
+        range 256 65536
+        default 4096
+
+    config CLAW_ROUTER_REPLY_TTL_S
+        int "Completed reply retention in seconds"
+        range 1 86400
+        default 300
+
+endmenu

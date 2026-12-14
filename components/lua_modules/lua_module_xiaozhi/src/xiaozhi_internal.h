@@ -136,7 +136,7 @@ struct claw_xiaozhi_service {
     claw_xiaozhi_status_t status;
     xz_chat_t *chat; // Bounded PSRAM ring; all accesses under mutex.
     xiaozhi_settings_t settings;
-    claw_lua_runtime_handle_t lua;
+    claw_event_router_handle_t router;
     agent_host_handle_t agent;
     claw_im_session_handle_t sessions;
     claw_im_catalog_handle_t catalog;
@@ -253,6 +253,9 @@ esp_err_t xz_desktop_command(claw_xiaozhi_handle_t s, const char *session, const
 const char *xz_task_phase_name(xz_task_phase_t phase);
 const char *xz_lua_status_name(xz_task_phase_t phase);
 // A registered script takes JSON arguments. NULL selects the Agent and takes prompt text.
+esp_err_t xz_request_tool(claw_xiaozhi_handle_t s, const claw_execution_context_t *ctx, const char *id,
+                          const char *name, const char *args, const claw_router_responder_t *responder,
+                          claw_router_reply_fn callback, void *arg);
 esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc,
                          const xz_lua_call_t *lua, const char *input, uint32_t target, uint32_t *id);
 bool xz_uint(const cJSON *number, uint32_t min, uint32_t *out);

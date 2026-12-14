@@ -57,3 +57,9 @@ Native action deadlines are checked at the actual completion callback: late succ
 Cancelled or expired queued events retire independently of active slots and same-key actions. `get_event_result` / Lua `router.result(id)` queries terminal receipts: 32 in RAM by default, at most 128. `pending` means unfinished; `not_found` means unknown, foreign or evicted. Recent duplicate IDs are rejected; reboot clears receipts. Agent output is retained and retried only before acceptance; accepted actions are never automatically replayed.
 
 Unaccepted native retries retain their snapshot, target FIFO ticket, host lane and original deadline while yielding execution slots. `stats().parked` reports them separately; reserved state stays charged to envelope admission. Router uses Gateway try-admission so a slow platform cannot fill active slots with queued sends.
+
+## Requests and replies
+
+`claw_event_router_request` reserves a reply record before admission. The result worker delivers one terminal callback outside Router locks. Script values stay out of `last_result` and public routing receipts. `claw_event_router_reply_result` checks the original caller identity. `CONFIG_CLAW_ROUTER_REPLY_COUNT`, `CONFIG_CLAW_ROUTER_REPLY_BYTES`, `CONFIG_CLAW_ROUTER_REPLY_INLINE_BYTES` and `CONFIG_CLAW_ROUTER_REPLY_TTL_S` bound records, total bytes, inline script bytes and retention time.
+
+Native callers can bind a default script or command to one request with `claw_event_router_request_bound`. A reachable `reply=true` action takes over. A `drop` or `consume_on_match` suppresses the default. The caller serves a selected command once on its own task with `claw_event_router_poll_command` and must cancel pending requests on exit. Independent bound calls can overlap so queries and stop commands can run during a background script. Relays never inherit a binding.

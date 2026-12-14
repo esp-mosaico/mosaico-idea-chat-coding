@@ -118,3 +118,13 @@ test('wizard builds a dedicated rule for messages and reuses the IM route for th
   assert.equal(validateTask({ ...base, schedule: schedule({ id: 'Bad ID' }) }), 'autoIssueTaskId');
   assert.equal(validateTask({ ...base, mode: 'send_message' }), null);
 });
+
+test('script replies survive editing and remain separate from App command receipts', () => {
+  const script = { type: 'run_script', reply: true, input: { path: 'read.lua', args: '{{event.payload}}' } } as const;
+  const app = { type: 'app_command', input: { app_id: 'panel', command: 'show', reply: true } } as const;
+  const saved = cleanRule(rule('sensor', {}, { actions: [script, app] }));
+  assert.deepEqual(saved.actions, [script, app]);
+  assert.equal(validateRule(saved, [], -1), null);
+  assert.equal(validateRule({ ...saved, actions: [script, script] }, [], -1), 'autoIssueScriptReply');
+  assert.deepEqual(cleanRule({ ...saved, actions: [{ ...app, reply: true }] }).actions, [app]);
+});

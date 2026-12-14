@@ -959,7 +959,7 @@ static void fixture_close(void)
 }
 
 // Creates the DATA/SYSTEM layout and a runtime that is registered but not started yet.
-static void fixture_open(void)
+static void fixture_with_workers(size_t workers)
 {
     fixture_close(); // Reclaim what a failed previous case left behind.
     if (!result_lock) {
@@ -990,7 +990,7 @@ static void fixture_open(void)
         .data_root = s_fx.data,
         .results_dir = s_fx.results,
         .max_jobs = 16,
-        .max_concurrent = 1,
+        .max_concurrent = workers,
         .default_timeout_ms = 2000,
         .max_script_bytes = 65536,
         .max_args_bytes = 65536,
@@ -1006,6 +1006,11 @@ static void fixture_open(void)
     TEST_ASSERT(claw_lua_runtime_create(&s_fx.config, &s_fx.runtime) == ESP_OK);
     TEST_ASSERT(claw_lua_runtime_register_module(s_fx.runtime, "probe", probe_open, NULL, NULL) == ESP_OK);
     TEST_ASSERT(claw_lua_runtime_register_module(s_fx.runtime, "json", claw_lua_json_open, NULL, NULL) == ESP_OK);
+}
+
+static void fixture_open(void)
+{
+    fixture_with_workers(1);
 }
 
 static void fixture_start(void)
@@ -1277,5 +1282,144 @@ TEST_CASE("router retries busy native actions without replay", "[router]")
 {
     fixture_start();
     test_native_retry(s_fx.runtime, s_fx.rules);
+    fixture_close();
+}
+
+TEST_CASE("router delivers private replies without replaying ambiguous actions", "[router][lua]")
+{
+    fixture_with_workers(2);
+    file(s_fx.script, "require('probe').record('called'); "
+         "if args.fail then return nil,{code='negative',message='bad input'} end; "
+         "if args.big then return string.rep('x',5000) end; "
+         "if args.gate then require('probe').gate() end; return {ok=false,n=args.n}");
+    char *rules = NULL;
+    TEST_ASSERT(asprintf(&rules,
+                         "[{\"id\":\"main\",\"match\":{\"event_type\":\"call\"},\"actions\":["
+                         "{\"type\":\"run_script\",\"reply\":true,\"input\":{\"path\":\"%s\",\"args\":\"{{event.payload}}\"}}]},"
+                         "{\"id\":\"conflict\",\"match\":{\"event_key\":\"conflict\"},\"actions\":["
+                         "{\"type\":\"run_script\",\"reply\":true,\"input\":{\"path\":\"%s\"}}]},"
+                         "{\"id\":\"log\",\"match\":{\"event_key\":\"log\"},\"actions\":["
+                         "{\"type\":\"im_send\",\"input\":{\"message\":\"no adapter\"}}]},"
+                         "{\"id\":\"side\",\"match\":{\"event_type\":\"side\"},\"actions\":["
+                         "{\"type\":\"run_script\",\"input\":{\"path\":\"%s\"}}]}]", s_fx.script, s_fx.script, s_fx.script) > 0);
+    file(s_fx.rules, rules);
+    free(rules);
+    claw_event_router_config_t options = CLAW_EVENT_ROUTER_DEFAULT_CONFIG();
+    options.runtime = s_fx.runtime;
+    options.rules_path = s_fx.rules;
+    options.on_result = on_result;
+    TEST_ASSERT(claw_event_router_create(&options, &router) == ESP_OK);
+    TEST_ASSERT(lua_module_router_register(s_fx.runtime, router) == ESP_OK);
+    TEST_ASSERT(lua_module_event_publisher_register(s_fx.runtime, router) == ESP_OK);
+    TEST_ASSERT(claw_lua_runtime_start(s_fx.runtime) == ESP_OK);
+    TEST_ASSERT(claw_event_router_start(router) == ESP_OK);
+    const claw_execution_context_t owner = {.source = CLAW_EXECUTION_MODEL, .principal = "agent", .session_id = 11};
+    char *out = run(s_fx.runtime, &owner,
+                    "local p=require('event_publisher'); local r=require('router'); "
+                    "local function ask(id,t,a) return assert(p.request({source='agent',event_type=t,event_id=id,"
+                    "payload=a or {n=9}},{yield_time_ms=0})) end "
+                    "assert(ask('miss','none').error.code=='no_match'); "
+                    "assert(ask('side','side').error.code=='no_reply'); "
+                    "assert(ask('conflict','call').error.code=='duplicate_reply'); "
+                    "local x=ask('log','call'); assert(x.status=='done' and x.value.ok==false and x.value.n==9); "
+                    "assert(r.result('log').failed_actions==1 and r.result('log').value==nil); "
+                    "assert(r.reply_result('log').value.n==9); "
+                    "local y=ask('bad','call',{fail=true}); assert(y.status=='failed' and y.error.code=='negative'); "
+                    "local z=ask('large','call',{big=true}); assert(z.result_ref and not z.value); "
+                    "return p.request({source='agent',event_type='call',event_id='slow',payload={gate=true}},{yield_time_ms=5})");
+    TEST_ASSERT(strstr(out, "running"));
+    free(out);
+    await_gate();
+    TEST_ASSERT(atomic_load(&observed) == 4);
+    claw_execution_context_t other = owner;
+    other.agent_id++;
+    TEST_ASSERT(claw_event_router_reply_result(router, "log", &other, &out) == ESP_ERR_NOT_FOUND);
+    TEST_ASSERT(claw_event_router_cancel_event(router, "slow", &other) == ESP_ERR_NOT_FOUND);
+    TEST_ASSERT(claw_event_router_reply_result(router, "slow", &owner, &out) == ESP_ERR_NOT_FINISHED);
+    TEST_ASSERT(claw_event_router_cancel_event(router, "slow", &owner) == ESP_OK);
+    atomic_store(&gate_release, true);
+    wait_count(&callbacks, 7);
+    out = run(s_fx.runtime, &owner, "return assert(require('router').reply_result('slow')).status");
+    TEST_ASSERT(strstr(out, "cancelled"));
+    free(out);
+    TEST_ASSERT(claw_event_router_stop(router, 3000) == ESP_OK);
+    TEST_ASSERT(claw_event_router_delete(router) == ESP_OK);
+    router = NULL;
+    fixture_close();
+}
+
+TEST_CASE("router bounds request admission, drains abandoned commands and scopes reply history", "[router]")
+{
+    fixture_start();
+    file(s_fx.rules, "[]");
+    claw_event_router_config_t options = CLAW_EVENT_ROUTER_DEFAULT_CONFIG();
+    options.runtime = s_fx.runtime;
+    options.rules_path = s_fx.rules;
+    options.on_result = on_result;
+    TEST_ASSERT(claw_event_router_create(&options, &router) == ESP_OK);
+    TEST_ASSERT(claw_event_router_start(router) == ESP_OK);
+    const claw_execution_context_t owner = {.source = CLAW_EXECUTION_MCP, .principal = "device", .session_id = 5};
+    const claw_router_responder_t command = {.command = true, .timeout_ms = 5000};
+    claw_event_t packet;
+    event(&packet, "cmd");
+    // An abandoned consumer must neither evict pending work nor deadlock stop.
+    for (unsigned i = 0; i < CONFIG_CLAW_ROUTER_REPLY_COUNT; ++i) {
+        snprintf(packet.event_id, sizeof(packet.event_id), "cmd-%u", i);
+        TEST_ASSERT(claw_event_router_request_bound(router, &packet, &owner, &command, NULL, NULL) == ESP_OK);
+    }
+    strcpy(packet.event_id, "overflow");
+    TEST_ASSERT(claw_event_router_request_bound(router, &packet, &owner, &command, NULL, NULL) == CLAW_LUA_ERR_BUSY);
+    TEST_ASSERT(claw_event_router_cancel_event(router, "cmd-0", &owner) == ESP_OK);
+    wait_count(&callbacks, 1);
+    char *json = NULL;
+    TEST_ASSERT(claw_event_router_reply_result(router, "cmd-0", &owner, &json) == ESP_OK && strstr(json, "cancelled"));
+    free(json);
+    TEST_ASSERT(claw_event_router_request_bound(router, &packet, &owner, &command, NULL, NULL) == ESP_OK);
+    TEST_ASSERT(claw_event_router_reply_result(router, "cmd-0", &owner, &json) == ESP_ERR_NOT_FOUND);
+    TEST_ASSERT(claw_event_router_stop(router, 3000) == ESP_OK);
+    TEST_ASSERT(atomic_load(&callbacks) == CONFIG_CLAW_ROUTER_REPLY_COUNT + 1);
+    TEST_ASSERT(claw_event_router_delete(router) == ESP_OK);
+    router = NULL;
+    fixture_close();
+}
+
+TEST_CASE("nested requests yield their lane and plain publication ignores reply selection", "[router][lua]")
+{
+    fixture_open();
+    file(s_fx.script, "local p=require('event_publisher'); if args.child then return false end; "
+         "local ticket=assert(p.request({source='sensor',event_type='child',event_id='nested'}, {yield_time_ms=0})); "
+         "assert(ticket.status=='running'); require('probe').record(ticket.event_id); return 7");
+    char *rules = NULL;
+    TEST_ASSERT(asprintf(&rules,
+                         "[{\"id\":\"parent\",\"match\":{\"event_type\":\"sample\"},\"actions\":["
+                         "{\"type\":\"run_script\",\"reply\":true,\"input\":{\"path\":\"%s\"}}]},"
+                         "{\"id\":\"child\",\"match\":{\"event_type\":\"child\"},\"actions\":["
+                         "{\"type\":\"run_script\",\"reply\":true,\"input\":{\"path\":\"%s\",\"args\":{\"child\":true}}}]}]",
+                         s_fx.script, s_fx.script) > 0);
+    file(s_fx.rules, rules);
+    free(rules);
+    claw_event_router_config_t options = CLAW_EVENT_ROUTER_DEFAULT_CONFIG();
+    options.runtime = s_fx.runtime;
+    options.rules_path = s_fx.rules;
+    options.max_active_events = 1;
+    options.on_result = on_result;
+    TEST_ASSERT(claw_event_router_create(&options, &router) == ESP_OK);
+    TEST_ASSERT(lua_module_event_publisher_register(s_fx.runtime, router) == ESP_OK);
+    TEST_ASSERT(claw_lua_runtime_start(s_fx.runtime) == ESP_OK);
+    TEST_ASSERT(claw_event_router_start(router) == ESP_OK);
+    const claw_execution_context_t owner = {.source = CLAW_EXECUTION_MODEL, .principal = "agent", .session_id = 10};
+    claw_event_t packet;
+    event(&packet, "parent");
+    TEST_ASSERT(claw_event_router_publish(router, &packet, &owner) == ESP_OK);
+    wait_count(&callbacks, 2);
+    TEST_ASSERT(atomic_load(&observed) == 1);
+    char *json = NULL;
+    TEST_ASSERT(claw_event_router_reply_result(router, "parent", &owner, &json) == ESP_ERR_NOT_FOUND);
+    TEST_ASSERT(claw_event_router_reply_result(router, "nested", &owner, &json) == ESP_OK);
+    TEST_ASSERT(strstr(json, "\"value\":false"));
+    free(json);
+    TEST_ASSERT(claw_event_router_stop(router, 3000) == ESP_OK);
+    TEST_ASSERT(claw_event_router_delete(router) == ESP_OK);
+    router = NULL;
     fixture_close();
 }

@@ -93,6 +93,10 @@
                 "type": {
                   "const": "run_script"
                 },
+                "reply": {
+                  "type": "boolean",
+                  "description": "Return the script result to the original requester."
+                },
                 "fail_open": {
                   "type": "boolean"
                 },

@@ -614,6 +614,8 @@ export const en = {
   autoActionEmitEvent: 'Emit event',
   autoActionAppCommand: 'App command',
   autoActionDrop: 'Drop event',
+  autoScriptReply: 'Return the script result to the requester',
+  autoIssueScriptReply: 'Choose only one script to return a result per rule.',
   autoFailOpen: 'Continue on failure',
   autoInputText: 'Text for the Agent',
   autoInputMessage: 'Message',

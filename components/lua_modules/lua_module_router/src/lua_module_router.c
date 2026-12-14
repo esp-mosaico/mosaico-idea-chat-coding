@@ -25,6 +25,7 @@ typedef enum {
     EVENT_CANCEL,
     EVENT_PURGE,
     ROUTER_LAST,
+    EVENT_REPLY,
     EVENT_RESULT
 } operation_t;
 
@@ -88,8 +89,8 @@ static int call(lua_State *L, operation_t op)
         size_t bytes;
         value = lua_tolstring(L, -1, &bytes);
         luaL_argcheck(L, bytes <= 128 * 1024, 1, "rule exceeds input budget");
-    } else if (op == RULE_GET || op == RULE_REMOVE || op == EVENT_CANCEL || op == EVENT_RESULT) {
-        value = string(L, 1, op == EVENT_CANCEL || op == EVENT_RESULT ? 47 : 63, false);
+    } else if (op == RULE_GET || op == RULE_REMOVE || op == EVENT_CANCEL || op == EVENT_RESULT || op == EVENT_REPLY) {
+        value = string(L, 1, op == EVENT_CANCEL || op == EVENT_RESULT || op == EVENT_REPLY ? 47 : 63, false);
     } else if (op == EVENT_PURGE) {
         value = string(L, 1, 31, true);
         source = string(L, 2, 31, true);
@@ -97,6 +98,15 @@ static int call(lua_State *L, operation_t op)
     claw_event_router_handle_t h = claw_lua_module_context(L, "router");
     if (!h) {
         return claw_lua_module_error(L, "unavailable", "Router is disabled");
+    }
+    if (op == EVENT_REPLY) {
+        char *reply = NULL;
+        esp_err_t err = claw_event_router_reply_result(h, value, claw_lua_runtime_context(L), &reply);
+        if (err != ESP_OK) {
+            return error(L, err);
+        }
+        claw_lua_json_push_owned(L, reply);
+        return 1;
     }
     if (op == RULE_LIST || op == RULE_GET || op == RULE_SNAPSHOT) {
         char *json = NULL;
@@ -124,9 +134,10 @@ static int call(lua_State *L, operation_t op)
         if (err != ESP_OK) {
             return error(L, err);
         }
-        lua_createtable(L, 0, 8);
+        lua_createtable(L, 0, 10);
 #define STAT(name) lua_pushinteger(L, stats.name); lua_setfield(L, -2, #name)
         STAT(queued); STAT(active); STAT(parked); STAT(admitted_count); STAT(admitted_bytes); STAT(snapshots); STAT(snapshot_bytes);
+        STAT(reply_count); STAT(reply_bytes);
 #undef STAT
         char text[24];
         snprintf(text, sizeof(text), "%" PRIu64, stats.revision);
@@ -242,6 +253,7 @@ static int call(lua_State *L, operation_t op)
         return call(L, op);                                                                                            \
     }
 WRAP(event_result, EVENT_RESULT)
+WRAP(reply_result, EVENT_REPLY)
 WRAP(list, RULE_LIST)
 WRAP(snapshot, RULE_SNAPSHOT) WRAP(replace, RULE_REPLACE) WRAP(stats, ROUTER_STATS)
 WRAP(get, RULE_GET) WRAP(add, RULE_ADD) WRAP(update, RULE_UPDATE) WRAP(remove_rule, RULE_REMOVE)
@@ -263,6 +275,7 @@ static int open_router(lua_State *L)
         {"purge", purge_queue},
         {"last_result", last_result},
         {"result", event_result},
+        {"reply_result", reply_result},
         {NULL, NULL}
     };
     luaL_newlib(L, functions);

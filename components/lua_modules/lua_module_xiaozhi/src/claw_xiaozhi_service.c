@@ -687,7 +687,7 @@ static void worker(void *ctx)
 
 esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_handle_t *out)
 {
-    if (!cfg || !cfg->lua || !cfg->agent || !cfg->sessions || !cfg->catalog || !cfg->gateway ||
+    if (!cfg || !cfg->router || !cfg->agent || !cfg->sessions || !cfg->catalog || !cfg->gateway ||
             !cfg->status_script || !cfg->script_store_dir || !cfg->max_script_bytes || !cfg->board || strlen(cfg->board) >= sizeof(((claw_xiaozhi_handle_t)0)->board) || !out) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -709,7 +709,7 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
     s->wake = xSemaphoreCreateBinary();
     esp_err_t err = s->mutex && s->done && s->wake && s->script_writer && s->script_store_dir ? claw_service_ref_create(&s->ref) : ESP_ERR_NO_MEM;
     if (err == ESP_OK) {
-        s->lua = cfg->lua;
+        s->router = cfg->router;
         s->agent = cfg->agent;
         s->sessions = cfg->sessions;
         s->catalog = cfg->catalog;

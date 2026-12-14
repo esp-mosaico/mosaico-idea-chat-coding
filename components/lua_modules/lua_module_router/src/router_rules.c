@@ -100,7 +100,7 @@ static bool id_field(const cJSON *input, const char *key, const char *scope, rou
 
 static bool valid_action(const cJSON *a, unsigned index, router_rule_error_t *detail)
 {
-    static const char *const fields[] = {"type", "input", "fail_open", NULL};
+    static const char *const fields[] = {"type", "input", "fail_open", "reply", NULL};
     static const char *const script[] = {"path", "args", "timeout_ms", NULL};
     static const char *const message[] = {
         "channel", "chat_id", "message", "message_id", "event_type", "link_url", "link_label", NULL,
@@ -120,6 +120,10 @@ static bool valid_action(const cJSON *a, unsigned index, router_rule_error_t *de
         return false;
     }
     const char *type = router_string(a, "type");
+    if (cJSON_GetObjectItemCaseSensitive(a, "reply") &&
+            (strcmp(type, "run_script") || !bool_field(a, "reply", action_scope, detail))) {
+        return invalid_rule(detail, action_scope, "reply", "Expected a boolean on a reply-capable action");
+    }
     const cJSON *input = cJSON_GetObjectItemCaseSensitive(a, "input");
     if (!strcmp(type, "drop")) {
         return !input || invalid_rule(detail, input_scope, "", "The drop action takes no input");
@@ -210,10 +214,17 @@ static bool valid_rule(claw_event_router_handle_t h, const cJSON *r, router_rule
         return invalid_rule(detail, "", "actions", "Too many actions in the rule");
     }
     unsigned index = 1;
+    bool reply = false;
     const cJSON *a;
     cJSON_ArrayForEach(a, actions) {
         if (!valid_action(a, index++, detail)) {
             return false;
+        }
+        if (router_bool(a, "reply", false)) {
+            if (reply) {
+                return invalid_rule(detail, "", "actions", "Only one action may reply");
+            }
+            reply = true;
         }
     }
     return true;

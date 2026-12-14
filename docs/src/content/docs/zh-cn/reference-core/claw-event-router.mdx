@@ -57,3 +57,9 @@ CPU 循环通过 Lua hook 响应取消；原生模块须配合取消和期限。
 取消或过期的排队事件无需等待活动槽或同 key 动作即可回收。`get_event_result`／Lua `router.result(id)` 按事件 ID 查询终态；默认保留 32 条内存回执（最多 128 条），`pending` 表示尚未结束，`not_found` 表示未知、越权或已淘汰。近期重复 ID 会被拒绝；重启清空回执。Agent 输出只有在未被接纳时才保留并重试，不自动重放已接纳动作。
 
 尚未接纳的原生重试保留规则快照、目标 FIFO 票据、宿主 lane 和原期限，并让出执行槽。`stats().parked` 单独报告这些执行，预留状态仍计入信封额度。Router 使用 Gateway 非排队接纳接口，慢平台不会用待发送请求占满活动槽。
+
+## 请求和回复
+
+`claw_event_router_request` 在接纳前预留回复记录。结果线程在锁外交付一次终态回调，脚本值不会写入 `last_result` 或公开的路由回执。`claw_event_router_reply_result` 按原调用方身份查询。`CONFIG_CLAW_ROUTER_REPLY_COUNT`、`CONFIG_CLAW_ROUTER_REPLY_BYTES`、`CONFIG_CLAW_ROUTER_REPLY_INLINE_BYTES` 和 `CONFIG_CLAW_ROUTER_REPLY_TTL_S` 分别限制记录数、总字节、脚本内联字节和保留时间。
+
+原生调用方可通过 `claw_event_router_request_bound` 绑定本次请求的默认脚本或命令。可达的 `reply=true` 动作接管回复。`drop` 或 `consume_on_match` 会阻止默认动作。命令由调用方在自己的任务中通过 `claw_event_router_poll_command` 执行一次，退出时须取消未完成的请求。独立绑定的调用可并发，因此查询和停止命令能在后台脚本运行时执行。转发事件不会继承绑定。

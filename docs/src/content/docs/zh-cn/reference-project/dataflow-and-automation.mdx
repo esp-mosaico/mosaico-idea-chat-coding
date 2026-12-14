@@ -51,7 +51,7 @@ DATA 的 `router_rules/router_rules.json` 是有序数组。SYSTEM 的 `.recover
 | --- | --- |
 | `agent_input` | `{text,session_id?,request_id?}`；默认使用可信宿主 Session／request，以 Rust actor 接纳为完成 |
 | `im_send` | `{message,channel?,chat_id?,message_id?,event_type?,link_url?,link_label?}`；以后端返回为完成 |
-| `run_script` | `{path,args?,timeout_ms?}`；超时为正，至多 30 秒 |
+| `run_script` | `{path,args?,timeout_ms?}`；超时为正，至多 30 秒。动作可设顶层 `reply=true` |
 | `emit_event` | 类型化事件，必须有 `source` 和 `event_type` |
 | `drop` | 无输入；停止本事件 |
 
@@ -91,3 +91,9 @@ schema 描述静态结构；固件还检查 UTF-8 字节长度、ID／键唯一�
 <Code code={RouterRulesSchema} lang="json" />
 
 Web 历史将成功执行的出站路由流程标为 `processed`。自定义脚本可能执行发送消息之外的操作，因此该状态不是消息送达回执。`failed` 表示路由／脚本错误。已保存的 Agent 输出仍可从历史读取。
+
+## 小智工具路由
+
+小智将委派给 Claw 的 `ask_agent` 通过 IM 发布给 Router。已注册脚本、会话、桌面和任务控制使用 `source="xiaozhi"`、`event_type="tool"`，`event_key` 为实际脚本名或命令名，`event.payload` 包含参数。按名称、`lua_exec` 和 `lua_run` 调用同一脚本时，都匹配相同的键。设备在接纳时保留选定版本。现有工具无需逐个创建规则。
+
+在网页规则编辑器中为一个运行脚本动作开启“将脚本结果返回给请求方”即可接管工具调用。仅在确实需要替换工具时开启。普通辅助动作会先执行，若仍允许继续匹配且没有显式回复动作，Router 执行原工具。语音端仅接收可内联的结果。详见[等待脚本结果](@lang/reference-lua/router)。

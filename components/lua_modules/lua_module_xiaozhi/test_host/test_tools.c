@@ -216,19 +216,19 @@ esp_err_t agent_host_session_submit_exclusive(agent_host_handle_t host, const cl
     return ESP_OK;
 }
 
-static void run_config(claw_xiaozhi_handle_t s, claw_execution_source_t source, const char *code)
+static void run_config(claw_lua_runtime_handle_t runtime, claw_execution_source_t source, const char *code)
 {
     claw_execution_context_t ctx = {.source = source, .principal = "test", .session_id = 1};
     claw_lua_request_t req = {.code = code};
     claw_lua_job_id_t id;
-    assert(claw_lua_runtime_submit(s->lua, &req, &ctx, id) == ESP_OK);
+    assert(claw_lua_runtime_submit(runtime, &req, &ctx, id) == ESP_OK);
     claw_lua_job_snapshot_t snap;
-    assert(claw_lua_runtime_wait(s->lua, id, &ctx, WAIT_MS, &snap) == ESP_OK);
+    assert(claw_lua_runtime_wait(runtime, id, &ctx, WAIT_MS, &snap) == ESP_OK);
     assert(snap.status == CLAW_LUA_JOB_DONE);
     claw_lua_runtime_snapshot_free(&snap);
 }
 
-static void register_local(claw_xiaozhi_handle_t s, const char *path, const char *description)
+static void register_local(claw_lua_runtime_handle_t runtime, const char *path, const char *description)
 {
     char code[1024];
     snprintf(code, sizeof(code), "local v = require('xiaozhi')\n"
@@ -236,7 +236,7 @@ static void register_local(claw_xiaozhi_handle_t s, const char *path, const char
              "n={type='integer',required=true,description='%s'},"
              "wait={type='boolean',description='等待取消'}}})\n"
              "return true", path, description);
-    run_config(s, CLAW_EXECUTION_CONSOLE, code);
+    run_config(runtime, CLAW_EXECUTION_CONSOLE, code);
 }
 
 static const cJSON *tool(const cJSON *list, const char *name)
@@ -250,18 +250,18 @@ static const cJSON *tool(const cJSON *list, const char *name)
     abort();
 }
 
-static void discovery(claw_xiaozhi_handle_t s, xz_transport_t net, const char *path)
+static void discovery(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_t s, xz_transport_t net, const char *path)
 {
     assert(claw_xiaozhi_register_script(s, XZ_RUN_LUA, "reserved", path, WAIT_MS) == ESP_ERR_INVALID_ARG);
     assert(claw_xiaozhi_register_script(s, "legacy", "inline", path, WAIT_MS) == ESP_OK);
     s->status.mqtt_connected = true;
-    register_local(s, path, "整数");
+    register_local(runtime, path, "整数");
     assert(s->refresh_tools);
     s->refresh_tools = false;
-    register_local(s, path, "数值");
+    register_local(runtime, path, "数值");
     assert(s->refresh_tools);
     s->refresh_tools = false;
-    register_local(s, path, "数值");
+    register_local(runtime, path, "数值");
     assert(!s->refresh_tools);
     cJSON *idle = cJSON_Parse("{\"type\":\"mcp\",\"payload\":{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}}");
     assert(xz_tools_discovery(s, net, idle) == ESP_OK);
@@ -349,10 +349,14 @@ static void wait_task(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id,
         usleep(1000);
         assert(xz_task_get(s, kind, id, false, &snap) == ESP_OK);
     } while (snap.phase < XZ_TASK_DONE);
+    if (snap.phase != phase) {
+        fprintf(stderr, "task %u (%s): expected %s, got %s: %s\n", id, snap.script, xz_task_phase_name(phase),
+                xz_task_phase_name(snap.phase), snap.text);
+    }
     assert(snap.phase == phase);
 }
 
-static void published_scripts(claw_xiaozhi_handle_t s, xz_transport_t net, const char *draft)
+static void published_scripts(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_t s, xz_transport_t net, const char *draft)
 {
     char code[2200];
     snprintf(code, sizeof(code),
@@ -373,8 +377,8 @@ static void published_scripts(claw_xiaozhi_handle_t s, xz_transport_t net, const
     s->running = true;
     xz_tools_t t;
     assert(xz_tools_open(s, &t) == ESP_OK);
-    run_config(s, CLAW_EXECUTION_MODEL, code);
-    run_config(s, CLAW_EXECUTION_MCP,
+    run_config(runtime, CLAW_EXECUTION_MODEL, code);
+    run_config(runtime, CLAW_EXECUTION_MCP,
                "local x=require('xiaozhi'); for _,fn in ipairs({x.publish_script,x.list_scripts,x.unpublish_script}) do "
                "local ok,e=fn({}); assert(not ok and e.code=='not_allowed') end; return true");
     xz_script_t *previous;
@@ -390,7 +394,7 @@ static void published_scripts(claw_xiaozhi_handle_t s, xz_transport_t net, const
     free(source);
     xz_script_release(previous);
     snprintf(code, sizeof(code), "local f=io.open('%s/0.tool','w'); assert(not f); return true", s->script_store_dir);
-    run_config(s, CLAW_EXECUTION_MCP, code);
+    run_config(runtime, CLAW_EXECUTION_MCP, code);
     assert(xz_tools_notify(t, net, "voice") == ESP_OK);
     assert(!strcmp(xz_string(member(net->reply, "payload"), "method"), "notifications/tools/list_changed"));
     assert(!strcmp(answer(call(t, net, 101, "published_echo", "{\"n\":21}")), "42"));
@@ -399,7 +403,7 @@ static void published_scripts(claw_xiaozhi_handle_t s, xz_transport_t net, const
     s->running = false;
 }
 
-static void catalogue_pages(claw_xiaozhi_handle_t s, xz_transport_t net, const char *gate)
+static void catalogue_pages(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_t s, xz_transport_t net, const char *gate)
 {
     enum { SCRIPT_COUNT = 40 };
     xz_parameters_t fields = {.async = true, .count = XZ_PARAM_LIMIT};
@@ -449,7 +453,7 @@ static void catalogue_pages(claw_xiaozhi_handle_t s, xz_transport_t net, const c
     }
     assert(pages > 1 && seen == SCRIPT_COUNT);
     assert(atoi(answer(call(t, net, 500, last, "{}"))) == SCRIPT_COUNT - 1);
-    run_config(s, CLAW_EXECUTION_MODEL,
+    run_config(runtime, CLAW_EXECUTION_MODEL,
                "local x=require('xiaozhi'); local cursor,count=nil,0; repeat local p=assert(x.list_scripts(cursor)); "
                "for _,s in ipairs(p.scripts) do if s.name:match('^page_tool_') then count=count+1; "
                "assert(s.revision==1 and s.async and s.description=='分页工具') end end; cursor=p.next_cursor until not cursor; "
@@ -700,7 +704,9 @@ static void adaptive_lua(claw_xiaozhi_handle_t s, xz_transport_t net, const char
     assert(member(body, "value")->valueint == 42);
     cJSON_Delete(body);
     snprintf(query, sizeof(query), "{\"action\":\"tail\",\"job_id\":\"%s\",\"since_seq\":\"0\"}", job);
-    assert(strstr(answer(call(t, net, 19, XZ_LUA_JOBS, query)), "started"));
+    body = cJSON_Parse(answer(call(t, net, 19, XZ_LUA_JOBS, query)));
+    assert(body && !strcmp(xz_string(body, "job_id"), job) && strstr(xz_string(body, "log"), "started"));
+    cJSON_Delete(body);
     assert(remove(gate) == 0);
     assert(xz_script_unpublish(s, "delayed") == ESP_OK);
 
@@ -934,7 +940,7 @@ static void opened(void *ctx, uint32_t generation)
     ++*(unsigned *)ctx;
 }
 
-static void desktop_flow(claw_xiaozhi_handle_t s, xz_transport_t net, const char *root)
+static void desktop_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_t s, xz_transport_t net, const char *root)
 {
     const char *name = s->app_tool_name;
     const char *open = "{\"action\":\"open\",\"app_id\":\"game\"}";
@@ -993,16 +999,54 @@ static void desktop_flow(claw_xiaozhi_handle_t s, xz_transport_t net, const char
     host_advance_time((int64_t)XZ_TOOL_MAX_TIMEOUT_MS * 1000 + 1);
     const claw_execution_context_t ctx = {.source = CLAW_EXECUTION_MCP, .principal = "xiaozhi", .session_id = 1};
     claw_lua_job_snapshot_t snap;
-    assert(claw_lua_runtime_get(s->lua, job, &ctx, &snap) == ESP_OK && !claw_lua_job_status_terminal(snap.status));
+    assert(claw_lua_runtime_get(runtime, job, &ctx, &snap) == ESP_OK && !claw_lua_job_status_terminal(snap.status));
     assert(strstr(snap.json, "\"exclusive\":\"display\"") && strstr(snap.json, "app:game"));
     claw_lua_runtime_snapshot_free(&snap);
-    assert(claw_lua_runtime_cancel(s->lua, job, &ctx) == ESP_OK);
-    assert(claw_lua_runtime_wait(s->lua, job, &ctx, WAIT_MS, &snap) == ESP_OK);
+    assert(claw_lua_runtime_cancel(runtime, job, &ctx) == ESP_OK);
+    assert(claw_lua_runtime_wait(runtime, job, &ctx, WAIT_MS, &snap) == ESP_OK);
     claw_lua_runtime_snapshot_free(&snap);
-    run_config(s, CLAW_EXECUTION_MCP, "local j,e=require('app').start('game'); assert(not j and e.code=='denied')");
+    run_config(runtime, CLAW_EXECUTION_MCP, "local j,e=require('app').start('game'); assert(not j and e.code=='denied')");
     app_registry_deinit();
     cJSON_Delete(net->reply);
     net->reply = NULL;
+}
+
+// Exercise the real rule snapshot. Override a registered script and block
+// session creation. Neither the wrapper nor the native command can bypass it.
+static void routed_tools(claw_xiaozhi_handle_t s, xz_transport_t net, struct agent_host_t *agent, const char *path)
+{
+    FILE *file = fopen(path, "w");
+    assert(file && fputs("return args.n + 1", file) >= 0 && !fclose(file));
+    char rule[768];
+    int length = snprintf(rule, sizeof(rule),
+                          "{\"id\":\"override\",\"match\":{\"source\":\"xiaozhi\",\"event_type\":\"tool\","
+                          "\"event_key\":\"echo\"},\"actions\":[{\"type\":\"run_script\",\"reply\":true,"
+                          "\"input\":{\"path\":\"%s\",\"args\":\"{{event.payload}}\"}}]}", path);
+    assert(length > 0 && (size_t)length < sizeof(rule));
+    assert(claw_event_router_add_rule_json(s->router, rule) == ESP_OK);
+    assert(claw_event_router_add_rule_json(s->router,
+                                           "{\"id\":\"block\",\"match\":{\"source\":\"xiaozhi\",\"event_type\":\"tool\","
+                                           "\"event_key\":\"agent_sessions\"},\"actions\":[{\"type\":\"drop\"}]}") == ESP_OK);
+    xz_tools_t tools;
+    assert(xz_tools_open(s, &tools) == ESP_OK);
+    assert(!strcmp(answer(call(tools, net, 301, "echo", "{\"n\":8}")), "9"));
+    cJSON *body = cJSON_Parse(answer(call(tools, net, 302, XZ_LUA_EXEC, "{\"script\":\"echo\",\"args\":{\"n\":9}}")));
+    assert(member(body, "value")->valueint == 10);
+    claw_lua_job_id_t job;
+    assert(strlcpy(job, xz_string(body, "job_id"), sizeof(job)) == sizeof(job) - 1);
+    const claw_execution_context_t ctx = {
+        .source = CLAW_EXECUTION_MCP, .principal = "xiaozhi", .session_id = s->status.generation
+    };
+    char *reply = NULL;
+    assert(claw_event_router_reply_result(s->router, job, &ctx, &reply) == ESP_OK);
+    free(reply);
+    cJSON_Delete(body);
+    unsigned before = atomic_load(&agent->created);
+    cJSON *result = member(call(tools, net, 303, XZ_AGENT_SESSIONS, "{\"action\":\"create\"}"), "result");
+    assert(cJSON_IsTrue(member(result, "isError")) && atomic_load(&agent->created) == before);
+    host_advance_time(301LL * 1000000);
+    assert(claw_event_router_reply_result(s->router, job, &ctx, &reply) == ESP_ERR_NOT_FOUND);
+    xz_tools_close(tools);
 }
 
 int main(int argc, char **argv)
@@ -1026,6 +1070,16 @@ int main(int argc, char **argv)
     };
     claw_lua_runtime_handle_t lua;
     assert(claw_lua_runtime_create(&config, &lua) == ESP_OK);
+    char rules[256];
+    snprintf(rules, sizeof(rules), "%s/rules.json", argv[1]);
+    file = fopen(rules, "w");
+    assert(file && fputs("[]", file) >= 0 && !fclose(file));
+    claw_event_router_config_t options = CLAW_EVENT_ROUTER_DEFAULT_CONFIG();
+    options.runtime = lua;
+    options.rules_path = rules;
+    claw_event_router_handle_t router;
+    assert(claw_event_router_create(&options, &router) == ESP_OK);
+    assert(claw_event_router_start(router) == ESP_OK);
     claw_app_service_handle_t apps;
     assert(claw_app_service_create(&(claw_app_service_config_t) {
         .runtime = lua
@@ -1035,7 +1089,7 @@ int main(int argc, char **argv)
     struct xz_transport net = {0};
     claw_xiaozhi_handle_t s;
     struct claw_im_session_t sessions = {0};
-    claw_xiaozhi_config_t cfg = {.board = "host", .status_script = path, .script_store_dir = store, .max_script_bytes = config.max_script_bytes, .lua = lua, .agent = &agent, .sessions = &sessions};
+    claw_xiaozhi_config_t cfg = {.board = "host", .status_script = path, .script_store_dir = store, .max_script_bytes = config.max_script_bytes, .router = router, .agent = &agent, .sessions = &sessions};
     char catalog_path[256];
     snprintf(catalog_path, sizeof(catalog_path), "%s/sessions.json", argv[1]);
     claw_im_catalog_config_t catalog = {.path = catalog_path, .agent = &agent, .publish_input = web_prompt};
@@ -1051,14 +1105,14 @@ int main(int argc, char **argv)
     assert(claw_service_ref_set(s->ref, s) == ESP_OK);
     assert(lua_module_xiaozhi_desc.install(lua, s->ref) == ESP_OK);
     assert(claw_lua_runtime_start(lua) == ESP_OK);
-    discovery(s, &net, path);
+    discovery(lua, s, &net, path);
     quiet_window();
     hints(s, &net);
     adaptive_lua(s, &net, draft);
     conversation(s, &net);
     session_flow(s, &net);
-    published_scripts(s, &net, draft);
-    catalogue_pages(s, &net, draft);
+    published_scripts(lua, s, &net, draft);
+    catalogue_pages(lua, s, &net, draft);
     uint32_t revision;
     assert(xz_script_publish(s, XZ_DESKTOP_APPS, "legacy", "return 42", WAIT_MS, NULL, &revision) == ESP_OK);
     assert(claw_xiaozhi_stop(s, WAIT_MS) == ESP_OK);
@@ -1100,11 +1154,15 @@ int main(int argc, char **argv)
     char apps_dir[256];
     snprintf(apps_dir, sizeof(apps_dir), "%s/apps", argv[1]);
     assert(mkdir(apps_dir, 0700) == 0);
-    desktop_flow(s, &net, apps_dir);
+    desktop_flow(lua, s, &net, apps_dir);
+    routed_tools(s, &net, &agent, draft);
+    cJSON_Delete(net.reply);
     assert(claw_xiaozhi_stop(s, WAIT_MS) == ESP_OK);
     assert(claw_lua_runtime_stop(lua, WAIT_MS) == ESP_OK);
     assert(claw_im_gateway_stop(cfg.gateway, WAIT_MS) == ESP_OK);
     assert(claw_xiaozhi_delete(s) == ESP_OK);
+    assert(claw_event_router_stop(router, WAIT_MS) == ESP_OK);
+    assert(claw_event_router_delete(router) == ESP_OK);
     assert(claw_im_gateway_delete(cfg.gateway) == ESP_OK);
     assert(claw_im_catalog_delete(cfg.catalog) == ESP_OK);
     assert(claw_app_service_delete(apps) == ESP_OK);

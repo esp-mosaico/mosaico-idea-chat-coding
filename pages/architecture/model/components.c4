@@ -164,12 +164,12 @@ model {
       router = lua_module 'lua_module_router' {
         metadata { source 'components/lua_modules/lua_module_router/' }
         api = lua_api 'router API' {
-          description 'snapshot / replace 管理版本规则；stats / last_result / result(id) 查询，cancel / purge 设置取消标志。绑定借用长期 Router 句柄。'
+          description 'snapshot / replace 管理版本规则；stats / last_result / result(id) 查询路由状态，reply_result(id) 查询原调用方的脚本结果，cancel / purge 设置取消标志。绑定借用长期 Router 句柄。'
           metadata { source 'components/lua_modules/lua_module_router/src/lua_module_router.c' }
         }
         service = native_service 'Event Router' {
-          description '一个对象、协调和结果两个线程；默认 16 个排队事件、4 个活动槽、256 KiB 信封额度和 32 条内存回执。可信宿主 lane 保序，原生动作按实际目标取得 FIFO 租约。取消／过期队列独立回收；已接纳操作等真实完成。'
-          metadata { source 'components/lua_modules/lua_module_router/src/claw_event_router.c; components/lua_modules/lua_module_router/src/router_execution.c; components/lua_modules/lua_module_router/src/router_rules.c; components/lua_modules/lua_module_router/src/router_compiled.c' }
+          description '一个对象、协调和结果两个线程；默认 16 个排队事件、4 个活动槽、256 KiB 信封额度和 32 条内存回执。请求在执行前检查唯一回复动作，默认 8 条私有回复共享 32 KiB。可信宿主 lane 保序，原生动作按实际目标取得 FIFO 租约。取消／过期队列独立回收；已接纳操作等真实完成。'
+          metadata { source 'components/lua_modules/lua_module_router/src/claw_event_router.c; components/lua_modules/lua_module_router/src/router_execution.c; components/lua_modules/lua_module_router/src/router_reply.c; components/lua_modules/lua_module_router/src/router_rules.c; components/lua_modules/lua_module_router/src/router_compiled.c' }
         }
       }
       xiaozhi = lua_module 'lua_module_xiaozhi' {
@@ -178,8 +178,8 @@ model {
           metadata { source 'components/lua_modules/lua_module_xiaozhi/src/lua_module_xiaozhi.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_chat.c' }
         }
         service = native_service 'Xiaozhi voice' {
-          description '联网后获取服务参数，跨会话复用 MQTT 控制连接。会话持有 UDP 或 WebSocket 通道和音频轨。UDP 播放队列最多缓存 48 个 Opus 包，随会话释放。结束语音后仍可读取最近 20 轮字幕。服务在 DATA 保存已发布工具，内存索引持有参数和版本。MCP 按字节分页公布工具，调用时读取对应版本的 Lua 源码。已启动的任务在工具更新或下架后继续执行原版本。小智委派使用 IM 的持久会话、名称和设备选择，追问可单次指定会话。服务持有跨语音会话的 Agent 和 Lua 后台任务，每类保留最近 4 项结果。Agent 任务受理后 60 秒内，原语音会话可在对话间隙提示小智按编号回查一次。'
-          metadata { source 'components/lua_modules/lua_module_xiaozhi/src/claw_xiaozhi_service.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_wake.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_scripts.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_script_store.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tasks.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_sessions.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_apps.c' }
+          description '联网后获取服务参数，跨会话复用 MQTT 控制连接。会话持有 UDP 或 WebSocket 通道和音频轨。UDP 播放队列最多缓存 48 个 Opus 包，随会话释放。结束语音后仍可读取最近 20 轮字幕。服务在 DATA 保存已发布工具，内存索引持有参数和版本。MCP 按字节分页公布工具，工具调用通过 Router 请求执行，脚本版本随请求保留，原生命令在语音线程处理。已启动的任务在工具更新或下架后继续执行原版本。小智委派使用 IM 的持久会话、名称和设备选择，追问可单次指定会话。服务持有跨语音会话的 Agent 和 Lua 后台任务，每类保留最近 4 项结果。Agent 任务受理后 60 秒内，原语音会话可在对话间隙提示小智按编号回查一次。'
+          metadata { source 'components/lua_modules/lua_module_xiaozhi/src/claw_xiaozhi_service.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_wake.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_scripts.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_script_store.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tasks.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tools.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_sessions.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_apps.c' }
         }
       }
       scheduler = lua_module 'lua_module_scheduler' {

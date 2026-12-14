@@ -18,6 +18,7 @@ type Props = {
   onInput: (key: string, value: unknown) => void;
   onType: (type: RuleActionType) => void;
   onFailOpen: (value: boolean) => void;
+  onReply: (value: boolean) => void;
   onMove: (to: number) => void;
   onRemove: () => void;
 };
@@ -92,7 +93,8 @@ export const RuleActionFields: Component<Props> = (props) => {
           </Match>
           <Match when={props.action.type === 'run_script'}>
             <TextInput full label={t('autoTaskScriptPath')} inputClass="font-mono" {...text('path')} />
-            {json('args', t('autoTaskScriptArgs') as string)}
+            {json('args', t('autoTaskScriptArgs') as string, false)}
+            <Switch label={t('autoScriptReply') as string} checked={!!props.action.reply} onChange={props.onReply} />
             <TextInput
               label="timeout_ms"
               type="number"

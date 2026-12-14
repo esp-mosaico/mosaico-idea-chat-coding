@@ -332,44 +332,24 @@ static void dispose(xz_task_t j)
     }
 }
 
-static xz_task_phase_t xz_lua_result(const claw_lua_job_snapshot_t *snap, esp_err_t err, char text[XZ_TOOL_RESULT_BYTES])
+// The result worker pins the reply until return. Stop drains the task before
+// disposing its storage. Never forward a private file reference to the peer.
+static void script_finished(void *arg, const char *id, const char *status, const char *field, const char *json)
 {
-    if (err != ESP_OK) {
-        strlcpy(text, esp_err_to_name(err), XZ_TOOL_RESULT_BYTES);
-        return XZ_TASK_FAILED;
-    }
-    xz_task_phase_t phase = snap->status == CLAW_LUA_JOB_DONE ? XZ_TASK_DONE :
-                            snap->status == CLAW_LUA_JOB_TIMEOUT ? XZ_TASK_TIMEOUT :
-                            snap->status == CLAW_LUA_JOB_STOPPED ? XZ_TASK_CANCELLED : XZ_TASK_FAILED;
-    // An oversized runtime envelope cannot produce an inline voice reply.
-    cJSON *json = snap->length <= XZ_WIRE_LIMIT ? cJSON_Parse(snap->json) : NULL;
-    const cJSON *value = cJSON_GetObjectItemCaseSensitive(json, phase == XZ_TASK_DONE ? "value" : "error");
-    char *output = value ? cJSON_PrintUnformatted(value) : NULL;
-    if (!output || strlen(output) >= XZ_TOOL_RESULT_BYTES) {
-        strlcpy(text, "Script returned no inline result or exceeded the device tool limit", XZ_TOOL_RESULT_BYTES);
+    (void)id;
+    xz_task_t j = arg;
+    claw_xiaozhi_handle_t s = j->owner;
+    xz_task_phase_t phase = !strcmp(status, "done") ? XZ_TASK_DONE :
+                            !strcmp(status, "timeout") ? XZ_TASK_TIMEOUT :
+                            !strcmp(status, "cancelled") ? XZ_TASK_CANCELLED : XZ_TASK_FAILED;
+    if (!strcmp(field, "result_ref") || strlen(json) >= XZ_TOOL_RESULT_BYTES) {
+        json = "Script returned no inline result or exceeded the device tool limit";
         if (phase == XZ_TASK_DONE) {
             phase = XZ_TASK_FAILED;
         }
-    } else {
-        strlcpy(text, output, XZ_TOOL_RESULT_BYTES);
     }
-    cJSON_free(output);
-    cJSON_Delete(json);
-    return phase;
-}
-
-// The runtime pins the record through this callback. Readers only access text
-// after terminal publication, and stop must drain the callback before disposal.
-static void lua_finished(const char *id, claw_lua_job_status_t status, void *arg)
-{
-    (void)status;
-    xz_task_t j = arg;
-    claw_xiaozhi_handle_t s = j->owner;
-    claw_lua_job_snapshot_t snap = {0};
-    esp_err_t err = claw_lua_runtime_get(s->lua, id, &j->ctx, &snap);
-    xz_task_phase_t phase = xz_lua_result(&snap, err, j->result.text);
-    claw_lua_runtime_snapshot_free(&snap);
     xSemaphoreTake(s->mutex, portMAX_DELAY);
+    strlcpy(j->result.text, json, sizeof(j->result.text));
     j->result.phase = phase;
     j->completed_us = esp_timer_get_time();
     j->active = false;
@@ -413,6 +393,23 @@ bool xz_lua_try_yield(claw_xiaozhi_handle_t s, uint32_t id)
     }
     xSemaphoreGive(s->mutex);
     return ready;
+}
+
+esp_err_t xz_request_tool(claw_xiaozhi_handle_t s, const claw_execution_context_t *ctx, const char *id,
+                          const char *name, const char *args, const claw_router_responder_t *responder,
+                          claw_router_reply_fn callback, void *arg)
+{
+    claw_event_t event = {
+        .source = "xiaozhi", .source_channel = "xiaozhi", .event_type = "tool",
+        .content_type = "application/json", .payload_json = (char *)args
+    };
+    if (strlcpy(event.message_id, name, sizeof(event.message_id)) >= sizeof(event.message_id) ||
+            strlcpy(event.event_id, id, sizeof(event.event_id)) >= sizeof(event.event_id)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    strlcpy(event.chat_id, ctx->chat_id, sizeof(event.chat_id));
+    strlcpy(event.correlation_id, ctx->correlation_id, sizeof(event.correlation_id));
+    return claw_event_router_request_bound(s->router, &event, ctx, responder, callback, arg);
 }
 
 static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc,
@@ -467,14 +464,15 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, cons
     esp_err_t err;
     if (script) {
         strlcpy(j->result.script, script->name, sizeof(j->result.script));
-        const claw_lua_request_t request = {
-            .code = lua->source, .path = lua->source ? NULL : script->path, .args_json = input, .timeout_set = true, .timeout_ms = lua->timeout_ms,
-            .on_complete = lua_finished, .completion_ctx = j
+        const claw_router_responder_t responder = {
+            .code = lua->source, .path = lua->source ? NULL : script->path, .timeout_ms = lua->timeout_ms
         };
-        uint32_t wait_ms = 0;
-        const uint32_t strict = 0;
-        err = claw_lua_runtime_submit_tool(s->lua, &request, &j->ctx, script->async ? lua->yield_time_ms : &strict,
-                                           lua->background ? NULL : &wait_ms, j->result.job_id);
+        // The public voice job handle is available at admission, before the
+        // Router selects or starts the underlying Lua job.
+        snprintf(j->result.job_id, sizeof(j->result.job_id), "%016" PRIx64, (uint64_t)esp_timer_get_time());
+        err = xz_request_tool(s, &j->ctx, j->result.job_id, script->name, input, &responder, script_finished, j);
+        uint32_t wait_ms = script->async && !lua->background ?
+                           claw_lua_foreground_wait_ms(lua->yield_time_ms, lua->timeout_ms) : 0;
         if (err == ESP_OK && wait_ms) {
             j->result.yield_at_us = esp_timer_get_time() + (int64_t)wait_ms * 1000;
         }
@@ -508,7 +506,7 @@ static esp_err_t cancel_locked(xz_task_t j)
 {
     if (j && j->result.phase == XZ_TASK_RUNNING) {
         if (j->result.job_id[0]) {
-            esp_err_t err = claw_lua_runtime_cancel(j->owner->lua, j->result.job_id, &j->ctx);
+            esp_err_t err = claw_event_router_cancel_event(j->owner->router, j->result.job_id, &j->ctx);
             if (err != ESP_OK) {
                 return err;
             }
@@ -597,7 +595,7 @@ esp_err_t xz_lua_tail(claw_xiaozhi_handle_t s, const char *id, uint64_t since, u
 {
     xSemaphoreTake(s->mutex, portMAX_DELAY);
     xz_task_t j = lua_find_locked(s, id);
-    esp_err_t err = j ? claw_lua_runtime_tail(s->lua, id, &j->ctx, since, max_bytes, out) : ESP_ERR_NOT_FOUND;
+    esp_err_t err = j ? claw_event_router_reply_tail(s->router, id, &j->ctx, since, max_bytes, out) : ESP_ERR_NOT_FOUND;
     xSemaphoreGive(s->mutex);
     return err;
 }

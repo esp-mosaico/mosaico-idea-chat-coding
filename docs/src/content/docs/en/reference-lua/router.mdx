@@ -11,7 +11,7 @@ Source: <LinkToSource relativePath="components/lua_modules/lua_module_router/REA
 return require("router").list()
 ```
 
-`router` provides `list/get/add/insert_before/update/remove/reload/cancel/purge/last_result/result` plus `snapshot/replace/stats`. Rules support `agent_input`, `im_send`, `run_script`, `emit_event` and `drop`. Agent/IM forwarding uses native actions; dependent business logic uses Lua.
+`router` provides `list/get/add/insert_before/update/remove/reload/cancel/purge/last_result/result/reply_result` plus `snapshot/replace/stats`. Rules support `agent_input`, `im_send`, `run_script`, `emit_event` and `drop`. Agent/IM forwarding uses native actions; dependent business logic uses Lua.
 
 Templates resolve `event`, `vars`, `rule`, and `match`. A complete placeholder preserves JSON type; embedded placeholders accept scalars. There is no previous-action output variable. In-flight events retain their rule snapshot while definitions can be edited.
 
@@ -24,3 +24,40 @@ Event metadata cannot change host identity, lane or causal depth. Native emits a
 `add(rule)` appends a rule. `insert_before(rule, before_rule_id)` inserts atomically ahead of the named rule and returns `{status="saved"}`. A missing anchor returns `not_found`. Errors from add, insert and update include `field` when the validation can identify it.
 
 `result(event_id)` returns the terminal result with `event_id`, error, counters and executed revision; unfinished returns `nil, {code="pending", ...}`. The default retains 32 receipts in RAM; unknown, foreign or evicted IDs return `not_found`, and reboot clears receipts. Result callbacks run on a separate worker without blocking coordination.
+
+## Wait for a script result
+
+Use `event_publisher.publish(event)` to trigger actions. To get a return value, set `reply = true` on one `run_script` action and call `request`. This example uses the built-in device status script. Save the rule once.
+
+```lua
+return require("router").add {
+  id = "read_status",
+  match = {source = "diagnostics", event_type = "read", event_key = "status"},
+  actions = {{type = "run_script", reply = true, input = {
+    path = "/system/router_scripts/xiaozhi_device_status.lua",
+    args = "{{event.payload}}"
+  }}}
+}
+```
+
+```lua
+local result, err = require("event_publisher").request({
+  source = "diagnostics", event_type = "read", message_id = "status",
+  payload = {include_memory = true}
+}, {yield_time_ms = 3000, timeout_ms = 10000})
+if not result then return nil, err end
+return result
+```
+
+The request uses the original `event_id`. The foreground wait defaults to 3000 ms. Set `yield_time_ms=0` to wait until completion or the deadline. The default `timeout_ms` is 10000 ms, with a range of 1 to 120000 ms capped by the host and Router deadlines. A request inside a Router script returns `running` immediately so a child in the same session can run after the current action ends.
+
+| Response | How to handle it |
+| --- | --- |
+| `nil, err` | Check arguments, capacity and deadlines. `busy` means admission failed. |
+| `running` | Keep `event_id` and query `router.reply_result(event_id)` later or cancel with `router.cancel(event_id)`. Do not resubmit. |
+| `done` | Read `value` or `result_ref` for a large result. |
+| `failed`, `timeout`, `cancelled` | Check `error`. A large business error can also return `result_ref`. |
+
+Router checks reachable actions in a single rule snapshot. No match, a missing responder or multiple responders produce `no_match`, `no_reply` or `duplicate_reply` before any action runs. Router delivers the reply after all actions finish. If an auxiliary action fails later, the script result remains available and `router.result(event_id)` reports the routing error. Ordinary publications ignore the reply flag.
+
+Only the original host identity, Agent and session can read `reply_result`. An unfinished request returns `pending`. Unknown, unauthorized, expired or evicted IDs return `not_found`. By default eight requests share 32 KiB and completed records expire after 300 seconds. The default inline script limit is 4 KiB, also capped by Lua. `router.stats()` reports `reply_count` and `reply_bytes`. Reboot clears the records.

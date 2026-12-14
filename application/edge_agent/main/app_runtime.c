@@ -564,7 +564,7 @@ static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings
     const claw_xiaozhi_config_t voice = {
         .gateway = claw_im_host_get_gateway(rt->core.im), .sessions = claw_im_host_get_session(rt->core.im),
         .catalog = claw_im_host_get_catalog(rt->core.im),
-        .lua = rt->lua, .agent = rt->core.agent, .board = CONFIG_ESP_BOARD_NAME, .status_script = voice_script,
+        .router = rt->core.router, .agent = rt->core.agent, .board = CONFIG_ESP_BOARD_NAME, .status_script = voice_script,
         .script_store_dir = rt->paths.voice_scripts_dir, .max_script_bytes = CONFIG_CLAW_LUA_MAX_SCRIPT_BYTES,
 #if CONFIG_APP_SYSTEM_UI_ENABLE
         .apps = rt->apps, .on_app_open = voice_app_opened, .app_open_ctx = rt,

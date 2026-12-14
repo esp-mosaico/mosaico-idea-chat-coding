@@ -135,3 +135,18 @@ A foreground App can open a subtitle reader in its entry script with `local chat
 - `chat:end_conversation()` requests shutdown of the last observed generation, including a shared session. `chat:close()`, scope exit or VM cancellation only stops a generation started by this reader.
 
 The service holds the latest 20 turns in PSRAM, with 767 user bytes and 2047 reply bytes per turn. Longer text ends with an ellipsis at a UTF-8 boundary. Starting another session resets the ring. Disabling the service releases it. Allocation failure sets `unavailable` without preventing voice operation.
+
+## Tool routing
+
+`ask_agent` uses the IM ingress and reply routes. Other business calls use
+Router requests with `source="xiaozhi"`, `event_type="tool"` and the registered
+script or native command name as `event_key`. Arguments appear in `event.payload`.
+The registered version stays private and is copied at admission. The voice
+worker serves native controls only when selected by Router. Discovery and
+audio remain local to the voice service.
+
+An explicit `run_script` with `reply=true` replaces the default tool for that
+request. Dropping or consuming the request suppresses the default. The voice
+`job_id` is the Router event ID used by get, tail and stop. Reading logs needs
+both the Router reply record and the runtime job. Oversized results fail
+explicitly on the voice channel. The peer never receives a private result reference.
