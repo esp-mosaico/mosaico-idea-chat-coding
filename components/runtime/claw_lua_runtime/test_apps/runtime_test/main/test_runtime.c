@@ -719,6 +719,30 @@ TEST_CASE("runtime job logs keep binary output, warnings and the newest bytes", 
     run_captured(runtime, &captured, CLAW_LUA_JOB_DONE, cut);
 }
 
+TEST_CASE("runtime result handles are scoped and independent of job and service lifetimes", "[runtime]")
+{
+    claw_lua_runtime_handle_t runtime = fixture_start();
+    const claw_lua_request_t request = {.code = "return {n=42}"};
+    claw_lua_job_id_t id;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_submit(runtime, &request, &s_context, id));
+    free(wait_job(runtime, id, &s_context, CLAW_LUA_JOB_DONE));
+    claw_result_handle_t first = NULL, second = NULL;
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_lua_runtime_acquire_result(runtime, id, &s_other, &first));
+    TEST_ASSERT_NULL(first);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_acquire_result(runtime, id, &s_context, &first));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_acquire_result(runtime, id, &s_context, &second));
+    TEST_ASSERT_EQUAL_PTR(first, second);
+    claw_result_release(first);
+    for (unsigned i = 0; i <= s_fx.config.max_jobs; ++i) {
+        run_expect(runtime, &s_context, "return false", CLAW_LUA_JOB_DONE, NULL);
+    }
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_lua_runtime_acquire_result(runtime, id, &s_context, &first));
+    fixture_close();
+    TEST_ASSERT_EQUAL(CLAW_RESULT_VALUE, claw_result_kind(second));
+    TEST_ASSERT_EQUAL_STRING("{\"n\":42}", claw_result_data(second));
+    claw_result_release(second);
+}
+
 TEST_CASE("runtime large results outlive job eviction, stay scoped and expire", "[runtime]")
 {
     claw_lua_runtime_handle_t runtime = fixture_start();
@@ -732,6 +756,9 @@ TEST_CASE("runtime large results outlive job eviction, stay scoped and expire", 
     TEST_ASSERT_NOT_NULL(reference);
     char *result_path = strdup(cJSON_GetStringValue(cJSON_GetObjectItem(reference, "path")));
     TEST_ASSERT_NOT_NULL(result_path);
+    claw_result_handle_t descriptor = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_acquire_result(runtime, id, &s_context, &descriptor));
+    TEST_ASSERT_EQUAL(CLAW_RESULT_REFERENCE, claw_result_kind(descriptor));
     cJSON_Delete(root);
     free(json);
     FILE *file = fopen(result_path, "rb");
@@ -762,6 +789,8 @@ TEST_CASE("runtime large results outlive job eviction, stay scoped and expire", 
     atomic_fetch_add(&s_time_offset_us, (int64_t)(RUNTIME_RESULT_TTL_S + 1) * 1000000);
     run_expect(runtime, &s_context, "return string.rep('y',30000)", CLAW_LUA_JOB_DONE, NULL);
     TEST_ASSERT_NOT_EQUAL(0, access(result_path, F_OK));
+    TEST_ASSERT_NOT_NULL(strstr(claw_result_data(descriptor), result_path));
+    claw_result_release(descriptor);
     free(result_path);
 }
 

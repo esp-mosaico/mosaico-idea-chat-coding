@@ -179,10 +179,14 @@ Session. `pending` and `not_found` follow the receipt API. The default limits
 are eight pending or retained records, 32 KiB total payload and 300 seconds
 of retention. Active requests and callbacks stay pinned. Older completed
 replies may be evicted for capacity. Script values over the 4 KiB inline
-limit use Lua result references. `stats()` includes `reply_count` and `reply_bytes`.
+limit use Lua result references. In `stats()`, `reply_count` and `reply_bytes`
+include the replies charged to these limits, even when Lua shares the bytes.
+Evicting a reply leaves the other readers' results intact. File expiry and
+log retention follow their own limits.
 
 Trusted native publishers can supply a private fallback script or command
 per request. An explicit reply, drop or consuming match suppresses it.
 Independent bound requests may overlap. The publisher polls selected native
-commands on its own worker and cancels abandoned requests. Emitted events
+commands on its own worker and cancels abandoned requests. A successful poll
+consumes the command reply. The routing receipt remains available. Emitted events
 inherit neither the fallback nor the right to answer the original request.

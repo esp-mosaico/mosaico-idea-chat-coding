@@ -1285,6 +1285,14 @@ TEST_CASE("router retries busy native actions without replay", "[router]")
     fixture_close();
 }
 
+static void reply_fixture_close(void)
+{
+    TEST_ASSERT(claw_event_router_stop(router, 3000) == ESP_OK);
+    TEST_ASSERT(claw_event_router_delete(router) == ESP_OK);
+    router = NULL;
+    fixture_close();
+}
+
 TEST_CASE("router delivers private replies without replaying ambiguous actions", "[router][lua]")
 {
     fixture_with_workers(2);
@@ -1300,8 +1308,10 @@ TEST_CASE("router delivers private replies without replaying ambiguous actions",
                          "{\"type\":\"run_script\",\"reply\":true,\"input\":{\"path\":\"%s\"}}]},"
                          "{\"id\":\"log\",\"match\":{\"event_key\":\"log\"},\"actions\":["
                          "{\"type\":\"im_send\",\"input\":{\"message\":\"no adapter\"}}]},"
+                         "{\"id\":\"after\",\"match\":{\"event_key\":\"after\"},\"actions\":["
+                         "{\"type\":\"run_script\",\"input\":{\"path\":\"%s\",\"args\":{\"gate\":true}}}]},"
                          "{\"id\":\"side\",\"match\":{\"event_type\":\"side\"},\"actions\":["
-                         "{\"type\":\"run_script\",\"input\":{\"path\":\"%s\"}}]}]", s_fx.script, s_fx.script, s_fx.script) > 0);
+                         "{\"type\":\"run_script\",\"input\":{\"path\":\"%s\"}}]}]", s_fx.script, s_fx.script, s_fx.script, s_fx.script) > 0);
     file(s_fx.rules, rules);
     free(rules);
     claw_event_router_config_t options = CLAW_EVENT_ROUTER_DEFAULT_CONFIG();
@@ -1342,13 +1352,28 @@ TEST_CASE("router delivers private replies without replaying ambiguous actions",
     out = run(s_fx.runtime, &owner, "return assert(require('router').reply_result('slow')).status");
     TEST_ASSERT(strstr(out, "cancelled"));
     free(out);
-    TEST_ASSERT(claw_event_router_stop(router, 3000) == ESP_OK);
-    TEST_ASSERT(claw_event_router_delete(router) == ESP_OK);
-    router = NULL;
-    fixture_close();
+    // Cancelling a later action releases the already captured response.
+    claw_event_router_stats_t before, after;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_get_stats(router, &before));
+    atomic_store(&gate_entered, false);
+    atomic_store(&gate_release, false);
+    claw_event_t packet;
+    event(&packet, "after");
+    strcpy(packet.event_type, "call");
+    strcpy(packet.message_id, "after");
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_request(router, &packet, &owner, NULL, NULL));
+    await_gate();
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_get_stats(router, &after));
+    TEST_ASSERT_GREATER_THAN(before.reply_bytes, after.reply_bytes);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_cancel_event(router, "after", &owner));
+    atomic_store(&gate_release, true);
+    wait_count(&callbacks, 8);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_get_stats(router, &after));
+    TEST_ASSERT_EQUAL(before.reply_bytes, after.reply_bytes);
+    reply_fixture_close();
 }
 
-TEST_CASE("router bounds request admission, drains abandoned commands and scopes reply history", "[router]")
+static void command_fixture_start(void)
 {
     fixture_start();
     file(s_fx.rules, "[]");
@@ -1356,8 +1381,61 @@ TEST_CASE("router bounds request admission, drains abandoned commands and scopes
     options.runtime = s_fx.runtime;
     options.rules_path = s_fx.rules;
     options.on_result = on_result;
-    TEST_ASSERT(claw_event_router_create(&options, &router) == ESP_OK);
-    TEST_ASSERT(claw_event_router_start(router) == ESP_OK);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_create(&options, &router));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_start(router));
+}
+
+static esp_err_t serve_once(void *ctx, char **json)
+{
+    ++*(unsigned *)ctx;
+    *json = strdup("{\"n\":17}");
+    return *json ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+static void retain_reply(void *ctx, const char *id, const char *status, claw_result_handle_t result)
+{
+    claw_result_handle_t *held = ctx;
+    assert(id && !strcmp(status, "done") && result);
+    *held = claw_result_retain(result);
+}
+
+TEST_CASE("command polling consumes only owned replies and drains their storage", "[router]")
+{
+    command_fixture_start();
+    const claw_execution_context_t owner = {.source = CLAW_EXECUTION_MCP, .principal = "device", .session_id = 5};
+    claw_execution_context_t other = owner;
+    other.session_id++;
+    const claw_router_responder_t command = {.command = true, .timeout_ms = 5000};
+    claw_event_t packet;
+    event(&packet, "read");
+    unsigned calls = 0;
+    claw_result_handle_t held = NULL, result = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_request_bound(router, &packet, &owner, &command, retain_reply, &held));
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_event_router_poll_command(router, packet.event_id, &other, serve_once, &calls, &result));
+    esp_err_t err;
+    int64_t deadline = esp_timer_get_time() + 5000000;
+    do {
+        usleep(1000);
+        err = claw_event_router_poll_command(router, packet.event_id, &owner, serve_once, &calls, &result);
+    } while (err == ESP_ERR_NOT_FINISHED && esp_timer_get_time() < deadline);
+    TEST_ASSERT_EQUAL(ESP_OK, err);
+    wait_count(&callbacks, 1);
+    TEST_ASSERT_EQUAL(1, calls);
+    TEST_ASSERT_EQUAL_PTR(held, result);
+    claw_result_release(result);
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_event_router_poll_command(router, packet.event_id, &owner, serve_once, &calls, &result));
+    claw_event_router_stats_t stats;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_get_stats(router, &stats));
+    TEST_ASSERT_EQUAL(0, stats.reply_count);
+    TEST_ASSERT_EQUAL(0, stats.reply_bytes);
+    reply_fixture_close();
+    TEST_ASSERT_EQUAL_STRING("{\"n\":17}", claw_result_data(held));
+    claw_result_release(held);
+}
+
+TEST_CASE("router bounds request admission, drains abandoned commands and scopes reply history", "[router]")
+{
+    command_fixture_start();
     const claw_execution_context_t owner = {.source = CLAW_EXECUTION_MCP, .principal = "device", .session_id = 5};
     const claw_router_responder_t command = {.command = true, .timeout_ms = 5000};
     claw_event_t packet;
@@ -1418,8 +1496,5 @@ TEST_CASE("nested requests yield their lane and plain publication ignores reply 
     TEST_ASSERT(claw_event_router_reply_result(router, "nested", &owner, &json) == ESP_OK);
     TEST_ASSERT(strstr(json, "\"value\":false"));
     free(json);
-    TEST_ASSERT(claw_event_router_stop(router, 3000) == ESP_OK);
-    TEST_ASSERT(claw_event_router_delete(router) == ESP_OK);
-    router = NULL;
-    fixture_close();
+    reply_fixture_close();
 }

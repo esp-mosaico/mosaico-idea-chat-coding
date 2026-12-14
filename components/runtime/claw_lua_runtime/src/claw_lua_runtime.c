@@ -58,7 +58,6 @@ typedef struct {
     claw_lua_request_t request;
     claw_execution_context_t context;
     claw_lua_job_status_t status;
-    claw_lua_vm_outcome_t outcome;
     claw_lua_scope_handle_t scope;
     unsigned depth;
     int64_t finished_us;
@@ -75,9 +74,7 @@ typedef struct {
     size_t capture_tail_start;
     size_t capture_tail_length;
     uint64_t capture_total;
-    char *value_json;
-    char *reference_json;
-    char *error;
+    claw_result_handle_t result;
     claw_lua_budget_handle_t budget;
     claw_lua_ipc_handle_t ipc;
     char *app_id;
@@ -230,7 +227,9 @@ static void runtime_job_free(lua_job_t *job)
     free((void *)job->context.channel); free((void *)job->context.chat_id);
     free((void *)job->context.correlation_id);
     free((void *)job->context.event_lane);
-    free(job->log); free(job->capture); free(job->value_json); free(job->reference_json); free(job->error);
+    free(job->log);
+    free(job->capture);
+    claw_result_release(job->result);
     claw_lua_ipc_release(job->ipc);
     free(job->app_id);
     claw_lua_budget_release(job->budget);
@@ -239,12 +238,15 @@ static void runtime_job_free(lua_job_t *job)
 }
 
 // The error is not script output, so report failures on the console with its first line.
-static void runtime_log_failure(const lua_job_t *job, claw_lua_job_status_t status)
+static void runtime_log_failure(const lua_job_t *job, claw_lua_job_status_t status, const char *error)
 {
     if (status != CLAW_LUA_JOB_FAILED && status != CLAW_LUA_JOB_TIMEOUT) {
         return;
     }
-    const char *error = job->error ? job->error : job->value_json ? job->value_json : "no error detail";
+    if (!error) {
+        error = job->result && claw_result_kind(job->result) == CLAW_RESULT_ERROR ?
+                claw_result_data(job->result) : "no error detail";
+    }
     size_t length = strcspn(error, "\n");
     char line[LUA_RUNTIME_FAILURE_LOG_BYTES];
     snprintf(line, sizeof(line), "job %s (%s) %s: %.*s", job->id,
@@ -476,6 +478,54 @@ static void runtime_event(lua_job_t *job)
     }
 }
 
+static claw_result_handle_t runtime_error(claw_lua_vm_outcome_t outcome, const char *message, const char *path)
+{
+    const char *code = outcome == CLAW_LUA_VM_RESULT_ERROR ? "result_delivery_failed" :
+                       outcome == CLAW_LUA_VM_TIMEOUT ? "timeout" :
+                       outcome == CLAW_LUA_VM_STOPPED ? "cancelled" : "execution_failed";
+    cJSON *error = cJSON_CreateObject();
+    bool ok = error && cJSON_AddStringToObject(error, "code", code) &&
+              cJSON_AddStringToObject(error, "message", message ? message : "execution resources unavailable");
+    if (message && strstr(message, "stack traceback:")) {
+        ok = ok && cJSON_AddStringToObject(error, "traceback", message) &&
+             cJSON_AddBoolToObject(error, "traceback_truncated", strstr(message, "[traceback truncated]") != NULL);
+    }
+    if (path) {
+        ok = ok && cJSON_AddStringToObject(error, "path", path);
+    }
+    char *json = ok ? cJSON_PrintUnformatted(error) : NULL;
+    cJSON_Delete(error);
+    return claw_result_take(CLAW_RESULT_ERROR, json);
+}
+
+// Seal exactly one payload before publishing terminal status. Synchronous children
+// use the same result and error encoding without acquiring a job slot.
+static claw_lua_job_status_t runtime_execute(claw_lua_vm_call_t *call, claw_lua_result_sink_handle_t sink,
+                                             const lua_job_t *job, claw_result_handle_t *result)
+{
+    char *error = NULL;
+    claw_lua_vm_outcome_t outcome = call && sink ? claw_lua_vm_execute(call, &error) : CLAW_LUA_VM_SCRIPT_ERROR;
+    const char *message = error;
+    *result = NULL;
+    if (outcome == CLAW_LUA_VM_OK || outcome == CLAW_LUA_VM_BUSINESS_ERROR) {
+        if (claw_lua_result_finish(sink, outcome == CLAW_LUA_VM_BUSINESS_ERROR, result) != ESP_OK) {
+            outcome = CLAW_LUA_VM_RESULT_ERROR;
+            message = "script executed; result could not be committed";
+        }
+    }
+    if (!*result) {
+        *result = runtime_error(outcome, message, job ? job->request.path : NULL);
+    }
+    claw_lua_job_status_t status = outcome == CLAW_LUA_VM_OK ? CLAW_LUA_JOB_DONE :
+                                   outcome == CLAW_LUA_VM_STOPPED ? CLAW_LUA_JOB_STOPPED :
+                                   outcome == CLAW_LUA_VM_TIMEOUT ? CLAW_LUA_JOB_TIMEOUT : CLAW_LUA_JOB_FAILED;
+    if (job) {
+        runtime_log_failure(job, status, message);
+    }
+    free(error);
+    return status;
+}
+
 static void runtime_job_task(void *arg)
 {
     lua_job_t *job = arg;
@@ -488,8 +538,8 @@ static void runtime_job_task(void *arg)
     size_t inline_limit = job->request.max_inline_result_bytes ?
                           job->request.max_inline_result_bytes : handle->config.max_inline_result_bytes;
     esp_err_t err = claw_lua_result_sink_create(handle->results, inline_limit, &job->context, &sink);
-    claw_lua_vm_call_t *call = calloc(1, sizeof(*call));
-    if (err == ESP_OK && call) {
+    claw_lua_vm_call_t *call = err == ESP_OK ? calloc(1, sizeof(*call)) : NULL;
+    if (call) {
         call->runtime = handle; call->request = &job->request; call->context = &job->context;
         call->job_id = job->id; call->scope = job->scope; call->depth = job->depth; call->deadline_us = job->deadline_us;
         call->ipc = job->ipc;
@@ -500,33 +550,15 @@ static void runtime_job_task(void *arg)
         call->approval = &approval;
         call->budget = job->budget; call->log = runtime_log; call->log_ctx = job;
         call->write = claw_lua_result_write; call->write_ctx = sink;
-        job->outcome = claw_lua_vm_execute(call, &job->error);
-        if (job->outcome == CLAW_LUA_VM_OK || job->outcome == CLAW_LUA_VM_BUSINESS_ERROR) {
-            err = claw_lua_result_finish(sink, &job->value_json, &job->reference_json);
-            if (err != ESP_OK) {
-                job->outcome = CLAW_LUA_VM_RESULT_ERROR;
-                free(job->error);
-                job->error = strdup("script executed; result could not be committed");
-            }
-        }
-    } else {
-        job->outcome = CLAW_LUA_VM_SCRIPT_ERROR;
-        job->error = strdup("cannot allocate execution resources");
     }
+    claw_lua_job_status_t status = runtime_execute(call, sink, job, &job->result);
     free(call);
     claw_lua_result_sink_delete(sink);
     claw_lua_ipc_finish(job->ipc);
     xSemaphoreTake(handle->mutex, portMAX_DELAY);
     job->finished_us = esp_timer_get_time();
-    switch (job->outcome) {
-    case CLAW_LUA_VM_OK: job->status = CLAW_LUA_JOB_DONE; break;
-    case CLAW_LUA_VM_STOPPED: job->status = CLAW_LUA_JOB_STOPPED; break;
-    case CLAW_LUA_VM_TIMEOUT: job->status = CLAW_LUA_JOB_TIMEOUT; break;
-    default: job->status = CLAW_LUA_JOB_FAILED; break;
-    }
-    claw_lua_job_status_t status = job->status;
+    job->status = status;
     xSemaphoreGive(handle->mutex);
-    runtime_log_failure(job, status);
     // The record remains pinned until callbacks complete, including reentrant get.
     if (job->request.on_complete) {
         job->request.on_complete(job->id, job->status, job->request.completion_ctx);
@@ -778,24 +810,6 @@ static lua_job_t *runtime_find_locked(claw_lua_runtime_handle_t handle, const ch
     return newest;
 }
 
-static bool runtime_add_error(cJSON *root, const lua_job_t *job)
-{
-    cJSON *error = cJSON_AddObjectToObject(root, "error");
-    bool ok = error && cJSON_AddStringToObject(error, "code",
-                                               job->outcome == CLAW_LUA_VM_RESULT_ERROR ? "result_delivery_failed" :
-                                               job->outcome == CLAW_LUA_VM_TIMEOUT ? "timeout" :
-                                               job->outcome == CLAW_LUA_VM_STOPPED ? "cancelled" : "execution_failed") &&
-              cJSON_AddStringToObject(error, "message", job->error ? job->error : "execution resources unavailable");
-    if (job->error && strstr(job->error, "stack traceback:")) {
-        ok = ok && cJSON_AddStringToObject(error, "traceback", job->error) &&
-             cJSON_AddBoolToObject(error, "traceback_truncated", strstr(job->error, "[traceback truncated]") != NULL);
-    }
-    if (job->request.path) {
-        ok = ok && cJSON_AddStringToObject(error, "path", job->request.path);
-    }
-    return ok;
-}
-
 static cJSON *runtime_job_json(const lua_job_t *job, bool result)
 {
     cJSON *root = cJSON_CreateObject();
@@ -820,15 +834,10 @@ static cJSON *runtime_job_json(const lua_job_t *job, bool result)
             ok = ok && output && cJSON_AddRawToObject(root, "output", output);
             free(output);
         }
-        if (job->value_json) {
-            ok = ok && cJSON_AddRawToObject(root, job->outcome == CLAW_LUA_VM_BUSINESS_ERROR ? "error" : "value", job->value_json);
-        }
-        if (job->reference_json) {
-            ok = ok && cJSON_AddRawToObject(root, "result_ref", job->reference_json);
-        }
-        if (job->error || (job->status != CLAW_LUA_JOB_DONE && !job->value_json && !job->reference_json)) {
-            ok = ok && runtime_add_error(root, job);
-        }
+        // If the terminal error itself could not be allocated, a later
+        // reader can still observe the job status after memory recovers.
+        ok = ok && cJSON_AddRawToObject(root, job->result ? claw_result_field(job->result) : "error",
+                                        job->result ? claw_result_data(job->result) : "{\"code\":\"no_memory\"}");
     }
     if (!ok) {
         cJSON_Delete(root);
@@ -837,14 +846,13 @@ static cJSON *runtime_job_json(const lua_job_t *job, bool result)
     return root;
 }
 
-esp_err_t claw_lua_runtime_copy_result(claw_lua_runtime_handle_t h, const char *id,
-                                       const claw_execution_context_t *context, const char **field, char **json)
+esp_err_t claw_lua_runtime_acquire_result(claw_lua_runtime_handle_t h, const char *id,
+                                          const claw_execution_context_t *context, claw_result_handle_t *result)
 {
-    if (!h || !id || !runtime_context_valid(context) || !field || !json) {
+    if (!h || !id || !runtime_context_valid(context) || !result) {
         return ESP_ERR_INVALID_ARG;
     }
-    *json = NULL;
-    *field = NULL;
+    *result = NULL;
     xSemaphoreTake(h->mutex, portMAX_DELAY);
     lua_job_t *job = runtime_find_locked(h, id, context);
     esp_err_t err = ESP_ERR_NOT_FOUND;
@@ -852,17 +860,8 @@ esp_err_t claw_lua_runtime_copy_result(claw_lua_runtime_handle_t h, const char *
         if (!claw_lua_job_status_terminal(job->status)) {
             err = ESP_ERR_NOT_FINISHED;
         } else {
-            *field = job->reference_json ? "result_ref" : job->status == CLAW_LUA_JOB_DONE ? "value" : "error";
-            if (job->reference_json || job->value_json) {
-                *json = strdup(job->reference_json ? job->reference_json : job->value_json);
-            } else {
-                cJSON *root = cJSON_CreateObject();
-                if (root && runtime_add_error(root, job)) {
-                    *json = cJSON_PrintUnformatted(cJSON_GetObjectItemCaseSensitive(root, "error"));
-                }
-                cJSON_Delete(root);
-            }
-            err = *json ? ESP_OK : ESP_ERR_NO_MEM;
+            *result = claw_result_retain(job->result);
+            err = *result ? ESP_OK : ESP_ERR_NO_MEM;
         }
     }
     xSemaphoreGive(h->mutex);
@@ -1430,37 +1429,17 @@ esp_err_t claw_lua_runtime_execute_child(const claw_lua_vm_call_t *parent, const
             call->deadline_us = deadline;
         }
     }
-    char *error = NULL, *value = NULL, *reference = NULL;
-    claw_lua_vm_outcome_t outcome = claw_lua_vm_execute(call, &error);
-    if (outcome == CLAW_LUA_VM_OK || outcome == CLAW_LUA_VM_BUSINESS_ERROR) {
-        err = claw_lua_result_finish(sink, &value, &reference);
-    } else {
-        err = ESP_FAIL;
-    }
+    claw_result_handle_t result = NULL;
+    claw_lua_job_status_t status = runtime_execute(call, sink, NULL, &result);
     cJSON *root = cJSON_CreateObject();
-    bool ok = root && cJSON_AddBoolToObject(root, "ok", outcome == CLAW_LUA_VM_OK && err == ESP_OK);
-    if (value) {
-        ok = ok && cJSON_AddRawToObject(root, outcome == CLAW_LUA_VM_OK ? "value" : "error", value);
-    }
-    if (reference) {
-        ok = ok && cJSON_AddRawToObject(root, "result_ref", reference);
-    }
-    if (error || (!value && !reference)) {
-        cJSON *detail = cJSON_AddObjectToObject(root, "error");
-        ok = ok && detail && cJSON_AddStringToObject(detail, "code",
-                                                     outcome == CLAW_LUA_VM_RESULT_ERROR ? "result_delivery_failed" :
-                                                     outcome == CLAW_LUA_VM_TIMEOUT ? "timeout" : outcome == CLAW_LUA_VM_STOPPED ? "cancelled" : "execution_failed") &&
-             cJSON_AddStringToObject(detail, "message", error ? error : "child result delivery failed");
-        if (error && strstr(error, "stack traceback:")) {
-            ok = ok && cJSON_AddStringToObject(detail, "traceback", error) &&
-                 cJSON_AddBoolToObject(detail, "traceback_truncated", strstr(error, "[traceback truncated]") != NULL);
-        }
-    }
+    bool ok = root && result && cJSON_AddBoolToObject(root, "ok", status == CLAW_LUA_JOB_DONE) &&
+              cJSON_AddRawToObject(root, claw_result_field(result), claw_result_data(result));
     if (ok) {
         *out_json = cJSON_PrintUnformatted(root);
     }
     cJSON_Delete(root);
-    free(error); free(value); free(reference); free(call);
+    claw_result_release(result);
+    free(call);
     claw_lua_result_sink_delete(sink);
     return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
 }

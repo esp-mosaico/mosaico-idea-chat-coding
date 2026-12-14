@@ -7,7 +7,7 @@ model {
       description '源码职责域；分组本身不是运行实例'
       metadata { source 'components/foundation/' }
       claw_utils = component 'claw_utils' {
-        description '路径、事件、JSON、执行上下文、生命周期、重启调度和流式 PNG 编码等基础工具'
+        description '路径、事件、JSON、共享不可变结果、执行上下文、生命周期、重启调度和流式 PNG 编码等基础工具'
         metadata { source 'components/foundation/claw_utils/' }
       }
       settings = component 'settings' {
@@ -24,7 +24,7 @@ model {
       description '源码职责域；分组本身不是运行实例'
       metadata { source 'components/runtime/' }
       claw_lua_runtime = lua_runtime 'claw_lua_runtime' {
-        description '有界 VM、可信上下文与取消；预检编译、任务诊断、调用堆栈及结构化结果引用；启动期 Lua 模块描述符注册表（添加描述符与上下文 → 一次性安装全部已编译模块）'
+        description '有界 VM、可信上下文与取消；预检编译、任务诊断、调用堆栈及结构化结果引用，Job 淘汰后已持有的结果字节仍可读；启动期 Lua 模块描述符注册表（添加描述符与上下文 → 一次性安装全部已编译模块）'
         metadata { source 'components/runtime/claw_lua_runtime/; components/runtime/claw_lua_runtime/src/claw_lua_module_registry.c' }
         ipc = component 'Job IPC' {
           description '每个实例的收件箱、等待与观察关系。端点保管未取走的帧描述符，设备模块归还缓冲区。'
@@ -168,7 +168,7 @@ model {
           metadata { source 'components/lua_modules/lua_module_router/src/lua_module_router.c' }
         }
         service = native_service 'Event Router' {
-          description '一个对象、协调和结果两个线程；默认 16 个排队事件、4 个活动槽、256 KiB 信封额度和 32 条内存回执。请求在执行前检查唯一回复动作，默认 8 条私有回复共享 32 KiB。可信宿主 lane 保序，原生动作按实际目标取得 FIFO 租约。取消／过期队列独立回收；已接纳操作等真实完成。'
+          description '一个对象、协调和结果两个线程；默认 16 个排队事件、4 个活动槽、256 KiB 信封额度和 32 条内存回执。请求在执行前检查唯一回复动作，默认 8 条私有回复共享 32 KiB。脚本回复持有不可变结果引用，查询命令应答在取走并结束回调与等待读取后回收。可信宿主 lane 保序，原生动作按实际目标取得 FIFO 租约。取消／过期队列独立回收；已接纳操作等真实完成。'
           metadata { source 'components/lua_modules/lua_module_router/src/claw_event_router.c; components/lua_modules/lua_module_router/src/router_execution.c; components/lua_modules/lua_module_router/src/router_reply.c; components/lua_modules/lua_module_router/src/router_rules.c; components/lua_modules/lua_module_router/src/router_compiled.c' }
         }
       }
@@ -178,7 +178,7 @@ model {
           metadata { source 'components/lua_modules/lua_module_xiaozhi/src/lua_module_xiaozhi.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_chat.c' }
         }
         service = native_service 'Xiaozhi voice' {
-          description '联网后获取服务参数，跨会话复用 MQTT 控制连接。会话持有 UDP 或 WebSocket 通道和音频轨。UDP 播放队列最多缓存 48 个 Opus 包，随会话释放。结束语音后仍可读取最近 20 轮字幕。服务在 DATA 保存已发布工具，内存索引持有参数和版本。MCP 按字节分页公布工具，工具调用通过 Router 请求执行，脚本版本随请求保留，原生命令在语音线程处理。已启动的任务在工具更新或下架后继续执行原版本。小智委派使用 IM 的持久会话、名称和设备选择，追问可单次指定会话。服务持有跨语音会话的 Agent 和 Lua 后台任务，每类保留最近 4 项结果。Agent 任务受理后 60 秒内，原语音会话可在对话间隙提示小智按编号回查一次。'
+          description '联网后获取服务参数，跨会话复用 MQTT 控制连接。会话持有 UDP 或 WebSocket 通道和音频轨。UDP 播放队列最多缓存 48 个 Opus 包，随会话释放。结束语音后仍可读取最近 20 轮字幕。服务在 DATA 保存已发布工具，内存索引持有参数和版本。MCP 按字节分页公布工具，工具调用通过 Router 请求执行，脚本版本随请求保留，原生命令在语音线程处理。已启动的任务在工具更新或下架后继续执行原版本。小智委派使用 IM 的持久会话、名称和设备选择，追问可单次指定会话。服务持有跨语音会话的 Agent 和 Lua 后台任务，每类保留最近 4 项结果。语音历史独立持有可交付的结果引用，交付错误与脚本执行状态分开报告。Agent 任务受理后 60 秒内，原语音会话可在对话间隙提示小智按编号回查一次。'
           metadata { source 'components/lua_modules/lua_module_xiaozhi/src/claw_xiaozhi_service.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_wake.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_scripts.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_script_store.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tasks.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tools.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_sessions.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_apps.c' }
         }
       }

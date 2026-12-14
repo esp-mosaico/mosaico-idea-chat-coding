@@ -63,3 +63,5 @@ CPU 循环通过 Lua hook 响应取消；原生模块须配合取消和期限。
 `claw_event_router_request` 在接纳前预留回复记录。结果线程在锁外交付一次终态回调，脚本值不会写入 `last_result` 或公开的路由回执。`claw_event_router_reply_result` 按原调用方身份查询。`CONFIG_CLAW_ROUTER_REPLY_COUNT`、`CONFIG_CLAW_ROUTER_REPLY_BYTES`、`CONFIG_CLAW_ROUTER_REPLY_INLINE_BYTES` 和 `CONFIG_CLAW_ROUTER_REPLY_TTL_S` 分别限制记录数、总字节、脚本内联字节和保留时间。
 
 原生调用方可通过 `claw_event_router_request_bound` 绑定本次请求的默认脚本或命令。可达的 `reply=true` 动作接管回复。`drop` 或 `consume_on_match` 会阻止默认动作。命令由调用方在自己的任务中通过 `claw_event_router_poll_command` 执行一次，退出时须取消未完成的请求。独立绑定的调用可并发，因此查询和停止命令能在后台脚本运行时执行。转发事件不会继承绑定。
+
+回复回调借用只读结果。如需在回调返回后继续读取，请在回调内调用 `claw_result_retain`。`claw_event_router_poll_command` 返回 `ESP_OK` 时会消费这条命令回复，并交给调用方一个引用。普通路由回执仍可查询。每个持有的引用都要用 `claw_result_release` 释放。持有结果不会延长任务记录、日志或结果文件的保留时间。

@@ -39,7 +39,7 @@ def main():
         sources += [ROUTER / f'{name}.c' for name in
                     ('claw_event_router', 'router_execution', 'router_reply', 'router_rules', 'router_template', 'router_compiled')]
         sources += [COMPONENTS / 'foundation/claw_utils/src' / f'{name}.c' for name in
-                    ('claw_event', 'claw_event_json', 'claw_utils_time')]
+                    ('claw_event', 'claw_event_json', 'claw_result', 'claw_utils_time')]
         sources += [XZ / f'{name}.c' for name in ('claw_xiaozhi_service', 'lua_module_xiaozhi', 'xiaozhi_tasks', 'xiaozhi_settings',
                                                    'xiaozhi_chat', 'xiaozhi_scripts', 'xiaozhi_script_store', 'xiaozhi_tools', 'xiaozhi_sessions', 'xiaozhi_apps')]
         sources += sorted((REGISTRY / 'src').glob('*.c')) + [APP / 'claw_app_service.c', APP / 'lua_module_app.c']

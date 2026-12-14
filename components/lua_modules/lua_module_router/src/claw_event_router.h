@@ -12,6 +12,7 @@
 #include "claw_event.h"
 #include "claw_execution_context.h"
 #include "claw_lua_runtime.h"
+#include "claw_result.h"
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -32,11 +33,15 @@ typedef struct claw_event_router_t *claw_event_router_handle_t;
 /**
  * @brief Optional request completion on the result worker, outside router locks.
  *
- *        The id, terminal status and JSON field (value, error or result_ref) are
- *        borrowed until return. A successful admission transfers one callback.
+ *        A successful admission transfers one callback. All arguments are
+ *        borrowed until return. Retain the result to outlive reply eviction.
+ *
+ * @param[in] ctx Publisher context, possibly NULL
+ * @param[in] id Event ID
+ * @param[in] status Terminal request status
+ * @param[in] result Immutable JSON payload, NULL if an error could not be allocated
  */
-typedef void (*claw_router_reply_fn)(void *ctx, const char *id, const char *status,
-                                     const char *field, const char *json);
+typedef void (*claw_router_reply_fn)(void *ctx, const char *id, const char *status, claw_result_handle_t result);
 
 /**
  * @brief Submit an event requiring exactly one reachable reply action.
@@ -99,7 +104,10 @@ esp_err_t claw_event_router_request_bound(claw_event_router_handle_t handle, con
 typedef esp_err_t (*claw_router_command_fn)(void *arg, char **json);
 
 /**
- * @brief Serve the default command at most once when selected and poll for a terminal reply.
+ * @brief Serve the selected command at most once and consume its terminal payload
+ *
+ *        Successful polling removes the command reply from history after callbacks
+ *        and waiters drain. The ordinary routing receipt remains available.
  *
  * @note No function or argument is retained. Cancel the event before abandoning it.
  * @param[in] handle Router instance
@@ -107,16 +115,18 @@ typedef esp_err_t (*claw_router_command_fn)(void *arg, char **json);
  * @param[in] context Original publisher identity
  * @param[in] serve Non-NULL command implementation
  * @param[in] arg Optional borrowed caller state
- * @param[out] json Owned terminal envelope, release with free()
+ * @param[out] result Owned payload on success, release with claw_result_release()
  * @return
- *       - ESP_OK                Terminal response copied
+ *       - ESP_OK                Terminal response consumed
  *       - ESP_ERR_NOT_FINISHED  Still routing
+ *       - ESP_ERR_NOT_FOUND     Unknown, consumed, foreign or non-command request
+ *       - ESP_ERR_NO_MEM        Error payload allocation failed
  *       - ESP_ERR_INVALID_ARG   Missing arguments
  *       - Others                Reply lookup failure
  */
 esp_err_t claw_event_router_poll_command(claw_event_router_handle_t handle, const char *id,
                                          const claw_execution_context_t *context, claw_router_command_fn serve,
-                                         void *arg, char **json);
+                                         void *arg, claw_result_handle_t *result);
 
 /**
  * @brief Read the log of the replying script

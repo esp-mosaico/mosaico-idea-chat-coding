@@ -12,6 +12,7 @@
 #include "esp_err.h"
 #include "claw_execution_context.h"
 #include "claw_hw_registry.h"
+#include "claw_result.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -169,22 +170,24 @@ typedef struct {
 } claw_lua_job_snapshot_t;
 
 /**
- * @brief Copy only the terminal JSON value without decoding or exposing job metadata.
+ * @brief Acquire the immutable terminal payload without retaining the job
+ *
+ * @note Release with claw_result_release(). A file descriptor does not extend
+ *       the file's lifetime or grant access to its contents.
  *
  * @param[in] handle Runtime instance
  * @param[in] id Exact job identifier
  * @param[in] context Trusted job owner
- * @param[out] field Static envelope key (value, error or result_ref)
- * @param[out] json Owned JSON value, release with free()
+ * @param[out] result Owned reference on success
  * @return
- *       - ESP_OK                Value copied
+ *       - ESP_OK                Reference acquired
  *       - ESP_ERR_NOT_FOUND     Unknown or inaccessible job
  *       - ESP_ERR_NOT_FINISHED  Job still active
  *       - ESP_ERR_INVALID_ARG   Invalid inputs
- *       - ESP_ERR_NO_MEM        Allocation failed
+ *       - ESP_ERR_NO_MEM        Terminal payload unavailable
  */
-esp_err_t claw_lua_runtime_copy_result(claw_lua_runtime_handle_t handle, const char *id,
-                                       const claw_execution_context_t *context, const char **field, char **json);
+esp_err_t claw_lua_runtime_acquire_result(claw_lua_runtime_handle_t handle, const char *id,
+                                          const claw_execution_context_t *context, claw_result_handle_t *result);
 
 /**
  * @brief Create a Lua runtime instance in the stopped state
