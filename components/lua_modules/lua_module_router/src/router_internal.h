@@ -116,6 +116,7 @@ struct claw_event_router_t {
 
 bool router_reply_validate(router_execution_t *execution);
 void router_reply_started(router_execution_t *execution);
+void router_reply_native_complete(void *ctx, esp_err_t err, claw_result_handle_t result);
 void router_command_begin(router_execution_t *execution);
 bool router_command_cancel_locked(router_execution_t *execution);
 void router_reply_capture(router_execution_t *execution, const char *id, claw_lua_job_status_t status);

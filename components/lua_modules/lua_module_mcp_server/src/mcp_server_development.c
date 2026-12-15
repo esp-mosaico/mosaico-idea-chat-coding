@@ -393,12 +393,10 @@ cJSON *claw_mcp_development_call(claw_mcp_server_handle_t server, mcp_session_t 
             return claw_mcp_tool_error("path_denied", "Remove only this session's published files");
         }
         // Runtime reads source after acceptance. Do not unlink any source while owned jobs are active.
-        char *json = NULL;
-        if (claw_lua_runtime_list(server->config.runtime, &context, &json) != ESP_OK) {
+        bool busy;
+        if (claw_lua_runtime_has_active(server->config.runtime, &context, NULL, NULL, &busy) != ESP_OK) {
             return claw_mcp_tool_error("busy", "Cannot establish job state");
         }
-        bool busy = strstr(json, "\"status\":\"running\"") || strstr(json, "\"status\":\"queued\"") || strstr(json, "\"status\":\"stopping\"");
-        free(json);
         if (busy) {
             return claw_mcp_tool_error("busy", "Finish or cancel owned jobs before removing files");
         }

@@ -158,8 +158,6 @@ typedef struct {
 typedef struct {
     const char *id;        /*!< Application or item identifier */
     const char *title;     /*!< Display title */
-    const char *action;    /*!< Action identifier to execute */
-    const char *args_json; /*!< Optional JSON arguments string, or NULL */
 } system_ui_launcher_item_t;
 
 /**

@@ -408,10 +408,10 @@ static const char *tool_caption(const char *name)
     if (!strcmp(name, "ask_agent")) {
         return "ESP-Claw Agent";
     }
-    if (!strcmp(name, "get_agent_result") || !strcmp(name, "get_lua_result")) {
+    if (!strcmp(name, "get_agent_result") || !strcmp(name, "lua_jobs")) {
         return caption("查询任务", "Get result");
     }
-    if (!strcmp(name, "cancel_agent_task") || !strcmp(name, "cancel_lua_task")) {
+    if (!strcmp(name, "cancel_agent_task") || !strcmp(name, "lua_stop")) {
         return caption("取消任务", "Cancel task");
     }
     if (!strcmp(name, "read_device_status")) {

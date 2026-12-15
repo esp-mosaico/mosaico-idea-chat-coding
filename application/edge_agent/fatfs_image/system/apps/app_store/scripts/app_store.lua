@@ -461,10 +461,16 @@ local function run()
     if next(state.receipts) then check_updates(true) end
     local events = lvgl.events()
     local sources = watch and { events, watch } or { events }
+    local first_render = true
     while running do
         if dirty then
             dirty = false
             view:render(model(), actions)
+            if first_render then
+                first_render = false
+                local installed, app = pcall(require, "app")
+                if installed and app.ready then app.ready() end
+            end
         end
         local ready = wait.any(sources)
         if ready[events] then lvgl.process_events(0, 8) end

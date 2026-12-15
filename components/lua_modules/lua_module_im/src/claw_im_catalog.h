@@ -173,6 +173,9 @@ esp_err_t claw_im_catalog_get(claw_im_catalog_handle_t handle, const char *id, c
 /** Look up registered metadata by numeric ID. Like claw_im_catalog_get, this does not open the stream. */
 esp_err_t claw_im_catalog_get_by_session_id(claw_im_catalog_handle_t handle, uint32_t session_id, claw_im_session_info_t *out);
 
+/** Try to copy a cached title without waiting for a writer or flushing storage. */
+bool claw_im_catalog_try_title(claw_im_catalog_handle_t catalog, uint32_t session_id, char *title, size_t capacity);
+
 /** Create a persistent session for a native channel. title may be NULL. Does not select or submit. */
 esp_err_t claw_im_catalog_create_chat(claw_im_catalog_handle_t handle, const char *channel, const char *chat_id,
                                       const char *title, claw_im_session_info_t *out);

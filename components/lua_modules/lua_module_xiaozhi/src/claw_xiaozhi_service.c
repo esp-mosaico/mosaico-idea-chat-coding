@@ -687,7 +687,8 @@ static void worker(void *ctx)
 
 esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_handle_t *out)
 {
-    if (!cfg || !cfg->router || !cfg->agent || !cfg->sessions || !cfg->catalog || !cfg->gateway ||
+    if (!cfg || !cfg->router || !cfg->channel.publish || !cfg->channel.cancel || !cfg->channel.enable ||
+            !cfg->channel.is_command || !cfg->channel.sessions ||
             !cfg->status_script || !cfg->script_store_dir || !cfg->max_script_bytes || !cfg->board || strlen(cfg->board) >= sizeof(((claw_xiaozhi_handle_t)0)->board) || !out) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -701,44 +702,24 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
     if (!s) {
         return ESP_ERR_NO_MEM;
     }
-    s->script_writer = xSemaphoreCreateMutex();
-    s->script_store_dir = strdup(cfg->script_store_dir);
-    s->max_script_bytes = cfg->max_script_bytes;
     s->mutex = xSemaphoreCreateMutex();
     s->done = xSemaphoreCreateBinary();
     s->wake = xSemaphoreCreateBinary();
-    esp_err_t err = s->mutex && s->done && s->wake && s->script_writer && s->script_store_dir ? claw_service_ref_create(&s->ref) : ESP_ERR_NO_MEM;
+    esp_err_t err = s->mutex && s->done && s->wake ? claw_service_ref_create(&s->ref) : ESP_ERR_NO_MEM;
     if (err == ESP_OK) {
         s->router = cfg->router;
-        s->agent = cfg->agent;
-        s->sessions = cfg->sessions;
-        s->catalog = cfg->catalog;
-        s->gateway = cfg->gateway;
-        s->apps = cfg->apps;
-        s->on_app_open = cfg->on_app_open;
-        s->app_open_ctx = cfg->app_open_ctx;
+        s->channel = cfg->channel;
+        s->desktop = cfg->desktop;
+        s->desktop_ctx = cfg->desktop_ctx;
         s->worker_stack_in_psram = cfg->worker_stack_in_psram;
         s->on_wake = cfg->on_wake;
         s->wake_ctx = cfg->wake_ctx;
         strcpy(s->board, cfg->board);
         strcpy(s->status.state, "disabled");
-        err = xz_init_status_tool(s, cfg->status_script);
-    }
-    if (err == ESP_OK) {
-        err = xz_store_load(s);
-    }
-    if (err == ESP_OK && s->apps) {
-        err = xz_init_app_tool(s);
-    }
-    if (err == ESP_OK) {
-        const claw_im_gateway_platform_ops_t ops = {.send_message = xz_im_receive};
-        const claw_im_gateway_platform_config_t platform = {
-            .channel = CLAW_IM_CHANNEL_XIAOZHI, .ops = &ops, .user_ctx = s
-        };
-        err = claw_im_gateway_register_platform(s->gateway, &platform);
+        err = xz_init_scripts(s, cfg);
     }
     if (err != ESP_OK) {
-        xz_scripts_free(s);
+        xz_scripts_free(s->published);
         if (s->ref) {
             claw_service_ref_delete(s->ref);
         }
@@ -892,7 +873,7 @@ esp_err_t claw_xiaozhi_stop(claw_xiaozhi_handle_t s, uint32_t ms)
     strcpy(s->status.state, live ? "stopping" : "disabled");
     xSemaphoreGive(s->wake);
     xSemaphoreGive(s->mutex);
-    esp_err_t err = claw_im_gateway_set_platform_enabled(s->gateway, CLAW_IM_CHANNEL_XIAOZHI, false);
+    esp_err_t err = s->channel.enable(s->channel.ctx, false);
     if (err != ESP_OK) {
         return err;
     }
@@ -946,7 +927,7 @@ esp_err_t claw_xiaozhi_apply_settings(claw_xiaozhi_handle_t s, const xiaozhi_set
         return err;
     }
     if (enable) {
-        err = claw_im_gateway_set_platform_enabled(s->gateway, CLAW_IM_CHANNEL_XIAOZHI, true);
+        err = s->channel.enable(s->channel.ctx, true);
         if (err != ESP_OK) {
             return err;
         }
@@ -970,7 +951,7 @@ esp_err_t claw_xiaozhi_apply_settings(claw_xiaozhi_handle_t s, const xiaozhi_set
     }
     xSemaphoreGive(s->mutex);
     if (err != ESP_OK) {
-        esp_err_t cleanup = claw_im_gateway_set_platform_enabled(s->gateway, CLAW_IM_CHANNEL_XIAOZHI, false);
+        esp_err_t cleanup = s->channel.enable(s->channel.ctx, false);
         return cleanup == ESP_OK ? err : cleanup;
     }
     return claw_service_ref_set(s->ref, enable ? s : NULL);
@@ -987,18 +968,28 @@ esp_err_t claw_xiaozhi_delete(claw_xiaozhi_handle_t s)
     if (busy) {
         return ESP_ERR_INVALID_STATE;
     }
-    esp_err_t err = claw_im_gateway_unregister_platform(s->gateway, CLAW_IM_CHANNEL_XIAOZHI);
-    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
-        return err;
-    }
-    err = claw_service_ref_delete(s->ref);
+    esp_err_t err = claw_service_ref_delete(s->ref);
     if (err != ESP_OK) {
         return err;
     }
-    xz_scripts_free(s);
+    xz_scripts_free(s->published);
     vSemaphoreDelete(s->done);
     vSemaphoreDelete(s->wake);
     vSemaphoreDelete(s->mutex);
     free(s);
     return ESP_OK;
+}
+
+bool claw_xiaozhi_note_app_opened(claw_xiaozhi_handle_t s, uint32_t generation, const char *id)
+{
+    if (!s || !id || !*id || strlen(id) >= sizeof(s->status.last_opened_app)) {
+        return false;
+    }
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    bool current = s->enabled && s->running && !atomic_load(&s->ending) && generation == s->status.generation;
+    if (current) {
+        strlcpy(s->status.last_opened_app, id, sizeof(s->status.last_opened_app));
+    }
+    xSemaphoreGive(s->mutex);
+    return current;
 }

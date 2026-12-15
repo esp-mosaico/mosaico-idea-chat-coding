@@ -64,7 +64,7 @@ esp_err_t app_bridges_agent_event(const agent_host_event_t *view, void *ctx)
     agent_host_router_event_t *routed = NULL;
     esp_err_t err = agent_host_router_event_create(view, &routed);
 #if CONFIG_APP_XIAOZHI
-    if (claw_xiaozhi_agent_event(bridges->xiaozhi, view, routed ? routed->event.event_id : NULL)) {
+    if (app_voice_event(bridges->voice, view, routed ? routed->event.event_id : NULL)) {
         agent_host_router_event_free(routed);
         return ESP_OK;
     }
@@ -99,7 +99,7 @@ esp_err_t app_bridges_agent_event(const agent_host_event_t *view, void *ctx)
     }
 #if CONFIG_APP_XIAOZHI
     if (err != ESP_OK && err != ESP_ERR_NOT_FINISHED && routed) {
-        claw_xiaozhi_route_finished(bridges->xiaozhi, &routed->event, err);
+        app_voice_route_finished(bridges->voice, &routed->event, err);
     }
 #endif
     agent_host_router_event_free(routed);
@@ -127,7 +127,7 @@ esp_err_t app_bridges_agent_input(void *ctx, const claw_event_router_input_t *in
                 input->request_id || exec->request_id) {
             return ESP_ERR_NOT_ALLOWED;
         }
-        return claw_xiaozhi_route_input(bridges->xiaozhi, exec, input->text, &control);
+        return app_voice_input(bridges->voice, exec, input->text, &control);
     }
 #endif
     return agent_host_session_input_async(bridges->agent, action->execution, (uint32_t)id,
@@ -192,7 +192,7 @@ void app_bridges_on_result(const claw_event_t *event, const claw_event_router_re
     if (!strcmp(execution->principal, APP_ROUTER_VOICE_PRINCIPAL) ||
             (!strcmp(execution->principal, APP_ROUTER_AGENT_PRINCIPAL) &&
              !strcmp(event->target_channel, CLAW_IM_CHANNEL_XIAOZHI))) {
-        claw_xiaozhi_route_finished(bridges->xiaozhi, event, result->last_error);
+        app_voice_route_finished(bridges->voice, event, result->last_error);
     }
 #endif
     bool processed = result->last_error == ESP_OK && result->action_count && result->route != CLAW_EVENT_ROUTER_DROPPED;

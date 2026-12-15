@@ -434,6 +434,18 @@ esp_err_t claw_agent_session_input_begin(uint32_t session_id, uint32_t request_i
                                          const char *text, uint64_t *out_operation);
 
 /**
+ * @brief Begin nonblocking append without interrupting another turn.
+ *
+ * @param[in] session_id Nonzero open session ID
+ * @param[in] text UTF-8 message copied at admission
+ * @param[out] out_operation Receipt for input_poll and input_cancel
+ * @return
+ *       - ESP_OK  Admission started, poll through completion
+ *       - Others  Same rejection and quota rules as claw_agent_session_input_begin()
+ */
+esp_err_t claw_agent_session_append_begin(uint32_t session_id, const char *text, uint64_t *out_operation);
+
+/**
  * @brief Poll a nonblocking input operation for actor acceptance
  *
  *        On ESP_OK, the operation is consumed and out_result receives the actor acceptance/rejection

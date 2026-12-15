@@ -542,8 +542,36 @@ router_execution_state_t router_execution_step(router_execution_t *execution)
     const cJSON *rule = execution->next_rule;
     if (!rule && execution->use_default) {
         const claw_router_responder_t *responder = &execution->packet->responder;
-        ++execution->result.action_count;
+        if (!execution->retrying) {
+            ++execution->result.action_count;
+        }
         execution->result.route = CLAW_EVENT_ROUTER_PROCESSED;
+        if (responder->native) {
+            if (execution->retrying && esp_timer_get_time() < execution->retry_at_us) {
+                return ROUTER_EXEC_WAITING;
+            }
+            execution->native_context = execution->packet->context;
+            execution->native_action = true;
+            execution->waiting = true;
+            execution->completed = false;
+            execution->cancel_sent = false;
+            execution->retrying = false;
+            const claw_router_native_request_t request = {
+                .event = &execution->packet->event, .execution = &execution->native_context,
+                .stop_requested = native_stopped, .complete = router_reply_native_complete, .ctx = execution
+            };
+            esp_err_t err = responder->native(responder->native_ctx, &request);
+            if (err == ESP_OK) {
+                return ROUTER_EXEC_WAITING;
+            }
+            execution->waiting = false;
+            if (err == ESP_ERR_NOT_FINISHED) {
+                execution->retrying = true;
+                execution->retry_at_us = esp_timer_get_time() + (int64_t)ROUTER_POLL_MS * 1000;
+                return ROUTER_EXEC_WAITING;
+            }
+            return action_finished(execution, err);
+        }
         if (responder->command) {
             router_command_begin(execution);
             return ROUTER_EXEC_WAITING;

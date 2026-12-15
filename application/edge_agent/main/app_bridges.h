@@ -9,7 +9,7 @@
 #include <stdbool.h>
 #include "sdkconfig.h"
 #if CONFIG_APP_XIAOZHI
-#include "claw_xiaozhi_service.h"
+#include "app_voice.h"
 #define APP_ROUTER_VOICE_PRINCIPAL "native-voice"
 #endif
 #include "agent_host.h"
@@ -30,6 +30,7 @@
 typedef struct {
 #if CONFIG_APP_XIAOZHI
     claw_xiaozhi_handle_t xiaozhi;
+    app_voice_handle_t voice;
 #endif
     agent_host_handle_t agent;
     claw_event_router_handle_t router;

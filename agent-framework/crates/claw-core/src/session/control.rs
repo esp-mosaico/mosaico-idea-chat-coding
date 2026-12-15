@@ -159,6 +159,7 @@ pub(super) enum SessionCommand {
     Input {
         lease: u64,
         request: Option<InputRequestId>,
+        interrupt: bool,
         message: QueuedInput,
         cancelled: Arc<AtomicBool>,
         ack: Sender<Result<(), SessionControlError>>,
@@ -244,6 +245,21 @@ impl SessionControl {
         message: Message,
         request: Option<InputRequestId>,
     ) -> Result<SessionInputReceipt, SessionControlError> {
+        self.begin_input(message, request, true)
+    }
+
+    /// Queue a message without interrupting the current turn. The caller can
+    /// poll admission and cancel it before the actor consumes the command.
+    pub fn try_append(&self, message: Message) -> Result<SessionInputReceipt, SessionControlError> {
+        self.begin_input(message, None, false)
+    }
+
+    fn begin_input(
+        &self,
+        message: Message,
+        request: Option<InputRequestId>,
+        interrupt: bool,
+    ) -> Result<SessionInputReceipt, SessionControlError> {
         let message = self.queue_input(message)?;
         let (ack, result) = async_channel::bounded(1);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -251,6 +267,7 @@ impl SessionControl {
             .try_send(SessionCommand::Input {
                 lease: self.lease,
                 request,
+                interrupt,
                 message,
                 cancelled: Arc::clone(&cancelled),
                 ack,

@@ -184,8 +184,12 @@ include the replies charged to these limits, even when Lua shares the bytes.
 Evicting a reply leaves the other readers' results intact. File expiry and
 log retention follow their own limits.
 
-Trusted native publishers can supply a private fallback script or command
-per request. An explicit reply, drop or consuming match suppresses it.
+Trusted native publishers can supply a private fallback script, owner command
+or asynchronous native responder per request. The native service receives a
+pinned request with a deadline and cooperative cancellation. It can decline
+before admission or complete exactly once with an immutable value or error.
+A busy service returning `ESP_ERR_NOT_FINISHED` has accepted no work. The
+Router retries admission without repeating earlier rule actions. An explicit reply, drop or consuming match suppresses it.
 Independent bound requests may overlap. The publisher polls selected native
 commands on its own worker and cancels abandoned requests. A successful poll
 consumes the command reply. The routing receipt remains available. Emitted events

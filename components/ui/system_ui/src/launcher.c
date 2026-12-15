@@ -93,14 +93,6 @@ static esp_err_t system_ui_launcher_read_binary_file(const char *path, uint8_t *
     return ESP_OK;
 }
 
-static bool system_ui_launcher_action_is_valid(const char *action)
-{
-    if (!action || action[0] != '/' || strstr(action, "..")) {
-        return false;
-    }
-    return true;
-}
-
 static bool system_ui_launcher_icon_path_is_valid(const char *path)
 {
     size_t len;
@@ -340,7 +332,7 @@ static esp_err_t system_ui_launcher_add_entry(const app_registry_entry_t *entry,
         return ESP_OK;
     }
     title = entry->display_name ? entry->display_name : entry->app_id;
-    if (!entry->app_id || !entry->app_id[0] || !title || !title[0] || !entry->entry || !system_ui_launcher_action_is_valid(entry->entry)) {
+    if (!entry->app_id || !entry->app_id[0] || !title || !title[0]) {
         ESP_LOGW(SYSTEM_UI_TAG, "skip invalid launcher entry: id=%s", entry && entry->app_id ? entry->app_id : "(null)");
         return ESP_OK;
     }
@@ -352,18 +344,12 @@ static esp_err_t system_ui_launcher_add_entry(const app_registry_entry_t *entry,
     ESP_RETURN_ON_FALSE(app != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "alloc launcher app failed");
 
     if (strlcpy(app->id, entry->app_id, sizeof(app->id)) >= sizeof(app->id) ||
-            strlcpy(app->title, title, sizeof(app->title)) >= sizeof(app->title) ||
-            strlcpy(app->action, entry->entry, sizeof(app->action)) >= sizeof(app->action)) {
+            strlcpy(app->title, title, sizeof(app->title)) >= sizeof(app->title)) {
         ESP_LOGW(SYSTEM_UI_TAG, "skip launcher app with long fields: id=%s", entry->app_id);
         free(app);
         return ESP_OK;
     }
     app->order = entry->order;
-    if (entry->args_json && strlcpy(app->args_json, entry->args_json, sizeof(app->args_json)) >= sizeof(app->args_json)) {
-        ESP_LOGW(SYSTEM_UI_TAG, "skip launcher app with long args: id=%s", entry->app_id);
-        free(app);
-        return ESP_OK;
-    }
     if (entry->icon && system_ui_launcher_icon_path_is_valid(entry->icon)) {
         if (strlcpy(app->icon_path, entry->icon, sizeof(app->icon_path)) >= sizeof(app->icon_path)) {
             ESP_LOGW(SYSTEM_UI_TAG, "ignore long launcher icon path: id=%s", entry->app_id);
@@ -453,8 +439,6 @@ static void system_ui_launcher_app_event_cb(lv_event_t *event)
     system_ui_launcher_request_t *request = &s_ui.launcher_request;
     strlcpy(request->id, app->id, sizeof(request->id));
     strlcpy(request->title, app->title, sizeof(request->title));
-    strlcpy(request->action, app->action, sizeof(request->action));
-    strlcpy(request->args_json, app->args_json, sizeof(request->args_json));
     s_ui.launcher_request_pending = true;
     system_ui_callback_unlock();
 

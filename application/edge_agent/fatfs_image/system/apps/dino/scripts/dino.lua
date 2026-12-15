@@ -634,6 +634,7 @@ local ok2, err2 = xpcall(function()
     ctx.font = SCORE_FONT
     title_width = overlay_width(TITLE_LINES)
     local t0 = time.millis()
+    local first_frame = true
     while true do
         if RUN_MS > 0 and (time.millis() - t0) >= RUN_MS then break end
         local started = time.millis()
@@ -642,6 +643,11 @@ local ok2, err2 = xpcall(function()
         if input() == "restart" then reset() end
         step(df)
         render()
+        if first_frame then
+            first_frame = false
+            local installed, app = pcall(require, "app")
+            if installed and app.ready then app.ready() end
+        end
         local rest = FRAME_MS - (time.millis() - started)
         if rest > 0 then time.sleep_ms(rest) end
     end

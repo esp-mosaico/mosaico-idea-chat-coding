@@ -1,5 +1,14 @@
 # IM session bindings and catalog
 
+`claw_im_public_sessions` provides list, select, create and one-turn targeting for
+a trusted channel. It uses the existing catalog and persistent chat binding.
+Listing omits private and ephemeral sessions, chat addresses, Web tokens and
+history. Selection never submits input. If binding a new session fails, the
+catalog rolls back its creation. An explicit target bypasses the default binding
+for that prompt only. The application serializes these operations on its channel
+worker. `claw_im_catalog_try_title` reads the cached title without waiting for a
+catalog write. Callers can fall back to the title captured at admission.
+
 The application creates `claw_im_session` with borrowed Agent service and optional
 catalog handles, a unique NVS namespace, and a synchronous event publication
 callback. The object owns its mutex, chat cursors, selected-session bindings and

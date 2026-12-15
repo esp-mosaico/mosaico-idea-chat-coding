@@ -147,6 +147,28 @@ pub unsafe extern "C" fn claw_agent_session_input_begin(
     text: *const c_char,
     out_operation: *mut u64,
 ) -> EspErr {
+    begin_input(session_id, request_id, text, out_operation, true)
+}
+
+#[no_mangle]
+/// Enqueue a non-interrupting append using the same bounded admission receipts.
+/// # Safety
+/// text is a valid UTF-8 C string and out_operation is writable for one u64.
+pub unsafe extern "C" fn claw_agent_session_append_begin(
+    session_id: u32,
+    text: *const c_char,
+    out_operation: *mut u64,
+) -> EspErr {
+    begin_input(session_id, 0, text, out_operation, false)
+}
+
+fn begin_input(
+    session_id: u32,
+    request_id: u32,
+    text: *const c_char,
+    out_operation: *mut u64,
+    interrupt: bool,
+) -> EspErr {
     ffi_result(|| {
         let out = unsafe { out_operation.as_mut() }.ok_or(CabiError::InvalidArgument)?;
         *out = 0;
@@ -179,13 +201,15 @@ pub unsafe extern "C" fn claw_agent_session_input_begin(
                 value.checked_add(1)
             })
             .map_err(|_| CabiError::Capacity)?;
-        let receipt = session
-            .control
-            .try_input(
+        let receipt = if interrupt {
+            session.control.try_input(
                 Message::text(text),
                 (request_id != 0).then(|| InputRequestId::new(request_id)),
             )
-            .map_err(session_control_error)?;
+        } else {
+            session.control.try_append(Message::text(text))
+        }
+        .map_err(session_control_error)?;
         runtime.input_bytes = runtime.input_bytes.saturating_add(text.len());
         runtime
             .inputs

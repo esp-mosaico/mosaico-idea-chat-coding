@@ -75,6 +75,27 @@ An optional `commands` object authorizes individual operations on the root job. 
 
 The target consumes each command from its inbox using the App module. A package without a command declaration accepts no public commands. Replies and pending commands are scoped to the original instance.
 
+### Voice commands and readiness
+
+Only visible foreground Apps are eligible on devices with the desktop voice tool. Set `allow_voice` on each command that a voice conversation may call. Both `allow_voice` and `auto_start` default to `false`. Set `auto_start=true` to let that command start an offline App with its manifest arguments. A busy foreground is never replaced. Native Router rules and other Apps still require their own explicit allowlists.
+
+```json
+{
+  "commands": {
+    "set_volume": {
+      "description": "Set playback volume",
+      "allow_voice": true,
+      "auto_start": true,
+      "parameters": {"volume": {"type": "integer", "required": true}}
+    }
+  }
+}
+```
+
+Voice payloads are objects. Each named field uses `string`, `integer`, `number` or `boolean`, an optional boolean `required` and an optional `description`. Command and parameter descriptions accept 1–160 UTF-8 bytes. Undeclared fields are rejected. An omitted `parameters` object declares no fields. Validate application-specific constraints in the App itself. Voice requests expect `app.reply` on the original instance.
+
+The root can call `app.ready()` after rendering its initial interface and initializing its handlers. Until then `status` reports `running`. Voice can close only a foreground instance started in the same conversation.
+
 ### Installing a package
 
 - Write all supporting files before `launcher.json` so an incomplete package is not mistaken for a finished App.

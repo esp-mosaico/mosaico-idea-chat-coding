@@ -912,6 +912,27 @@ esp_err_t claw_lua_runtime_wait(claw_lua_runtime_handle_t handle, const char *se
     }
 }
 
+esp_err_t claw_lua_runtime_has_active(claw_lua_runtime_handle_t h, const claw_execution_context_t *context,
+                                      const char *app_id, const char *directory, bool *active)
+{
+    if (!h || !runtime_context_valid(context) || !active || (app_id && !*app_id) || (directory && !*directory)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *active = false;
+    xSemaphoreTake(h->mutex, portMAX_DELAY);
+    for (size_t i = 0; i < h->config.max_jobs; ++i) {
+        const lua_job_t *job = h->jobs[i];
+        if (job && job->active && runtime_owned(job, context) &&
+                ((!app_id && !directory) || (app_id && job->app_id && !strcmp(app_id, job->app_id)) ||
+                 (directory && job->request.path && runtime_under_casefold(directory, job->request.path)))) {
+            *active = true;
+            break;
+        }
+    }
+    xSemaphoreGive(h->mutex);
+    return ESP_OK;
+}
+
 esp_err_t claw_lua_runtime_list(claw_lua_runtime_handle_t handle, const claw_execution_context_t *context, char **out_json)
 {
     if (!handle || !out_json || !runtime_context_valid(context)) {

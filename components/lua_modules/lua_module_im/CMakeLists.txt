@@ -25,6 +25,7 @@ list(APPEND srcs
     "src/claw_im_host.c"
     "src/claw_im_local.c"
     "src/claw_im_session.c"
+    "src/claw_im_public_sessions.c"
     "src/claw_im_catalog.c"
     "src/claw_im_session_command.c"
 )

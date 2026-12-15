@@ -205,6 +205,11 @@ esp_err_t __wrap_claw_agent_session_input_begin(uint32_t id, uint32_t request, c
     return ESP_OK;
 }
 
+esp_err_t __wrap_claw_agent_session_append_begin(uint32_t id, const char *text, uint64_t *out)
+{
+    return __wrap_claw_agent_session_input_begin(id, 0, text, out);
+}
+
 esp_err_t __wrap_claw_agent_session_input_poll(uint64_t operation, esp_err_t *out)
 {
     assert(operation == atomic_load(&claw_agent_double.input_token));

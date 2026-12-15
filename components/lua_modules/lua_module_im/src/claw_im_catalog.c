@@ -313,6 +313,19 @@ esp_err_t claw_im_catalog_get_by_session_id(claw_im_catalog_handle_t handle, uin
     return get_entry(handle, NULL, session_id, out);
 }
 
+bool claw_im_catalog_try_title(claw_im_catalog_handle_t h, uint32_t id, char *title, size_t capacity)
+{
+    if (!h || !id || !title || !capacity || !xSemaphoreTake(h->lock, 0)) {
+        return false;
+    }
+    cJSON *item = find_locked(h, NULL, id);
+    if (item) {
+        strlcpy(title, str(item, "title"), capacity);
+    }
+    xSemaphoreGive(h->lock);
+    return item != NULL;
+}
+
 static int compare_activity(const void *a, const void *b)
 {
     const cJSON *left = *(cJSON * const *)a, *right = *(cJSON * const *)b;

@@ -240,6 +240,21 @@ static int send_command(lua_State *L)
     return 1;
 }
 
+static int app_ready(lua_State *L)
+{
+    const char *job = claw_lua_runtime_job_id(L);
+    const char *instance = claw_lua_ipc_instance(L);
+    if (!job || !instance || strcmp(job, instance)) {
+        return claw_lua_module_error(L, "denied", "Only an App root can report readiness");
+    }
+    esp_err_t err = claw_app_service_ready(claw_lua_module_context(L, "app"), job);
+    if (err != ESP_OK) {
+        return command_error(L, err, "not_running");
+    }
+    lua_pushboolean(L, true);
+    return 1;
+}
+
 static int receive_command(lua_State *L)
 {
     claw_lua_ipc_handle_t e = claw_lua_ipc_self(L);
@@ -284,7 +299,7 @@ static int command_result(lua_State *L)
 static int package_open(lua_State *L)
 {
     static const luaL_Reg functions[] = {{"publish", package_publish}, {"remove", package_remove},
-        {"list", list_apps}, {"start", start_app}, {"stop", stop_app}, {"send_command", send_command},
+        {"list", list_apps}, {"start", start_app}, {"stop", stop_app}, {"ready", app_ready}, {"send_command", send_command},
         {"receive_command", receive_command}, {"reply", reply_command}, {"command_result", command_result}, {NULL, NULL}
     };
     luaL_newlib(L, functions);

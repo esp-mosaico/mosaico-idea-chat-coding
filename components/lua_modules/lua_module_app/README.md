@@ -45,7 +45,15 @@ return require("app").start("hello_app")
 ```
 App publication (`app.publish`) updates the registry only and does not launch the App.
 
-For a user asking Xiaozhi to open an installed desktop App, the voice peer can call its native `desktop_apps` tool. It lists visible foreground Apps and opens the selected ID through the same App service as the Launcher.
+For a user asking Xiaozhi to open an installed desktop App, the voice peer can call its native `desktop_apps` tool. It lists visible foreground Apps and opens the selected ID through the same App service as the Launcher. Both use the current manifest at launch. The root job can call `app.ready()` once its UI and handlers are usable. It returns `true` or `nil, {code,message}`. A worker or ordinary script receives `denied`.
+
+A desktop App may opt individual commands into voice control in `launcher.json`. For example, this declares an integer payload field.
+
+```json
+{"commands":{"set_volume":{"allow_voice":true,"auto_start":true,"description":"Set playback volume","parameters":{"volume":{"type":"integer","required":true}}}}}
+```
+
+Only explicitly enabled commands appear in `desktop_apps` discovery. Read `app.receive_command()` in the root job, enforce business constraints such as the volume range, then call `app.reply(message.command_id, value)`. The voice request waits for that value. An App that exits before consuming a command returns `not_delivered`. Exiting after receipt without replying returns `unknown`. A timeout can leave side effects. Check state before repeating an operation. The independent App and native rule allowlists still apply to their own senders.
 
 ## MCP App development
 

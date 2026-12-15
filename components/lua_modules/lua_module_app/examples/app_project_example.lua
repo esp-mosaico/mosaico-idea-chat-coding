@@ -14,6 +14,7 @@ ctx.fillStyle = "#ffffff"
 ctx.textBaseline = "top"
 ctx:fillText(helper.message(args), 24, 40)
 screen:endFrame()
+assert(require("app").ready())
 print("hello_app ready")
 while true do screen:poll(1000) end
 ]=],

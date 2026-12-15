@@ -31,7 +31,7 @@ IM handler calls `agent_host_session_respond_im` to verify the session, channel,
 chat, initiating sender, and request ID. Web IM uses a random per-tab sender key. Editable router rules cannot approve critical operations.
 A response or withdrawal clears the snapshot and the pending IM request.
 
-A native adapter can submit an exclusive prompt to an idle public session with a unique correlation ID. The host checks pending input, active turns and permission requests under the session lock. While this turn owns the session, other prompts report busy. Explicit permission responses remain available. A scoped interrupt must match the accepted channel, endpoint and correlation ID. If the input is still queued, the interrupt is deferred until its user turn starts. The session remains open.
+Native adapters set `exclusive` on `agent_host_session_input_async` to append a prompt to an idle public session with a unique correlation ID. `AGENT_HOST_ERR_BUSY` ends the attempt without interrupting the session. A transient lock conflict returns `ESP_ERR_NOT_FINISHED` and the Router can retry until the deadline. The host checks pending input, active turns and permission requests under the session lock. While this turn owns the session, other prompts report busy. Explicit permission responses remain available. A scoped interrupt must match the accepted channel, endpoint and correlation ID. If the input is still queued, the interrupt is deferred until its user turn starts. The session remains open.
 
 Lifecycle calls must be serialized by the host. Quiesce ingress and Lua jobs,
 stop this service while Rust is still running, then delete the Lua runtime and
@@ -60,13 +60,13 @@ reply route before calling Rust, then waits for acceptance before reading that
 Session's stream, so early TURN_STARTED events cannot outrun their route. Other
 Sessions continue polling. This barrier is rechecked after every event callback,
 including reentrant submission followed by session deletion. A terminal receive
-error closes admission before notifying callers. Rejection rolls back the reserved route; accepted
-inputs keep it until their turn starts. Synchronous input calls cannot overtake a
-pending async acceptance. Rust combines interrupt + append in one actor command,
-and `ESP_ERR_NOT_FINISHED` rejects temporary lock/receipt contention without
-transferring ownership; the native Router adapter retries within its deadline.
-For a nonzero request id, Rust validates and responds instead. Completion means actor acceptance,
-not LLM completion; cancellation cannot retract an already accepted input.
+error closes admission before notifying callers. Rejection releases the reserved
+route and any exclusive claim. Accepted inputs keep the route until their turn
+starts. Synchronous input calls cannot overtake a pending acceptance. For
+ordinary text Rust interrupts and appends in one actor command. For an exclusive
+prompt it appends without interrupting. With a nonzero request ID Rust validates
+and responds to the pending request. The completion callback reports acceptance.
+The turn result arrives later through stream events.
 Already requested cancellation rejects before Rust admission. Control and
 completion callbacks run outside the service mutex and reject lifecycle
 self-joins, just like stream callbacks; keep them bounded.

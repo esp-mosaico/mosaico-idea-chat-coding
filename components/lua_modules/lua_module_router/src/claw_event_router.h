@@ -60,9 +60,36 @@ esp_err_t claw_event_router_request(claw_event_router_handle_t handle, const cla
                                     const claw_execution_context_t *context, claw_router_reply_fn callback, void *ctx);
 
 /**
+ * @brief Private asynchronous native response, valid until complete is invoked.
+ *
+ *        Copy this descriptor before returning. The Router pins the immutable
+ *        event and execution context through completion, including during stop.
+ *        complete consumes one result reference even on timeout/cancellation.
+ */
+typedef struct {
+    const claw_event_t *event; /*!< Borrowed request and its JSON arguments */
+    const claw_execution_context_t *execution; /*!< Trusted caller and absolute deadline */
+    bool (*stop_requested)(void *ctx); /*!< Cooperative cancellation or elapsed deadline */
+    void (*complete)(void *ctx, esp_err_t err, claw_result_handle_t result); /*!< One terminal value or error */
+    void *ctx; /*!< Private argument to both callbacks */
+} claw_router_native_request_t;
+
+/**
+ * @brief Nonblocking service admission. Never retain request itself.
+ *
+ * @param[in] ctx Injected service context
+ * @param[in] request Borrowed request descriptor
+ * @return
+ *       - ESP_OK  Accepted, complete exactly once, possibly inline
+ *       - ESP_ERR_NOT_FINISHED  No side effects, retry admission before deadline
+ *       - Others  Rejected, no completion
+ */
+typedef esp_err_t (*claw_router_native_fn)(void *ctx, const claw_router_native_request_t *request);
+
+/**
  * @brief Private last responder supplied by a trusted native publisher.
  *
- * Exactly one of path, code or command is required. A reachable explicit
+ * Exactly one of path, code, command or native is required. A reachable explicit
  * reply replaces this default. A consuming rule or drop suppresses it.
  * The Router copies script inputs, uses event.payload_json as arguments
  * and never exposes source code or bindings to templates or relayed events.
@@ -71,6 +98,8 @@ esp_err_t claw_event_router_request(claw_event_router_handle_t handle, const cla
 typedef struct {
     const char *path;      /*!< Trusted file path for a script responder, otherwise NULL */
     const char *code;      /*!< Trusted script source copied at admission, otherwise NULL */
+    claw_router_native_fn native; /*!< Optional asynchronous service admission */
+    void *native_ctx; /*!< Borrowed until request completion or Router drain */
     bool command;          /*!< Owner serves this request via poll_command on its own task */
     uint32_t timeout_ms;   /*!< Overall deadline including queue time (1..120000 ms) */
 } claw_router_responder_t;
@@ -113,7 +142,7 @@ typedef esp_err_t (*claw_router_command_fn)(void *arg, char **json);
  * @param[in] handle Router instance
  * @param[in] id Event ID of the bound command
  * @param[in] context Original publisher identity
- * @param[in] serve Non-NULL command implementation
+ * @param[in] serve Owner command implementation, NULL for asynchronous native responders
  * @param[in] arg Optional borrowed caller state
  * @param[out] result Owned payload on success, release with claw_result_release()
  * @return

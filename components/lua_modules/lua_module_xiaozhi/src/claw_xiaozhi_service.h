@@ -5,22 +5,52 @@
  */
 #pragma once
 
-#include "agent_host.h"
-#include "claw_app_service.h"
-#include "claw_im_session.h"
-#include "claw_im_gateway.h"
 #include "claw_event_router.h"
 #include "claw_service_ref.h"
 #include "xiaozhi_settings.h"
 
 typedef struct claw_xiaozhi_service *claw_xiaozhi_handle_t;
 
+#define CLAW_XIAOZHI_APP_ID_BYTES 64
+
+#define CLAW_XIAOZHI_TITLE_BYTES 97
+
+/** A transport delivers ordered progress and exactly one terminal notification. */
+typedef enum {
+    CLAW_VOICE_PROGRESS, CLAW_VOICE_DONE, CLAW_VOICE_FAILED, CLAW_VOICE_BUSY, CLAW_VOICE_TIMEOUT, CLAW_VOICE_CANCELLED
+} claw_voice_outcome_t;
+
+typedef struct {
+    claw_voice_outcome_t outcome;
+    uint32_t session_id, request_id;
+    const char *title, *approval_tool;
+    claw_result_handle_t result; /*!< Borrowed until the notification returns */
+} claw_voice_update_t;
+
+typedef struct {
+    uint32_t id, target;
+    const char *correlation, *text;
+    int64_t deadline_us;
+    size_t max_text_bytes;
+    void (*notify)(void *ctx, const claw_voice_update_t *update);
+    void *ctx;
+} claw_voice_prompt_t;
+
+/** Host-owned channel. Publish copies its inputs and never notifies inline.
+ *  Cancel requests asynchronous retirement. Title reads a bounded cached name. */
+typedef struct {
+    void *ctx;
+    esp_err_t (*publish)(void *ctx, const claw_voice_prompt_t *prompt);
+    void (*cancel)(void *ctx, uint32_t id);
+    esp_err_t (*enable)(void *ctx, bool enable);
+    bool (*title)(void *ctx, uint32_t session_id, char *title, size_t capacity);
+    bool (*is_command)(const char *text);
+    claw_router_native_fn sessions;
+} claw_voice_channel_t;
+
 typedef struct {
     claw_event_router_handle_t router;
-    agent_host_handle_t agent;
-    claw_im_session_handle_t sessions;
-    claw_im_catalog_handle_t catalog;
-    claw_im_gateway_handle_t gateway;
+    claw_voice_channel_t channel;
     const char *board;
     const char *status_script;
     const char *script_store_dir; /*!< DATA directory for durable script records. */
@@ -29,9 +59,8 @@ typedef struct {
     /** Optional, nonblocking notification on the worker after local wake admission. */
     void (*on_wake)(void *ctx, uint32_t generation);
     void *wake_ctx;
-    claw_app_service_handle_t apps; /*!< Optional desktop service, borrowed until voice shutdown. */
-    void (*on_app_open)(void *ctx, uint32_t generation); /*!< Reveal the App admitted by this conversation. */
-    void *app_open_ctx;
+    claw_router_native_fn desktop; /*!< Optional trusted desktop responder, invoked only by the Router. */
+    void *desktop_ctx; /*!< Borrowed until the Router has drained. */
 } claw_xiaozhi_config_t;
 
 typedef struct {
@@ -43,7 +72,7 @@ typedef struct {
     char transport_error[128];
     esp_err_t error;
     uint32_t generation, sent_frames, played_frames, lua_calls, agent_calls;
-    char last_opened_app[APP_REGISTRY_ID_MAX_LEN + 1]; /*!< Last accepted desktop App ID in this conversation. */
+    char last_opened_app[CLAW_XIAOZHI_APP_ID_BYTES]; /*!< Last accepted desktop App ID in this conversation. */
     uint32_t agent_hint_id; /*!< Last task number sent as a prompt in this conversation, or zero. */
     bool agent_hint_read;  /*!< A terminal MCP reply for that prompt was sent during its turn. */
     bool mqtt_connected; /*!< The service has an open MQTT control connection. */
@@ -94,11 +123,5 @@ esp_err_t claw_xiaozhi_register_script(claw_xiaozhi_handle_t service, const char
 esp_err_t claw_xiaozhi_stop(claw_xiaozhi_handle_t service, uint32_t timeout_ms);
 esp_err_t claw_xiaozhi_delete(claw_xiaozhi_handle_t service);
 
-/** Native router hooks. Only a live, matching delegation may accept input.
- * On ESP_OK the worker owns completion until it calls control->complete. */
-esp_err_t claw_xiaozhi_route_input(claw_xiaozhi_handle_t service, const claw_execution_context_t *ctx,
-                                   const char *text, const agent_host_input_control_t *control);
-/** Observe lifecycle before publishing. True consumes a voice-only approval or error. */
-bool claw_xiaozhi_agent_event(claw_xiaozhi_handle_t service, const agent_host_event_t *view, const char *outbound_id);
-/** Reports dropped and failed native inbound/outbound routes. */
-void claw_xiaozhi_route_finished(claw_xiaozhi_handle_t service, const claw_event_t *event, esp_err_t error);
+/** Accept a presentation notification only for the current live conversation. */
+bool claw_xiaozhi_note_app_opened(claw_xiaozhi_handle_t service, uint32_t generation, const char *app_id);
