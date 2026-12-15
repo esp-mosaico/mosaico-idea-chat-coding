@@ -412,6 +412,10 @@ TEST_CASE("exclusive turns reject concurrent input and cancel only the matching 
     first.correlation_id = "one";
     claw_execution_context_t next = first;
     next.correlation_id = "two";
+    uint32_t unused;
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_session_create(handle, host, CLAW_AGENT_SESSION_PERSISTENCE_PERSISTENT, &unused));
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_session_open(handle, host, unused));
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_session_discard_unused(handle, host, unused));
     unsigned before = atomic_load(&claw_agent_double.interrupt_order);
     input_probe_t probe = {0};
     const agent_host_input_control_t exclusive = {.complete = input_complete, .complete_ctx = &probe, .exclusive = true};
@@ -425,6 +429,7 @@ TEST_CASE("exclusive turns reject concurrent input and cancel only the matching 
     claw_agent_double_emit(sid, CLAW_AGENT_EVENT_KIND_ITERATION_STARTED, 1, NULL);
     claw_agent_double_emit(sid, CLAW_AGENT_EVENT_KIND_TURN_ENDED, 1, NULL);
     wait_activity(handle, 0, 0, AGENT_HOST_TURN_SUCCEEDED);
+    TEST_ASSERT_EQUAL(AGENT_HOST_ERR_BUSY, agent_host_session_discard_unused(handle, host, sid));
 
     AGENT_HOST_TEST_POLL((admission = agent_host_session_input_async(handle, &first, sid, 0, "new", &exclusive)) != ESP_ERR_NOT_FINISHED);
     TEST_ASSERT_EQUAL(ESP_OK, admission);

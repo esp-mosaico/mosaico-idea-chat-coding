@@ -48,9 +48,10 @@ Use `desktop_apps` with the following actions and an installed visible foregroun
 | `open` | Launch or reuse an instance. `started` acknowledges admission. With `wait_ready=true`, wait up to two seconds for `ready`. Check `status` after `starting`. |
 | `status` | Read `running`, `ready`, `stopping` or `stopped`. Only the App can declare readiness. |
 | `invoke` | Supply `command` and optional object `payload`. The device validates fields before launch. An offline App requires `auto_start=true` on this command. The tool returns the value supplied by `app.reply`. |
+| `command_result` | With the original `app_id` and `command_id`, check a delayed reply during the same voice conversation. A `replied` receipt includes `value`. |
 | `close` | Request cancellation only of an App started by this voice conversation. Check `status` to confirm exit. |
 
-On `unknown`, timeout or lost delivery, verify the operation before retrying. The App might already have acted. Every new tool call needs its own RPC ID. Within the current conversation, a bounded history replays the original receipt for an identical retransmission and rejects changes to the tool or arguments under a retained ID. Use a fresh ID to request current status.
+An `invoke` timeout can return an error receipt with `command_id`. With `not_delivered` the App never took the command and can no longer consume it. With `unknown` it already took the command. Use `command_result` with a fresh RPC ID to check for a late reply. Apps have 30 seconds from admission to reply. Receipts expire after another 30 seconds. If a receipt is unavailable, verify the operation before retrying. The App might already have acted. Every new tool call needs its own RPC ID. Within the current conversation, a bounded history replays the original receipt for an identical retransmission and rejects changes to the tool or arguments under a retained ID. Use a fresh ID to request current status.
 
 ## Lua tools
 
@@ -115,9 +116,13 @@ The IM binding for channel `xiaozhi`, chat `voice` stores the device’s selecti
 | `get_agent_result({task_id?})` | Read a specific task or the latest one. The device retains the four latest Agent tasks across voice conversations. |
 | `cancel_agent_task({task_id})` | Request an interrupt for this turn only. Check again if the status is `cancelling`. History is retained. Completed actions cannot be undone. |
 
-Lists return `selected_claw_session_id`, up to four `sessions` with `claw_session_id`, `title`, `source` and `current`, and `next_cursor` (null at the end). Resolve duplicate names with the user before selecting by ID. An unnamed voice session takes its title from its first prompt. Web renames are visible to Xiaozhi.
+First use selects the new session after the Agent accepts input. A rejected first prompt leaves the selection intact. A `session_error` indicates a problem saving or cleaning up session metadata. Check the session list before continuing the conversation.
+
+Lists filter public sessions before pagination and return `selected_claw_session_id`, up to four `sessions` with `claw_session_id`, `title`, `source` and `current`, and `next_cursor` (null at the end). Resolve duplicate names with the user before selecting by ID. An unnamed voice session takes its title from its first prompt. Web renames are visible to Xiaozhi.
 
 Task receipts include `claw_session_id`, `title`, `task_id`, `status` and `result`. A task taking more than 3 seconds returns `running`. Look up an accepted task after reconnecting. A `done` result ends one turn. If Claw asks a question, relay the answer with `ask_agent` and the original session ID, even after switching. A permission prompt returns `needs_approval` with the tool and `request_id`. Only a trusted local caller can use `require("agent").session.respond(claw_session_id, request_id, text)` for that request. The final text limit is 4095 bytes.
+
+During `cancelling` a normal result can still arrive. The device waits up to three seconds after requesting the interrupt for confirmation, within the original task deadline. An actor interruption confirms `cancelled`. When the device cannot confirm the outcome, `unknown` means to check the original session before retrying. A successful turn keeps `status="done"` even if `delivery_error` indicates `result_too_large`, `not_delivered` or another output problem. A failed execution reports `execution_error`.
 
 Everyone using the device shares the selected session. Voice can use public Web and IM sessions in the catalog and returns their names and delegated results to the configured Xiaozhi server. Each persistent session keeps its original source. Voice turns reply to their own task. Web continuations of a voice session reply in Web.
 
@@ -142,7 +147,7 @@ A foreground App can open a subtitle reader in its entry script with `local chat
 - `chat:start()` starts a session or attaches to the running one. A disabled service returns `nil, {code,message}`.
 - `chat:poll()` returns `state`, `error`, `generation`, `owned`, `waiting`, `unavailable`, `first`, `sequence`, `more` and optionally `turn`. Clear displayed rows on a generation change or when `first == 0`. Drop IDs below `first`. Replace each changed row by `turn.id`. Poll again while `more` is true. Readers can coalesce changes.
 - Each row contains `user` from STT, `reply` assembled from TTS sentence starts, and the most recent device `tool` and `phase` if present. When the server echoes an Agent prompt, its reply starts a new row with an empty `user`. Phases are `running`, `background`, `done`, `failed`, `timeout`, `rejected`, `cancelled` and `undelivered`. The ring stores no tool arguments.
-- `chat:poll()` also reports `transport_error` on a transport failure. Its optional `task={id,phase,result}` updates the latest background task independently of subtitles. Clear the task on generation change or `task == false`. Ask Xiaozhi to check the task to hear the result.
+- `chat:poll()` also reports `transport_error` on a transport failure. Its optional `task={id,phase,result,delivery_error?,session_error?}` updates the latest background task independently of subtitles. Clear the task on generation change or `task == false`. Ask Xiaozhi to check the task to hear the result.
 - `chat:end_conversation()` requests shutdown of the last observed generation, including a shared session. `chat:close()`, scope exit or VM cancellation only stops a generation started by this reader.
 
 The service holds the latest 20 turns in PSRAM, with 767 user bytes and 2047 reply bytes per turn. Longer text ends with an ellipsis at a UTF-8 boundary. Starting another session resets the ring. Disabling the service releases it. Allocation failure sets `unavailable` without preventing voice operation.

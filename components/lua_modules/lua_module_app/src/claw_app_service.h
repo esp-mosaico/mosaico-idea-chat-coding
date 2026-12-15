@@ -147,6 +147,7 @@ typedef struct {
     const char *arguments; /*!< JSON arguments, never executable paths or source */
     const claw_execution_context_t *execution; /*!< Trusted voice MCP caller */
     bool (*stop_requested)(void *ctx); /*!< Cooperative cancellation and deadline */
+    claw_result_handle_t *timeout_reply; /*!< Optional owned error receipt returned to the transport on timeout */
     void (*complete)(void *ctx, esp_err_t error, claw_result_handle_t result); /*!< Called once after admission */
     void *ctx; /*!< Control and completion context */
     void (*opened)(void *ctx, uint32_t generation, const char *app_id); /*!< Optional presentation notification */

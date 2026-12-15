@@ -24,7 +24,7 @@ static const struct {
         "仅在用户要求时 select 切换默认会话或 create 新建并选中，均不发送消息。", "action", true
     },
     {XZ_GET_AGENT, "收到设备提示 " XZ_AGENT_HINT " N 时，必须用 task_id=N 查询并按实际状态和结果播报。用户可随时查询，省略编号查最近一次 Agent 任务。", "task_id", false},
-    {XZ_CANCEL_AGENT, "仅在用户明确要求停止时取消指定 ESP-Claw Agent 任务。先查询编号，已执行的操作无法撤回。", "task_id", true},
+    {XZ_CANCEL_AGENT, "仅在用户明确要求停止时取消指定 ESP-Claw Agent 任务。先查编号。cancelling 仍在等待确认，unknown 表示结果未确认。已执行的操作无法撤回。", "task_id", true},
 };
 
 bool xz_builtin_name(const char *name, size_t length)
@@ -103,13 +103,14 @@ static bool describe_apps(cJSON *list, const char *name)
 {
     cJSON *schema = tool_schema(list, name, "操作本机桌面应用。先 list 按名称找 app_id，重名先询问。open 启动，started 仅表示已受理，"
                                 "status 查状态。describe 查看允许的命令和参数，再 invoke 调用并按真实回复播报。"
-                                "busy 不抢占前台。close 仅在用户要求退出时使用。超时勿重复执行。");
+                                "busy 不抢占前台。close 仅在用户要求退出时使用。超时勿重复执行。有 command_id 时用 command_result 查迟到回复。");
     cJSON *action = property(schema, "action", "string", NULL, true);
     cJSON *actions = cJSON_AddArrayToObject(action, "enum");
     return actions && add_name(actions, "list") && add_name(actions, "open") &&
-           add_name(actions, "describe") && add_name(actions, "status") && add_name(actions, "invoke") && add_name(actions, "close") &&
+           add_name(actions, "describe") && add_name(actions, "status") && add_name(actions, "invoke") && add_name(actions, "command_result") && add_name(actions, "close") &&
            property(schema, "app_id", "string", "除 list 外必填，使用 list 返回的 ID", false) &&
            property(schema, "wait_ready", "boolean", "仅 open，可等待应用报告 ready", false) &&
+           property(schema, "command_id", "string", "仅 command_result，使用原调用的命令编号", false) &&
            property(schema, "command", "string", "仅 invoke，使用 describe 返回的命令名", false) &&
            property(schema, "payload", "object", "仅 invoke，按命令声明填写参数", false) &&
            property(schema, "cursor", "integer", "仅 list，可传上一页的 next_cursor", false) &&

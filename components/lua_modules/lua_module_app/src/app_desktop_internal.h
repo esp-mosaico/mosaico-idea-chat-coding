@@ -12,6 +12,7 @@
 #define APP_DESKTOP_UNKNOWN ((esp_err_t)0x7e04)
 #define APP_DESKTOP_UNDELIVERED ((esp_err_t)0x7e05)
 #define APP_DESKTOP_EXITED ((esp_err_t)0x7e06)
+#define APP_DESKTOP_NO_RECEIPT ((esp_err_t)0x7e07)
 
 typedef struct {
     const claw_app_desktop_request_t *request;
@@ -27,5 +28,7 @@ esp_err_t app_desktop_state(claw_app_service_handle_t service, const char *id, c
                             bool close, claw_lua_job_id_t job, const char **state);
 esp_err_t app_desktop_invoke(claw_app_service_handle_t service, const char *id, const char *job,
                              const app_desktop_launch_t *launch, const char *payload, claw_result_handle_t *result);
+esp_err_t app_desktop_command_result(claw_app_service_handle_t service, const claw_app_desktop_request_t *request,
+                                     const char *app_id, const char *command_id, claw_result_handle_t *result);
 esp_err_t app_desktop_execute(claw_app_service_handle_t service, const claw_app_desktop_request_t *request,
                               claw_result_handle_t *result);

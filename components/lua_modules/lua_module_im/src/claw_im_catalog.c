@@ -334,16 +334,27 @@ static int compare_activity(const void *a, const void *b)
     return l != r ? (l > r ? -1 : 1) : strcmp(str(left, "session"), str(right, "session"));
 }
 
-static esp_err_t list_entries(claw_im_catalog_handle_t handle, const char *channel, const char *query,
-                              size_t offset, size_t limit, cJSON **out)
+bool claw_im_catalog_public_metadata(const claw_im_session_info_t *info, const char *channel)
 {
-    if (!out || !limit || limit > 50 || offset > SIZE_MAX - limit) {
+    return !info->agent_id && info->channel[0] && (info->title[0] || !strcmp(info->channel, channel));
+}
+
+static esp_err_t list_entries(claw_im_catalog_handle_t handle, const char *channel, const char *query,
+                              size_t offset, size_t limit, cJSON **out, claw_im_public_page_t *page, uint32_t selected)
+{
+    if ((!out && !page) || !limit || limit > 50 || offset > SIZE_MAX - limit) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!handle || !handle->items) {
         return ESP_ERR_INVALID_STATE;
     }
-    *out = NULL;
+    if (page) {
+        page->selected = 0;
+        page->count = 0;
+        page->more = false;
+    } else {
+        *out = NULL;
+    }
     size_t count = 0;
     esp_err_t err = agent_host_session_list(handle->agent, &s_agent_context, NULL, 0, &count);
     if (err != ESP_OK && err != ESP_ERR_INVALID_SIZE) {
@@ -361,14 +372,25 @@ static esp_err_t list_entries(claw_im_catalog_handle_t handle, const char *chann
         free(ids);
         return err;
     }
+    // Query the host outside the catalog mutex. Both the selection and the page
+    // must use the same set of live, non-private IDs.
+    if (page) {
+        size_t live = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (!agent_host_session_is_private(handle->agent, ids[i])) {
+                ids[live++] = ids[i];
+            }
+        }
+        count = live;
+    }
     xSemaphoreTake(handle->lock, portMAX_DELAY);
     if (handle->dirty) {
         err = save_locked(handle);
     }
     size_t used = 0;
     cJSON **sorted = calloc(CATALOG_MAX_ITEMS, sizeof(*sorted));
-    cJSON *response = cJSON_CreateObject(), *items = response ? cJSON_AddArrayToObject(response, "items") : NULL;
-    if (!sorted || !items) {
+    cJSON *response = page ? NULL : cJSON_CreateObject(), *items = response ? cJSON_AddArrayToObject(response, "items") : NULL;
+    if (!sorted || (!page && !items)) {
         err = ESP_ERR_NO_MEM;
     }
     cJSON *item;
@@ -379,10 +401,25 @@ static esp_err_t list_entries(claw_im_catalog_handle_t handle, const char *chann
             for (size_t i = 0; i < count; i++) {
                 if (ids[i] == id) {
                     live = true;
+                    break;
                 }
             }
-            if (live && (!query || strstr(str(item, "title"), query)) &&
-                    (!channel || !channel[0] || strcmp(channel, "all") == 0 || strcmp(channel, str(item, "source")) == 0)) {
+            if (!live) {
+                continue;
+            }
+            if (page) {
+                claw_im_session_info_t info;
+                copy_info(item, &info);
+                if (!claw_im_catalog_public_metadata(&info, channel)) {
+                    continue;
+                }
+                if (id == selected) {
+                    page->selected = id;
+                }
+            } else if (channel && channel[0] && strcmp(channel, "all") && strcmp(channel, str(item, "source"))) {
+                continue;
+            }
+            if (!query || strstr(str(item, "title"), query)) {
                 sorted[used++] = item;
             }
         }
@@ -390,6 +427,10 @@ static esp_err_t list_entries(claw_im_catalog_handle_t handle, const char *chann
     if (err == ESP_OK) {
         qsort(sorted, used, sizeof(*sorted), compare_activity);
         for (size_t i = offset; i < used && i - offset < limit; i++) {
+            if (page) {
+                copy_info(sorted[i], &page->entries[page->count++]);
+                continue;
+            }
             item = cJSON_Duplicate(sorted[i], true);
             if (!item || !cJSON_AddItemToArray(items, item)) {
                 cJSON_Delete(item);
@@ -398,12 +439,14 @@ static esp_err_t list_entries(claw_im_catalog_handle_t handle, const char *chann
             }
             cJSON_DeleteItemFromObject(item, "session_id");
         }
-        if (!cJSON_AddBoolToObject(response, "has_more", offset + limit < used) ||
-                !cJSON_AddNumberToObject(response, "next_cursor", offset + cJSON_GetArraySize(items))) {
+        if (page) {
+            page->more = offset + page->count < used;
+        } else if (!cJSON_AddBoolToObject(response, "has_more", offset + limit < used) ||
+                   !cJSON_AddNumberToObject(response, "next_cursor", offset + cJSON_GetArraySize(items))) {
             err = ESP_ERR_NO_MEM;
         }
     }
-    if (err == ESP_OK) {
+    if (err == ESP_OK && out) {
         *out = response;
         response = NULL;
     }
@@ -414,12 +457,16 @@ static esp_err_t list_entries(claw_im_catalog_handle_t handle, const char *chann
 
 esp_err_t claw_im_catalog_list(claw_im_catalog_handle_t handle, const char *channel, size_t offset, size_t limit, cJSON **out)
 {
-    return list_entries(handle, channel, NULL, offset, limit, out);
+    return list_entries(handle, channel, NULL, offset, limit, out, NULL, 0);
 }
 
-esp_err_t claw_im_catalog_search(claw_im_catalog_handle_t handle, const char *query, size_t offset, size_t limit, cJSON **out)
+esp_err_t claw_im_catalog_search_public(claw_im_catalog_handle_t handle, const char *channel,
+                                        const char *query, size_t offset, uint32_t selected, claw_im_public_page_t *page)
 {
-    return list_entries(handle, NULL, query, offset, limit, out);
+    if (!channel || !page) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return list_entries(handle, channel, query, offset, CLAW_IM_PUBLIC_PAGE_SIZE, NULL, page, selected);
 }
 
 esp_err_t claw_im_catalog_create_chat(claw_im_catalog_handle_t handle, const char *channel, const char *chat_id,

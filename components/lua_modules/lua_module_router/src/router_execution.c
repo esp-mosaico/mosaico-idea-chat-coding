@@ -558,12 +558,15 @@ router_execution_state_t router_execution_step(router_execution_t *execution)
             execution->retrying = false;
             const claw_router_native_request_t request = {
                 .event = &execution->packet->event, .execution = &execution->native_context,
-                .stop_requested = native_stopped, .complete = router_reply_native_complete, .ctx = execution
+                .stop_requested = native_stopped, .complete = router_reply_native_complete, .ctx = execution,
+                .timeout_reply = &execution->timeout_reply
             };
             esp_err_t err = responder->native(responder->native_ctx, &request);
             if (err == ESP_OK) {
                 return ROUTER_EXEC_WAITING;
             }
+            claw_result_release(execution->timeout_reply);
+            execution->timeout_reply = NULL;
             execution->waiting = false;
             if (err == ESP_ERR_NOT_FINISHED) {
                 execution->retrying = true;

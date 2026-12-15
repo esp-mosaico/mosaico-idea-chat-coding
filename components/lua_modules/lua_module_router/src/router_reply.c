@@ -490,11 +490,22 @@ void router_reply_native_complete(void *ctx, esp_err_t err, claw_result_handle_t
     if (!result && err == ESP_OK) {
         err = ESP_ERR_NO_MEM;
     }
-    if (err == ESP_ERR_TIMEOUT || h->stopping || e->packet->cancelled) {
+    // A deadline can race a completed side effect. Only its recovery receipt
+    // can cross the deadline, never a late value or a cancelled request.
+    claw_result_handle_t receipt = e->timeout_reply;
+    e->timeout_reply = NULL;
+    if (h->stopping || e->packet->cancelled) {
         claw_result_release(result);
+    } else if (err == ESP_ERR_TIMEOUT) {
+        claw_result_release(result);
+        if (receipt && claw_result_kind(receipt) == CLAW_RESULT_ERROR) {
+            store_locked(h, e->packet->reply, "timeout", receipt);
+            receipt = NULL;
+        }
     } else if (result) {
         store_locked(h, e->packet->reply, err == ESP_OK ? "done" : "failed", result);
     }
+    claw_result_release(receipt);
     e->completion_error = err;
     e->completed = true;
     xSemaphoreGive(h->wake);

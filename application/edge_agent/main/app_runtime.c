@@ -491,6 +491,7 @@ static esp_err_t voice_desktop(void *ctx, const claw_router_native_request_t *re
     const claw_app_desktop_request_t desktop = {
         .arguments = request->event->payload_json, .execution = request->execution,
         .stop_requested = request->stop_requested, .complete = request->complete, .ctx = request->ctx,
+        .timeout_reply = request->timeout_reply,
         .opened = voice_app_opened, .opened_ctx = rt
     };
     return claw_app_service_desktop_async(rt->apps, &desktop);

@@ -12,21 +12,28 @@
 #include "claw_im_session_command.h"
 #include "claw_task.h"
 #include "esp_timer.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
 #define VOICE_CHAT "voice"
 #define VOICE_WORK_STACK (12 * 1024)
 #define VOICE_WORK_PRIORITY 4
+#define VOICE_CANCEL_CONFIRM_US (3LL * 1000000)
 
 typedef struct {
     claw_voice_prompt_t prompt;
+    // Only the channel worker owns the prepared input and commits/rolls it back.
+    claw_im_public_input_t input;
     char *text;
     char correlation[sizeof(((agent_host_reply_route_t *)0)->correlation_id)];
     char output[sizeof(((claw_event_t *)0)->event_id)];
     uint32_t session, turn, approval;
     char tool[CLAW_XIAOZHI_TOOL_NAME];
     bool admitting, accepted, ended, delivered, changed;
+    bool cancel_requested, cancel_sent;
+    int64_t cancel_until;
+    const char *session_error;
     agent_host_input_control_t admission;
     esp_err_t delivery;
     claw_voice_outcome_t outcome;
@@ -66,7 +73,13 @@ static void settle(delegation_t *d, claw_voice_outcome_t outcome, const char *me
     d->outcome = outcome;
     if (outcome != CLAW_VOICE_DONE) {
         claw_result_release(d->result);
-        d->result = message ? claw_result_take(CLAW_RESULT_TEXT, strdup(message)) : NULL;
+        if (message && strlen(message) > d->prompt.max_text_bytes) {
+            d->delivery = ESP_ERR_INVALID_SIZE;
+            d->result = NULL;
+        } else {
+            d->result = message ? claw_result_take(CLAW_RESULT_TEXT, strdup(message)) : NULL;
+            d->delivery = message && !d->result ? ESP_ERR_NO_MEM : ESP_OK;
+        }
     }
 }
 
@@ -76,12 +89,28 @@ static void finish_output(delegation_t *d)
     if (!d->ended) {
         return;
     }
-    if (!d->output[0]) {
-        settle(d, CLAW_VOICE_FAILED, "Agent finished without a text response");
-    } else if (d->delivery != ESP_OK) {
-        settle(d, CLAW_VOICE_FAILED, esp_err_to_name(d->delivery));
-    } else if (d->delivered) {
+    if (!d->output[0] && d->delivery == ESP_OK) {
+        d->delivery = ESP_ERR_NOT_FOUND;
+    }
+    if (d->delivery != ESP_OK || d->delivered) {
         settle(d, CLAW_VOICE_DONE, NULL);
+    }
+}
+
+static const char *delivery_error(const delegation_t *d)
+{
+    if (d->delivery == ESP_OK) {
+        return NULL;
+    }
+    switch (d->delivery) {
+    case ESP_ERR_INVALID_SIZE:
+        return "result_too_large";
+    case ESP_ERR_NO_MEM:
+        return "no_memory";
+    case ESP_ERR_TIMEOUT:
+        return "delivery_timeout";
+    default:
+        return d->output[0] ? "not_delivered" : "no_output";
     }
 }
 
@@ -157,7 +186,17 @@ bool app_voice_event(app_voice_handle_t h, const agent_host_event_t *e, const ch
             finish_output(d);
             break;
         case CLAW_AGENT_EVENT_KIND_ERROR:
-            settle(d, CLAW_VOICE_FAILED, raw->data.error.message ? raw->data.error.message : "Agent failed");
+            if (e->delivery_error != ESP_OK) {
+                // The host could not aggregate this output. A later output
+                // may still replace it before the actor ends the turn.
+                d->output[0] = 0;
+                claw_result_release(d->result);
+                d->result = NULL;
+                d->delivered = false;
+                d->delivery = e->delivery_error;
+            } else {
+                settle(d, CLAW_VOICE_FAILED, raw->data.error.message ? raw->data.error.message : "Agent failed");
+            }
             break;
         case CLAW_AGENT_EVENT_KIND_INPUT_REQUESTED: {
             d->approval = e->request_id;
@@ -206,7 +245,7 @@ static bool admission_stopped(void *ctx)
     app_voice_handle_t h = ctx;
     xSemaphoreTake(h->lock, portMAX_DELAY);
     delegation_t *d = h->active;
-    bool stopped = !running(d) || esp_timer_get_time() >= d->prompt.deadline_us;
+    bool stopped = !running(d) || d->cancel_requested || esp_timer_get_time() >= d->prompt.deadline_us;
     agent_host_input_control_t request = d->admission;
     xSemaphoreGive(h->lock);
     return stopped || (request.stop_requested && request.stop_requested(request.stop_ctx));
@@ -220,7 +259,9 @@ static void admitted(esp_err_t err, void *ctx)
     agent_host_input_control_t request = d->admission;
     d->admitting = false;
     d->accepted = err == ESP_OK;
-    if (err == ESP_ERR_TIMEOUT || esp_timer_get_time() >= d->prompt.deadline_us) {
+    if (err != ESP_OK && d->cancel_requested) {
+        settle(d, CLAW_VOICE_CANCELLED, NULL);
+    } else if (err == ESP_ERR_TIMEOUT || esp_timer_get_time() >= d->prompt.deadline_us) {
         settle(d, CLAW_VOICE_TIMEOUT, "Agent task timed out");
     } else if (err != ESP_OK) {
         settle(d, CLAW_VOICE_FAILED, esp_err_to_name(err));
@@ -243,7 +284,7 @@ esp_err_t app_voice_input(app_voice_handle_t h, const claw_execution_context_t *
         return ESP_ERR_NOT_FINISHED;
     }
     delegation_t *d = h->active;
-    if (!running(d) || d->session != ctx->session_id || strcmp(d->correlation, ctx->correlation_id) ||
+    if (!running(d) || d->cancel_requested || d->session != ctx->session_id || strcmp(d->correlation, ctx->correlation_id) ||
             d->admitting || d->accepted) {
         xSemaphoreGive(h->lock);
         return ESP_ERR_NOT_FOUND;
@@ -259,7 +300,9 @@ esp_err_t app_voice_input(app_voice_handle_t h, const claw_execution_context_t *
     if (err != ESP_OK) {
         xSemaphoreTake(h->lock, portMAX_DELAY);
         d->admitting = false;
-        if (err == ESP_ERR_TIMEOUT || esp_timer_get_time() >= d->prompt.deadline_us) {
+        if (d->cancel_requested) {
+            settle(d, CLAW_VOICE_CANCELLED, NULL);
+        } else if (err == ESP_ERR_TIMEOUT || esp_timer_get_time() >= d->prompt.deadline_us) {
             settle(d, CLAW_VOICE_TIMEOUT, "Agent task timed out");
         } else if (err == AGENT_HOST_ERR_BUSY) {
             settle(d, CLAW_VOICE_BUSY, "Session busy. No input submitted.");
@@ -274,30 +317,43 @@ esp_err_t app_voice_input(app_voice_handle_t h, const claw_execution_context_t *
 
 static void prepare(app_voice_handle_t h, delegation_t *d)
 {
-    claw_im_session_info_t info;
-    esp_err_t err = claw_im_public_session_prepare(&h->sessions, d->prompt.target, d->text, &info);
+    esp_err_t err = claw_im_public_session_prepare(&h->sessions, d->prompt.target, &d->input);
     xSemaphoreTake(h->lock, portMAX_DELAY);
-    bool publish = err == ESP_OK && running(d) && esp_timer_get_time() < d->prompt.deadline_us;
-    if (publish) {
-        d->session = info.session_id;
+    if (err == ESP_OK) {
+        d->session = d->input.info.session_id;
     }
+    bool publish = err == ESP_OK && running(d) && esp_timer_get_time() < d->prompt.deadline_us;
     xSemaphoreGive(h->lock);
     if (publish) {
-        const claw_voice_update_t update = {.session_id = info.session_id, .title = info.title};
-        d->prompt.notify(d->prompt.ctx, &update);
         const claw_im_gateway_inbound_event_t message = {
             .source = CLAW_IM_CHANNEL_XIAOZHI, .channel = CLAW_IM_CHANNEL_XIAOZHI, .chat_id = VOICE_CHAT,
-            .message_id = d->correlation, .content_type = "text", .text = d->text, .session_id = info.session_id
+            .message_id = d->correlation, .content_type = "text", .text = d->text, .session_id = d->session
         };
         err = claw_im_gateway_publish_inbound(h->gateway, &message);
     }
-    free(d->text);
-    xSemaphoreTake(h->lock, portMAX_DELAY);
-    d->text = NULL;
     if (err != ESP_OK) {
+        xSemaphoreTake(h->lock, portMAX_DELAY);
         settle(d, CLAW_VOICE_FAILED, esp_err_to_name(err));
+        xSemaphoreGive(h->lock);
     }
-    xSemaphoreGive(h->lock);
+}
+
+// Never persist from the Agent callback. No session change is visible until
+// admission completes. A rejected first prompt never publishes its temporary ID.
+static void finish_session(app_voice_handle_t h, delegation_t *d)
+{
+    esp_err_t err = claw_im_public_session_finish(&h->sessions, &d->input, d->text, d->accepted);
+    if (err != ESP_OK) {
+        d->session_error = d->accepted ? "session_save_failed" : "session_cleanup_failed";
+    }
+    free(d->text);
+    d->text = NULL;
+    if (d->accepted) {
+        const claw_voice_update_t update = {
+            .session_id = d->session, .title = d->input.info.title, .session_error = d->session_error
+        };
+        d->prompt.notify(d->prompt.ctx, &update);
+    }
 }
 
 static void run_session_command(app_voice_handle_t h, const claw_router_native_request_t *request)
@@ -323,23 +379,51 @@ static void run_session_command(app_voice_handle_t h, const claw_router_native_r
     request->complete(request->ctx, value ? err : ESP_ERR_NO_MEM, value);
 }
 
+static esp_err_t interrupt_turn(app_voice_handle_t h, const delegation_t *d)
+{
+    const claw_execution_context_t route = {
+        .source = CLAW_EXECUTION_SERVICE, .principal = CLAW_IM_CHANNEL_XIAOZHI,
+        .channel = CLAW_IM_CHANNEL_XIAOZHI, .chat_id = VOICE_CHAT, .correlation_id = d->correlation
+    };
+    return agent_host_session_cancel_exclusive(h->sessions.agent, &route, d->session);
+}
+
 static void retire(app_voice_handle_t h, delegation_t *d)
 {
-    if (d->accepted && !d->ended && (d->outcome == CLAW_VOICE_CANCELLED || d->outcome == CLAW_VOICE_TIMEOUT)) {
-        const claw_execution_context_t route = {
-            .source = CLAW_EXECUTION_SERVICE, .principal = CLAW_IM_CHANNEL_XIAOZHI,
-            .channel = CLAW_IM_CHANNEL_XIAOZHI, .chat_id = VOICE_CHAT, .correlation_id = d->correlation
-        };
-        esp_err_t err = agent_host_session_cancel_exclusive(h->sessions.agent, &route, d->session);
+    if (d->accepted && !d->ended && d->outcome == CLAW_VOICE_TIMEOUT && !d->cancel_sent) {
+        esp_err_t err = interrupt_turn(h, d);
         if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
-            d->outcome = CLAW_VOICE_FAILED;
-            claw_result_release(d->result);
-            d->result = claw_result_take(CLAW_RESULT_TEXT, strdup("Unable to cancel Agent task"));
+            ESP_LOGW("app_voice", "Timeout interrupt failed: %s", esp_err_to_name(err));
         }
     }
-    const claw_voice_update_t update = {.outcome = d->outcome, .session_id = d->session, .result = d->result};
+    const claw_voice_update_t update = {
+        .outcome = d->outcome, .session_id = d->accepted || !d->input.created ? d->session : 0,
+        .result = d->result, .delivery_error = delivery_error(d), .session_error = d->session_error
+    };
     d->prompt.notify(d->prompt.ctx, &update);
     discard(d);
+}
+
+// Keep the route alive until the stream confirms interruption or an actual
+// result wins the race. A missing route alone proves neither outcome.
+static int64_t check_deadline(delegation_t *d)
+{
+    int64_t deadline = d->prompt.deadline_us;
+    if (d->cancel_sent && !d->ended && d->cancel_until < deadline) {
+        deadline = d->cancel_until;
+    }
+    int64_t remaining = deadline - esp_timer_get_time();
+    if (running(d) && remaining <= 0 && !d->admitting) {
+        if (d->ended) {
+            d->delivery = ESP_ERR_TIMEOUT;
+            finish_output(d);
+        } else if (d->cancel_sent) {
+            settle(d, CLAW_VOICE_UNKNOWN, "Cancellation unconfirmed. Check the original session before retrying.");
+        } else {
+            settle(d, CLAW_VOICE_TIMEOUT, "Agent task timed out");
+        }
+    }
+    return remaining;
 }
 
 // A shared channel worker serializes catalog writes and emits notifications.
@@ -350,15 +434,27 @@ static void channel_worker(void *arg)
     for (;;) {
         xSemaphoreTake(h->lock, portMAX_DELAY);
         delegation_t *d = h->active;
-        int64_t remaining = d ? d->prompt.deadline_us - esp_timer_get_time() : 0;
-        if (running(d) && remaining <= 0) {
-            settle(d, CLAW_VOICE_TIMEOUT, "Agent task timed out");
-        }
-        if (d && !running(d) && !d->admitting) {
+        int64_t remaining = d ? check_deadline(d) : 0;
+        if (d && d->session && d->text && !d->admitting && (d->accepted || !running(d))) {
+            xSemaphoreGive(h->lock);
+            finish_session(h, d);
+        } else if (d && !running(d) && !d->admitting) {
             h->active = NULL;
             xSemaphoreGive(h->lock);
             retire(h, d);
-        } else if (running(d) && d->text) {
+        } else if (running(d) && d->cancel_requested && d->accepted && !d->cancel_sent && !d->ended) {
+            // Admission or a catalog write may have taken longer than the
+            // grace period. Start it only when we actually send the interrupt.
+            d->cancel_sent = true;
+            d->cancel_until = esp_timer_get_time() + VOICE_CANCEL_CONFIRM_US;
+            xSemaphoreGive(h->lock);
+            esp_err_t err = interrupt_turn(h, d);
+            if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
+                xSemaphoreTake(h->lock, portMAX_DELAY);
+                settle(d, CLAW_VOICE_UNKNOWN, "Unable to confirm Agent cancellation. Check the original session.");
+                xSemaphoreGive(h->lock);
+            }
+        } else if (running(d) && !d->session) {
             xSemaphoreGive(h->lock);
             prepare(h, d);
         } else if (h->command.complete) {
@@ -368,7 +464,7 @@ static void channel_worker(void *arg)
             };
             xSemaphoreGive(h->lock);
             run_session_command(h, &request);
-        } else if (d && d->changed) {
+        } else if (d && d->changed && d->accepted) {
             d->changed = false;
             char tool[sizeof(d->tool)];
             strlcpy(tool, d->tool, sizeof(tool));
@@ -376,7 +472,7 @@ static void channel_worker(void *arg)
             xSemaphoreGive(h->lock);
             d->prompt.notify(d->prompt.ctx, &update);
         } else if (d) {
-            TickType_t ticks = running(d) ? pdMS_TO_TICKS((remaining + 999) / 1000) + 1 : portMAX_DELAY;
+            TickType_t ticks = running(d) && remaining > 0 ? pdMS_TO_TICKS((remaining + 999) / 1000) + 1 : portMAX_DELAY;
             xSemaphoreGive(h->lock);
             xSemaphoreTake(h->wake, ticks);
         } else {
@@ -431,8 +527,13 @@ static void cancel(void *ctx, uint32_t id)
 {
     app_voice_handle_t h = ctx;
     xSemaphoreTake(h->lock, portMAX_DELAY);
-    if (h->active && h->active->prompt.id == id) {
-        settle(h->active, CLAW_VOICE_CANCELLED, NULL);
+    delegation_t *d = h->active;
+    if (running(d) && d->prompt.id == id && !d->cancel_requested) {
+        d->cancel_requested = true;
+        if (!d->accepted && !d->admitting) {
+            // Before admission this channel can guarantee that no input will run.
+            settle(d, CLAW_VOICE_CANCELLED, NULL);
+        }
         xSemaphoreGive(h->wake);
     }
     xSemaphoreGive(h->lock);

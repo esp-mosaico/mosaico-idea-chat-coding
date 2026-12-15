@@ -139,6 +139,7 @@ static system_ui_voice_work_t work_phase(const char *phase)
         [SYSTEM_UI_WORK_RUNNING] = "running", [SYSTEM_UI_WORK_BACKGROUND] = "background",
         [SYSTEM_UI_WORK_CANCELLING] = "cancelling", [SYSTEM_UI_WORK_DONE] = "done",
         [SYSTEM_UI_WORK_CANCELLED] = "cancelled", [SYSTEM_UI_WORK_TIMEOUT] = "timeout",
+        [SYSTEM_UI_WORK_UNKNOWN] = "unknown",
     };
     for (size_t i = 1; i < sizeof(names) / sizeof(names[0]); ++i) {
         if (!strcmp(phase, names[i])) {
@@ -179,6 +180,7 @@ static esp_err_t voice_read(void *ctx, uint32_t generation, system_ui_voice_snap
         out->tool_phase = work_phase(view.tool_phase);
         out->background_task = view.background_task;
         out->task_phase = work_phase(view.task_phase);
+        out->task_undelivered = view.task_delivery_error != NULL;
     }
     return err;
 }

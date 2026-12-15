@@ -399,6 +399,7 @@ static const char *work_caption(system_ui_voice_work_t phase, bool task)
     case SYSTEM_UI_WORK_DONE:       return caption("已完成", "Done");
     case SYSTEM_UI_WORK_CANCELLED:  return caption("已取消", "Cancelled");
     case SYSTEM_UI_WORK_TIMEOUT:    return caption("已超时", "Timed out");
+    case SYSTEM_UI_WORK_UNKNOWN:    return caption("结果未确认", "Unconfirmed");
     default:                        return caption("执行失败", "Failed");
     }
 }
@@ -576,8 +577,9 @@ static bool messages(system_ui_voice_panel_handle_t p)
         if (p->task_id) {
             char title[40];
             snprintf(title, sizeof(title), "%s #%" PRIu32, caption("任务", "Task"), p->task_id);
+            const char *text = f->task_undelivered ? caption("结果无法送达，请先核实再重试", "Result unavailable. Check before retrying.") : f->result;
             if (!work_label(p, &p->task, title, p->task_phase, true) ||
-                    !bubble(p, &p->task.reply, false, f->result)) {
+                    !bubble(p, &p->task.reply, false, text)) {
                 return false;
             }
         }

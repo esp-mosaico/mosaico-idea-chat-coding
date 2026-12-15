@@ -176,6 +176,10 @@ esp_err_t claw_im_session_get_selected(claw_im_session_handle_t h, const char *c
 esp_err_t claw_im_session_select(claw_im_session_handle_t h, const char *channel, const char *chat_id,
                                  uint32_t session_id);
 
+/** Bind a first-use session only if the chat still has the expected selection (zero for none). */
+esp_err_t claw_im_session_select_if_current(claw_im_session_handle_t h, const char *channel, const char *chat_id,
+                                            uint32_t session_id, uint32_t expected);
+
 /**
  * @brief Mark a session as closed and clear its pending input requests across all chats
  *

@@ -1443,11 +1443,29 @@ TEST_CASE("native replies survive admission retry and cancellation drains accept
     wait_count(&probe.admitted, 2);
     TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_cancel_event(router, packet.event_id, &owner));
     TEST_ASSERT_TRUE(probe.request.stop_requested(probe.request.ctx));
+    *probe.request.timeout_reply = claw_result_take(CLAW_RESULT_ERROR, strdup("{\"code\":\"recovery\"}"));
     probe.request.complete(probe.request.ctx, ESP_OK, claw_result_take(CLAW_RESULT_VALUE, strdup("true")));
     wait_count(&callbacks, 2);
     TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_poll_command(router, packet.event_id, &owner, NULL, NULL, &result));
     TEST_ASSERT_EQUAL(CLAW_RESULT_ERROR, claw_result_kind(result));
     TEST_ASSERT_NOT_NULL(strstr(claw_result_data(result), "cancelled"));
+    claw_result_release(result);
+
+    // Late business values cannot replace the responder's recovery receipt.
+    event(&packet, "native-timeout");
+    claw_router_responder_t bounded = responder;
+    bounded.timeout_ms = 200;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_request_bound(router, &packet, &owner, &bounded, NULL, NULL));
+    wait_count(&probe.admitted, 3);
+    while (!probe.request.stop_requested(probe.request.ctx)) {
+        usleep(1000);
+    }
+    *probe.request.timeout_reply = claw_result_take(CLAW_RESULT_ERROR, strdup("{\"code\":\"recovery\"}"));
+    probe.request.complete(probe.request.ctx, ESP_OK, claw_result_take(CLAW_RESULT_VALUE, strdup("true")));
+    wait_count(&callbacks, 3);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_poll_command(router, packet.event_id, &owner, NULL, NULL, &result));
+    TEST_ASSERT_EQUAL(CLAW_RESULT_ERROR, claw_result_kind(result));
+    TEST_ASSERT_EQUAL_STRING("{\"code\":\"recovery\"}", claw_result_data(result));
     claw_result_release(result);
     reply_fixture_close();
 }

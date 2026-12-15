@@ -69,6 +69,7 @@ struct router_execution_t {
     claw_event_router_handle_t owner;
     router_event_t *packet;
     claw_execution_context_t native_context;
+    claw_result_handle_t timeout_reply; // Exclusive loan to the native responder through complete().
     router_rules_t *rules;
     cJSON *context;
     const cJSON *next_rule, *rule, *action;
