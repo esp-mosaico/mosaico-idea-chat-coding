@@ -21,3 +21,5 @@ idf_component_register(
         esp_timer
         freertos
 )
+
+idf_component_optional_requires(PRIVATE system_ui)

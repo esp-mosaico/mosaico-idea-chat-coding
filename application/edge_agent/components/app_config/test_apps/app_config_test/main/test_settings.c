@@ -17,6 +17,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "llm_settings.h"
+#include "system_ui_settings.h"
 #include "telegram_settings.h"
 #include "test_mocks.h"
 #include "unity.h"
@@ -60,7 +61,7 @@ static esp_err_t apply(const void *next, const void *previous, void *ctx)
 
 static const char *const s_components[] = {
     "wifi", "llm", "im.telegram", "im.qq", "im.feishu", "im.wechat", "web_search",
-    "http_policy", "scheduler", "time_sync", "mcp_server", "skills_lab", "time"
+    "http_policy", "scheduler", "time_sync", "mcp_server", "skills_lab", "time", "system_ui"
 };
 
 static void bind_all(app_config_handle_t handle, const char *skip)
@@ -170,6 +171,26 @@ void claw_test_case_teardown(void)
     mock_task_set_active(false);
     mock_nvs_set_active(false);
     mock_nvs_reset();
+}
+
+TEST_CASE("Display language is validated, applied and restored independently of voice", "[app_config]")
+{
+    app_config_handle_t handle = create_config(true);
+    system_ui_settings_t settings;
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_read(handle, "system_ui", &settings, sizeof(settings)));
+    TEST_ASSERT_EQUAL(SYSTEM_UI_LANGUAGE_ZH_CN, system_ui_settings_language(&settings));
+    reject_patch(handle, "{\"ui_language\":\"\"}", ESP_ERR_INVALID_ARG);
+    reject_patch(handle, "{\"ui_language\":\"unknown\"}", ESP_ERR_INVALID_ARG);
+    cJSON_Delete(run_patch(handle, "{\"ui_language\":\"en\"}", true));
+    cJSON *json = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_get_json(handle, "system_ui", NULL, &json));
+    TEST_ASSERT_EQUAL(1, number_field(provider_status(json, "system_ui"), "active_revision"));
+    cJSON_Delete(json);
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_delete(handle, 1000));
+    handle = create_config(true);
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_read(handle, "system_ui", &settings, sizeof(settings)));
+    TEST_ASSERT_EQUAL(SYSTEM_UI_LANGUAGE_EN, system_ui_settings_language(&settings));
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_delete(handle, 1000));
 }
 
 TEST_CASE("Device credentials default only on first use and cannot mix with static endpoints", "[app_config]")

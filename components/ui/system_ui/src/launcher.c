@@ -503,6 +503,13 @@ static system_ui_launcher_grid_t system_ui_launcher_compute_grid(int32_t width, 
     const lv_font_t *label_font = s_ui.launcher_font ? s_ui.launcher_font : (s_ui.font ? s_ui.font : lv_font_get_default());
     int32_t line_h = lv_font_get_line_height(label_font);
     int32_t title_h = system_ui_clamp_i32(line_h + 4, 20, 32);
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_christmas_full()) {
+        margin = 24;
+        gap = 14;
+        title_h = line_h;
+    }
+#endif
     int32_t icon_title_gap = system_ui_clamp_i32(short_side / 44, 5, 8);
     int32_t grid_top = header_h + margin / 3;
     int32_t grid_bottom = height - margin;
@@ -643,6 +650,11 @@ static esp_err_t system_ui_launcher_create_app_card(lv_obj_t *tile,
     ESP_RETURN_ON_FALSE(label != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create launcher label failed");
     lv_label_set_text(label, app->title);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_christmas_full()) {
+        lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    }
+#endif
     lv_obj_set_size(label,
                     grid->cell_w - SYSTEM_UI_LAUNCHER_TITLE_PAD_X * 2,
                     grid->title_h);
@@ -682,6 +694,15 @@ static esp_err_t system_ui_launcher_create_page_locked(size_t page_index)
     lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
     lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
     system_ui_apply_font(tile);
+
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_christmas_full()) {
+        size_t remaining = s_ui.launcher_app_count - page_index * system_ui_launcher_tiles_per_page();
+        bool last_row_free = remaining <= (s_ui.launcher_layout.rows - 1U) * s_ui.launcher_layout.cols;
+        // Decorations are optional and never own a tap or swipe.
+        (void)system_ui_christmas_decorate(tile, true, last_row_free);
+    }
+#endif
 
     int32_t short_side = system_ui_short_side_from(s_ui.width, s_ui.height);
     int32_t header_pad = system_ui_clamp_i32(short_side / 16, 14, 30);

@@ -152,6 +152,9 @@ export const en = {
   restartHint: 'Lua module selection takes effect after restart',
 
   sectionWifi: 'Wi-Fi Settings',
+  sectionDisplay: 'Device display',
+  displayLanguage: 'Device interface language',
+  displayLanguageHint: 'Save to update the home screen and voice panel immediately. This leaves the web language and spoken replies unchanged.',
   wifiSsid: 'Wi-Fi SSID',
   wifiPassword: 'Wi-Fi Password',
   passwordShow: 'Show password',

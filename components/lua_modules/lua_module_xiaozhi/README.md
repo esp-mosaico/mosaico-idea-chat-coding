@@ -1,6 +1,6 @@
 # Xiaozhi voice
 
-Xiaozhi voice is enabled by default on audio boards built with `CONFIG_APP_XIAOZHI`. Open Xiaozhi on the device to pair. The conversation panel displays the current code and the official console URL, or binding instructions from a custom service. Scan the console QR code or open the displayed URL, sign in, and enter the code under **Add device**. After confirmation, tap **Start talking** to open audio. **Later** closes the binding request. If it times out, request a new code. On boards without a screen, start a conversation and read `status()` from the serial console. The device retains its client UUID across restarts. Changing the bootstrap URL selects a separate credential origin.
+Xiaozhi voice is enabled by default on audio boards built with `CONFIG_APP_XIAOZHI`. Open Xiaozhi on the device to pair. The conversation panel displays the current code and the official console URL, or binding instructions from a custom service. Scan the console QR code or open the displayed URL, sign in, and enter the code under **Add device**. After confirmation, tap **Start talking** (**Make a wish** in the large-screen wish theme) to open audio. **Later** closes the binding request. If it times out, request a new code. On boards without a screen, start a conversation and read `status()` from the serial console. The device retains its client UUID across restarts. Changing the bootstrap URL selects a separate credential origin.
 
 ```lua
 local voice = require("xiaozhi")
@@ -136,9 +136,9 @@ One Agent task can run for up to 5 minutes. Other voice turns and Lua tools can 
 
 ## Full-screen system chat
 
-With System UI, tap **小智** or **AI** on Home, swipe down from the middle of the top edge inside an LVGL App, or press the board's `button_ai` once. The full-screen page starts or joins the native session. Scroll through the latest 20 turns, tool status and the most recent detached task result. Tap **查看上文** to page up and **回到最新** to follow again. It uses no foreground Lua job. The underlying App keeps running.
+With System UI, tap the voice button on Home (**小智**, **AI**, or **许个愿吧** / **Make a wish** on large displays with the wish theme), swipe down from the middle of the top edge inside an LVGL App, or press the board's `button_ai` once. The full-screen page starts or joins the native session. Scroll through the latest 20 turns, tool status and the most recent detached task result. While reading older messages, tap **回到最新** / **Latest** to resume following the conversation. It uses no foreground Lua job. The underlying App keeps running.
 
-Tap **结束对话** or press the key during a conversation to end the displayed session, including a shared one. The page keeps your reading position and continues to show background results after the session ends. Tap **新对话** or press the key again to start a new session. The back arrow closes the page and ends only a session started by the page. Accepted background tasks keep running. These shortcuts work independently of Router rules.
+Tap **结束对话** or press the key during a conversation to end the displayed session, including a shared one. The page keeps your reading position and continues to show background results after the session ends. Tap **新对话** (**再许一个愿** in the large-screen wish theme) or press the key again to start a new session. The back arrow closes the page and ends only a session started by the page. Accepted background tasks keep running. These shortcuts work independently of Router rules.
 
 ## Reading subtitles in a foreground App
 

@@ -47,6 +47,7 @@
 #endif
 #if CONFIG_APP_SYSTEM_UI_ENABLE
 #include "system_ui.h"
+#include "system_ui_settings.h"
 #endif
 
 #define APP_PATH_LEN               64
@@ -867,6 +868,9 @@ LIVE_APPLY(scheduler, rt->core.scheduler ? claw_scheduler_service_apply_settings
 LIVE_APPLY(time_sync, rt->time_sync ? claw_time_sync_service_apply_settings(rt->time_sync, next) : ESP_ERR_NOT_SUPPORTED)
 LIVE_APPLY(mcp_server, rt->mcp ? claw_mcp_service_apply_settings(rt->mcp, next) : ESP_ERR_NOT_SUPPORTED)
 LIVE_APPLY(skills_lab, configure_skills_lab(rt, next))
+#if CONFIG_APP_SYSTEM_UI_ENABLE
+LIVE_APPLY(system_ui, system_ui_set_language(system_ui_settings_language(next)))
+#endif
 #if CONFIG_APP_XIAOZHI
 LIVE_APPLY(xiaozhi, claw_xiaozhi_apply_settings(rt->core.xiaozhi, next))
 #endif
@@ -881,6 +885,9 @@ static const struct {
     {"im.feishu", apply_feishu}, {"im.wechat", apply_wechat},     {"web_search", apply_search},
     {"http_policy", apply_http}, {"scheduler", apply_scheduler},  {"time_sync", apply_time_sync},
     {"mcp_server", apply_mcp_server}, {"skills_lab", apply_skills_lab},
+#if CONFIG_APP_SYSTEM_UI_ENABLE
+    {"system_ui", apply_system_ui},
+#endif
 #if CONFIG_APP_XIAOZHI
     {"xiaozhi", apply_xiaozhi},
 #endif

@@ -45,7 +45,18 @@ extern "C" {
 #define SYSTEM_UI_THEME_PIXEL_MONO_INVERTED 0
 #endif
 
-#if SYSTEM_UI_THEME_PIXEL_MONO_INVERTED
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+#include "christmas.h"
+#define SYSTEM_UI_COLOR_BG CHRISTMAS_PINE
+#define SYSTEM_UI_COLOR_SURFACE 0x063b38
+#define SYSTEM_UI_COLOR_PANEL 0x10423d
+#define SYSTEM_UI_COLOR_LINE 0x287d76
+#define SYSTEM_UI_COLOR_FAINT 0x639f91
+#define SYSTEM_UI_COLOR_TEXT CHRISTMAS_CREAM
+#define SYSTEM_UI_COLOR_MUTED 0xa8d6ca
+#define SYSTEM_UI_COLOR_BUTTON_BG CHRISTMAS_GOLD
+#define SYSTEM_UI_COLOR_BUTTON_TEXT 0x052724
+#elif SYSTEM_UI_THEME_PIXEL_MONO_INVERTED
 #define SYSTEM_UI_COLOR_BG 0xf2f4f8
 #define SYSTEM_UI_COLOR_SURFACE 0xe0e4ea
 #define SYSTEM_UI_COLOR_PANEL 0xd0d6df
@@ -173,6 +184,8 @@ typedef struct {
     lv_obj_t *status_label;
     lv_obj_t *time_label;
     lv_obj_t *date_label;
+    lv_obj_t *voice_shortcut_label;
+    system_ui_language_t language; // Guarded by the display lock along with all labels.
     lv_timer_t *home_clock_timer;
     system_ui_voice_config_t voice;
     system_ui_voice_panel_handle_t voice_panel;
@@ -198,6 +211,9 @@ typedef struct {
     lv_font_t *font;
     lv_font_t *clock_font;
     lv_font_t *launcher_font;
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    lv_font_t *date_font;
+#endif
     uint8_t *font_data;
     size_t font_data_size;
     uint32_t width;
@@ -215,6 +231,36 @@ typedef struct {
 } system_ui_state_t;
 
 extern system_ui_state_t s_ui;
+
+static inline bool system_ui_use_chinese(void)
+{
+    return s_ui.language == SYSTEM_UI_LANGUAGE_ZH_CN && s_ui.font;
+}
+
+static inline const char *system_ui_caption(const char *zh, const char *en)
+{
+    return system_ui_use_chinese() ? zh : en;
+}
+
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+static inline bool system_ui_christmas_full(void)
+{
+    return s_ui.width >= CHRISTMAS_MIN_SIDE && s_ui.height >= CHRISTMAS_MIN_SIDE;
+}
+
+esp_err_t system_ui_christmas_header_locked(void);
+lv_obj_t *system_ui_christmas_decorate(lv_obj_t *tile, bool launcher, bool village);
+void system_ui_christmas_microphone(lv_event_t *event);
+#endif
+
+static inline bool system_ui_wish_mode(void)
+{
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    return system_ui_christmas_full();
+#else
+    return false;
+#endif
+}
 
 static inline void system_ui_apply_font(lv_obj_t *obj)
 {
@@ -247,9 +293,10 @@ void system_ui_delete_home_locked(void);
 void system_ui_load_screen_locked(lv_obj_t *screen);
 #if CONFIG_SYSTEM_UI_HOME_LOBSTER
 esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad);
-void system_ui_home_lobster_hide_locked(void);
+void system_ui_home_lobster_sync_locked(void);
 void system_ui_home_lobster_delete_locked(void);
 void system_ui_home_lobster_update_network_locked(void);
+void system_ui_home_lobster_language_locked(void);
 #endif
 
 esp_err_t system_ui_launcher_load_locked(void);
@@ -258,6 +305,7 @@ void system_ui_launcher_delete_locked(void);
 
 esp_err_t system_ui_voice_shortcut_locked(int32_t x, int32_t y, int32_t w, int32_t h);
 esp_err_t system_ui_voice_show_locked(bool toggle);
+void system_ui_voice_language_locked(void);
 esp_err_t system_ui_voice_attach_locked(uint32_t generation);
 void system_ui_voice_delete_locked(void);
 void system_ui_voice_scene_changed_locked(bool raw);

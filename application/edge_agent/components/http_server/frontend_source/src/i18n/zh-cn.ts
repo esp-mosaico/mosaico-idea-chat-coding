@@ -147,6 +147,9 @@ export const zhCn: Dict = {
   restartHint: 'Lua 模块选择将在重启后生效',
 
   sectionWifi: 'Wi-Fi 设置',
+  sectionDisplay: '设备屏幕',
+  displayLanguage: '设备界面语言',
+  displayLanguageHint: '保存后立即切换设备主页和语音界面的语言。网页语言和语音对话内容保持不变。',
   wifiSsid: 'Wi-Fi 名称 (SSID)',
   wifiPassword: 'Wi-Fi 密码',
   passwordShow: '显示密码',

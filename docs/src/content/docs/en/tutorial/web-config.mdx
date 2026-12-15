@@ -74,7 +74,7 @@ Settings are saved per component and the page waits for the actual application r
 
 ### Basic Settings
 
-Basic settings include Wi-Fi and timezone settings.
+Basic settings cover Wi-Fi, the device display, and the timezone.
 
 - Wi-Fi settings configure SSID and password. <LiveBadge />
   - Currently, except ESP32-C5, other chips only support 2.4 GHz Wi-Fi.
@@ -84,6 +84,7 @@ Basic settings include Wi-Fi and timezone settings.
   - Empty SSID means using the MAC-based default SSID (`esp-claw-XXXXXX`).
   - Empty password means open hotspot. If password is set, it must be at least 8 characters.
   - You can configure SoftAP to auto-disable after successful Wi-Fi connection. **For security, this is recommended.**
+- With System UI enabled, go to **Device display → Device interface language**, select **简体中文** or **English**, and choose **Save Tab**. The home screen and voice panel update immediately and keep the setting after restart. The web language, wake word, and conversation content stay the same. <LiveBadge />
 - In Advanced settings, timezone settings adjust device timezone. <LiveBadge />
   - Must be in POSIX TZ string format. Recommended reference: [this table](https://github.com/nayarsystems/posix_tz_db/blob/master/zones.csv).
   - Example: timezone for Beijing/Hong Kong/Singapore is `CST-8`.
@@ -194,19 +195,19 @@ After chatting with ESP-Claw, click “Refresh” or “Refresh All” to refres
 The Services page controls the scheduler, time synchronization, MCP server and Xiaozhi voice. Saving applies changes immediately. Channel switches are on the IM page. Lua modules are selected at build time through Kconfig and have no Web switches.
 The bottom of the page shows the Skills Lab account the device is signed in to and signs out, revoking the device's access token; sign in from the App Store on the device or through ESP-Claw, see [Skills Lab](@lang/tutorial/skills-lab).
 
-**Xiaozhi voice** is enabled by default on audio boards built with `CONFIG_APP_XIAOZHI`. Once online, tap **Xiaozhi** (**AI** on small screens) on the device home screen. For first-time binding, scan the QR code with your phone or open the displayed URL. Sign in, select **Add device**, and enter the code on the screen. When the device shows **Linked**, tap **Start talking** to begin voice capture. Select **Later** to leave, or request a new code if the wait times out. For a custom service, follow its binding instructions. On a device without a screen, start a conversation from the serial console and run `lua exec 'return require("xiaozhi").status()'` to read the binding details. The default Router rule accepts `auto emit_trigger manual voice start {}`. If your device has custom rules, add a `run_script` action for `/system/router_scripts/xiaozhi_start.lua` matching source `manual`, type `voice` and key `start`.
+**Xiaozhi voice** is enabled by default on audio boards built with `CONFIG_APP_XIAOZHI`. Once online, tap **小智** or **AI** on the device home screen. With the wish theme on ESP-Mosaico and other large displays, tap **Make a wish**. For first-time binding, scan the QR code with your phone or open the displayed URL. Sign in, select **Add device**, and enter the code on the screen. When the device shows **Linked**, tap **Start talking** (**Make a wish** in the wish theme) to begin voice capture. Select **Later** to leave, or request a new code if the wait times out. For a custom service, follow its binding instructions. On a device without a screen, start a conversation from the serial console and run `lua exec 'return require("xiaozhi").status()'` to read the binding details. The default Router rule accepts `auto emit_trigger manual voice start {}`. If your device has custom rules, add a `run_script` action for `/system/router_scripts/xiaozhi_start.lua` matching source `manual`, type `voice` and key `start`.
 
 Once enabled and online, the device fetches connection settings in the background. A paired MQTT device connects in advance, keeps its control connection between conversations and retries after a disconnect. WebSocket-only services connect when a conversation starts. Disabling voice or changing the bootstrap URL releases the connection.
 
-On ESP-Mosaico and other audio boards built with `CONFIG_APP_XIAOZHI_WAKE_WORD`, **Voice wake-up** is on by default. You can turn it off in Services. After first-time binding, tap **Start talking** for the first conversation. From then on, while online, the device continuously checks the microphone locally while idle. It does not upload idle audio. When **Listening locally for “你好小智”** appears, say **你好小智** (nǐ hǎo xiǎo zhì). The device immediately plays **我在** (“I’m here”) from a local recording. Speak when the screen shows **Listening**. Detection pauses during the conversation and resumes afterward. Changing just this switch leaves the conversation and background tasks running.
+On ESP-Mosaico and other audio boards built with `CONFIG_APP_XIAOZHI_WAKE_WORD`, **Voice wake-up** is on by default. You can turn it off in Services. After first-time binding, start the first conversation manually. From then on, while online, the device continuously checks the microphone locally while idle. It does not upload idle audio. When **Listening locally for “你好小智”** appears, say **你好小智** (nǐ hǎo xiǎo zhì). The device immediately plays **我在** (“I’m here”) from a local recording. Speak when the screen shows **Listening**. Detection pauses during the conversation and resumes afterward. Changing just this switch leaves the conversation and background tasks running.
 
-When a wake word starts a session, the chat page opens automatically on screens that allow system overlays. Back closes this page and leaves voice active. Tap **结束对话** or press **AI** to end the conversation.
+When a wake word starts a session, the chat page opens automatically on screens that allow system overlays. Back closes this page and leaves voice active. Tap **End** or **End chat**, or press **AI** to end the conversation.
 
-On a voice device with System UI, tap **小智** (**AI** on smaller screens) on Home or swipe down from the middle of the top edge in an App to open the full-screen chat. On ESP-Mosaico you can also press the **AI** key. Speak when **正在听** appears. The page joins an existing conversation if one is active.
+On a voice device with System UI, tap the voice button on Home or swipe down from the middle of the top edge in an App to open the full-screen chat. On ESP-Mosaico you can also press the **AI** key. Speak when **Listening** appears. The page joins an existing conversation if one is active.
 
-Orange bubbles on the right show what you said. Replies, tool status and the latest background task result appear on the left. Scroll vertically through the last 20 turns of the conversation. Tap **查看上文** to go up one page. While you read earlier messages, new replies leave your reading position in place. Tap **回到最新** to follow new replies.
+Bubbles on the right show what you said. Replies, tool status and the latest background task result appear on the left. Scroll vertically through the last 20 turns of the conversation. While you read older messages, new replies leave your reading position in place and **Latest** appears at the bottom. Tap it to follow new replies and center the main button again.
 
-Tap **结束对话** or press **AI** during a conversation to stop the voice session. The page keeps the messages and your reading position. Background task results continue to appear. Once **已结束** appears, tap **新对话** or press **AI** again to start a new conversation.
+Tap **End** or **End chat**, or press **AI** during a conversation to stop the voice session. The page keeps the messages and your reading position. Background task results continue to appear. Once **Ended** appears, tap **New** (**Wish again** in the wish theme) or press **AI** again to start a new conversation.
 
 Tap the back arrow at the top left to return to the previous view. If voice is still active, Back ends only a session started by this page. Accepted background tasks continue. The page intercepts touches and the bottom-edge exit gesture. The underlying App keeps running, so games and timers can advance. The chat page is unavailable while an App owns the display in exclusive RAW mode.
 

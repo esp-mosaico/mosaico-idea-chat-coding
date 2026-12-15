@@ -26,13 +26,26 @@ extern "C" {
  *
  * @return
  *       - ESP_OK                 On success, or already started
- *       - ESP_ERR_INVALID_ARG    Voice provider lacks a read or end callback
+ *       - ESP_ERR_INVALID_ARG    Invalid language or incomplete voice provider
  *       - ESP_ERR_NO_MEM         Out of memory or task/queue creation failed
  *       - ESP_ERR_INVALID_STATE  Display handle is NULL or resolution is invalid
  *       - ESP_ERR_TIMEOUT        Timed out acquiring internal lock
  *       - Others                 Error from display_service, vibration init, or UI creation
  */
 esp_err_t system_ui_start(const system_ui_config_t *config);
+
+/**
+ * @brief Update built-in labels without interrupting the active App or voice session
+ *
+ * @param[in] language  Display language to use
+ *
+ * @return
+ *       - ESP_OK                 Updated or already selected
+ *       - ESP_ERR_INVALID_ARG    Unsupported language
+ *       - ESP_ERR_INVALID_STATE  UI is not running
+ *       - Others                 Display lock error
+ */
+esp_err_t system_ui_set_language(system_ui_language_t language);
 
 /**
  * @brief Stop the system UI and tear down its event task, LVGL views and display session

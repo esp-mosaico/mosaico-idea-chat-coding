@@ -7,3 +7,12 @@ config SYSTEM_UI_HOME_LOBSTER
                ESP_BOARD_ESP32_S3_DEVKITC_1_BREADBOARD || ESP_BOARD_ESP32_S3_DEVKITC_1_N32R16V_BREADBOARD
     select LV_USE_QRCODE
     default y
+
+config SYSTEM_UI_THEME_CHRISTMAS
+    bool "Wish theme for the System UI"
+    depends on SYSTEM_UI_HOME_LOBSTER
+    default n
+    help
+        Give the Agent lobster a red hat and use a pine-green palette
+        on the home screen, launcher and voice panel. Large displays also
+        show a snowy village, a bottom voice button and an enlarged QR view.

@@ -19,6 +19,7 @@ typedef struct {
 typedef struct {
     uint16_t *pixels;
     unsigned width, height;
+    lobster_footprint_t footprint;
     lobster_point_t points[LOBSTER_MAX_VERTICES];
     lobster_point_t expanded[LOBSTER_MAX_VERTICES];
     float crossings[LOBSTER_MAX_VERTICES];
