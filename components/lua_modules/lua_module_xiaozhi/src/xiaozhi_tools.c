@@ -289,7 +289,12 @@ static esp_err_t task_json(claw_xiaozhi_handle_t owner, const xz_task_result_t *
                             current : task->title;
         ok = (task->claw_session_id ? cJSON_AddNumberToObject(body, "claw_session_id", task->claw_session_id) :
               cJSON_AddNullToObject(body, "claw_session_id")) && cJSON_AddStringToObject(body, "title", title) &&
-             cJSON_AddStringToObject(body, "result", text);
+             cJSON_AddStringToObject(body, "result", task->delivery_error ? "" : text) &&
+             (!task->session_error || cJSON_AddStringToObject(body, "session_error", task->session_error));
+    }
+    if (task->phase == XZ_TASK_FAILED || task->phase == XZ_TASK_TIMEOUT || task->phase == XZ_TASK_BUSY) {
+        const char *failure = task->phase == XZ_TASK_FAILED ? (lua ? "lua_failed" : "agent_failed") : status;
+        ok = ok && cJSON_AddStringToObject(body, "execution_error", failure);
     }
     if (task->request_id) {
         ok = ok && cJSON_AddNumberToObject(body, "request_id", task->request_id) &&
@@ -310,7 +315,7 @@ static esp_err_t task_json(claw_xiaozhi_handle_t owner, const xz_task_result_t *
     }
     // A successful status query can describe a failed job.
     *failed = mode == XZ_RECEIPT_EXEC ? task->phase > XZ_TASK_DONE :
-              !lua && (task->phase == XZ_TASK_FAILED || task->phase == XZ_TASK_BUSY || task->phase == XZ_TASK_TIMEOUT);
+              !lua && (task->phase == XZ_TASK_FAILED || task->phase == XZ_TASK_BUSY || task->phase == XZ_TASK_TIMEOUT || task->phase == XZ_TASK_UNKNOWN);
     esp_err_t err = ok ? encode(json, body) : ESP_ERR_NO_MEM;
     cJSON_Delete(body);
     return err;
@@ -457,6 +462,10 @@ static esp_err_t reply_command(xz_transport_t net, const char *session, const cJ
         return tool_result(net, session, id, modern, record->failed, claw_result_data(result));
     }
     cJSON *error = result && claw_result_kind(result) == CLAW_RESULT_ERROR ? cJSON_Parse(claw_result_data(result)) : NULL;
+    if (xz_string(error, "command_id") && xz_string(error, "delivery_error")) {
+        cJSON_Delete(error);
+        return tool_result(net, session, id, modern, true, claw_result_data(result));
+    }
     const char *code = xz_string(error, "code");
     const char *message = xz_string(error, "message");
     esp_err_t err = code && !strcmp(code, "invalid_params") ?

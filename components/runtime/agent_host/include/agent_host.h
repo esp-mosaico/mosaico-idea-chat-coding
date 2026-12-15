@@ -47,6 +47,7 @@ typedef struct {
     const claw_agent_event_t *event;       /*!< Borrowed underlying Rust event for AGENT_HOST_STREAM; NULL otherwise */
     const agent_host_reply_route_t *route; /*!< Borrowed reply route for the turn; NULL for non-stream notices */
     const char *text;                      /*!< Complete aggregated output text at OUTPUT_END; NULL otherwise */
+    esp_err_t delivery_error;              /*!< Output aggregation failed. ESP_OK for ordinary stream events */
 } agent_host_event_t;
 
 /**
@@ -527,6 +528,23 @@ esp_err_t agent_host_session_close(agent_host_handle_t handle, const claw_execut
  */
 esp_err_t agent_host_session_delete(agent_host_handle_t handle, const claw_execution_context_t *ctx,
                                     uint32_t id);
+
+/**
+ * @brief Roll back a newly created session before its first accepted input
+ *
+ * @param[in] handle  Agent host handle
+ * @param[in] ctx     Original creator's execution context
+ * @param[in] id      Non-zero session identifier
+ *
+ * @return
+ *       - ESP_OK                 Session discarded
+ *       - AGENT_HOST_ERR_BUSY    Session is in use or no longer known to be unused
+ *       - ESP_ERR_INVALID_ARG    Invalid handle, context or ID
+ *       - ESP_ERR_NOT_ALLOWED    Caller does not own the creation
+ *       - ESP_ERR_INVALID_STATE  Host stopping or session deleted
+ *       - Others                 Error from claw_agent_session_delete()
+ */
+esp_err_t agent_host_session_discard_unused(agent_host_handle_t handle, const claw_execution_context_t *ctx, uint32_t id);
 
 /**
  * @brief Synchronously look up the reply route of an active or recently observed turn

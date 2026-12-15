@@ -89,6 +89,7 @@ typedef enum {
     SYSTEM_UI_WORK_DONE,
     SYSTEM_UI_WORK_CANCELLED,
     SYSTEM_UI_WORK_TIMEOUT,
+    SYSTEM_UI_WORK_UNKNOWN,
     SYSTEM_UI_WORK_FAILED,
 } system_ui_voice_work_t;
 
@@ -108,6 +109,7 @@ typedef struct {
     system_ui_voice_work_t tool_phase;
     uint32_t background_task;      /*!< Latest background voice task, or zero */
     system_ui_voice_work_t task_phase;
+    bool task_undelivered;         /*!< Execution ended but the output could not be delivered */
     char user[768];                /*!< Recognized speech, UTF-8 */
     char reply[2048];              /*!< Spoken reply, UTF-8 */
     char result[4096];             /*!< Final task output, separate from speech */

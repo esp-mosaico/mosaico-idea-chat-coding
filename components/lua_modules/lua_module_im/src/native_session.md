@@ -2,9 +2,12 @@
 
 `claw_im_public_sessions` provides list, select, create and one-turn targeting for
 a trusted channel. It uses the existing catalog and persistent chat binding.
-Listing omits private and ephemeral sessions, chat addresses, Web tokens and
-history. Selection never submits input. If binding a new session fails, the
-catalog rolls back its creation. An explicit target bypasses the default binding
+The catalog filters live, visible entries before pagination and checks the selected
+ID against the same set. Listings omit chat addresses, Web tokens and history.
+Explicit creation selects immediately without submitting input. For first use,
+prepare opens a reservation. On actor acceptance, finish records activity and
+binds only if the previous selection is unchanged. On rejection it discards only
+a newly created, unused reservation. An explicit target bypasses the default binding
 for that prompt only. The application serializes these operations on its channel
 worker. `claw_im_catalog_try_title` reads the cached title without waiting for a
 catalog write. Callers can fall back to the title captured at admission.

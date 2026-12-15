@@ -149,9 +149,22 @@ esp_err_t claw_im_catalog_note(claw_im_catalog_handle_t handle, uint32_t session
  */
 esp_err_t claw_im_catalog_list(claw_im_catalog_handle_t handle, const char *channel, size_t offset, size_t limit, cJSON **out);
 
-/** Like claw_im_catalog_list, matching a literal title substring before paging across channels.
- *  NULL matches all titles. The caller owns *out. */
-esp_err_t claw_im_catalog_search(claw_im_catalog_handle_t handle, const char *query, size_t offset, size_t limit, cJSON **out);
+#define CLAW_IM_PUBLIC_PAGE_SIZE 4
+
+/** Public sessions are filtered before paging. Selected is zero if it is no longer visible. */
+typedef struct {
+    uint32_t selected;
+    size_t count;
+    bool more;
+    claw_im_session_info_t entries[CLAW_IM_PUBLIC_PAGE_SIZE];
+} claw_im_public_page_t;
+
+/** Restrict public browsing to named external chats and this channel's own sessions. */
+bool claw_im_catalog_public_metadata(const claw_im_session_info_t *info, const char *channel);
+
+/** Search live public sessions. The selected ID is checked independently of the search query. */
+esp_err_t claw_im_catalog_search_public(claw_im_catalog_handle_t handle, const char *channel,
+                                        const char *query, size_t offset, uint32_t selected, claw_im_public_page_t *page);
 
 /**
  * @brief Look up a session catalog entry by its public session ID

@@ -48,7 +48,7 @@ typedef enum { XZ_EXEC, XZ_RUN, XZ_JOBS, XZ_STOP, XZ_METHOD_COUNT } xz_method_t;
 typedef enum { XZ_AGENT, XZ_LUA, XZ_DIRECT, XZ_TASK_KINDS } xz_task_kind_t;
 
 typedef enum {
-    XZ_TASK_RUNNING, XZ_TASK_CANCELLING, XZ_TASK_DONE, XZ_TASK_FAILED, XZ_TASK_TIMEOUT, XZ_TASK_CANCELLED, XZ_TASK_BUSY
+    XZ_TASK_RUNNING, XZ_TASK_CANCELLING, XZ_TASK_DONE, XZ_TASK_FAILED, XZ_TASK_TIMEOUT, XZ_TASK_CANCELLED, XZ_TASK_BUSY, XZ_TASK_UNKNOWN
 } xz_task_phase_t;
 
 typedef struct {
@@ -62,7 +62,7 @@ typedef struct {
     char title[CLAW_XIAOZHI_TITLE_BYTES];
     char script[XZ_TOOL_NAME]; // Registered Lua name, empty for Agent tasks.
     claw_result_handle_t payload;
-    const char *delivery_error; // Static code, independent of the execution phase.
+    const char *delivery_error, *session_error; // Static code, independent of the execution phase.
 } xz_task_result_t;
 
 typedef struct xz_task *xz_task_t;

@@ -32,7 +32,7 @@ struct xz_task {
 
 const char *xz_task_phase_name(xz_task_phase_t phase)
 {
-    static const char *const names[] = {"running", "cancelling", "done", "failed", "timeout", "cancelled", "busy"};
+    static const char *const names[] = {"running", "cancelling", "done", "failed", "timeout", "cancelled", "busy", "unknown"};
     return names[phase];
 }
 
@@ -93,6 +93,9 @@ static void agent_update(void *ctx, const claw_voice_update_t *update)
     xz_task_result_t *result = &job->result;
     result->claw_session_id = update->session_id;
     result->request_id = update->request_id;
+    if (update->session_error) {
+        result->session_error = update->session_error;
+    }
     if (update->title) {
         strlcpy(result->title, update->title, sizeof(result->title));
     }
@@ -103,12 +106,13 @@ static void agent_update(void *ctx, const claw_voice_update_t *update)
         static const xz_task_phase_t phases[] = {
             [CLAW_VOICE_DONE] = XZ_TASK_DONE, [CLAW_VOICE_FAILED] = XZ_TASK_FAILED,
             [CLAW_VOICE_BUSY] = XZ_TASK_BUSY, [CLAW_VOICE_TIMEOUT] = XZ_TASK_TIMEOUT,
-            [CLAW_VOICE_CANCELLED] = XZ_TASK_CANCELLED
+            [CLAW_VOICE_CANCELLED] = XZ_TASK_CANCELLED, [CLAW_VOICE_UNKNOWN] = XZ_TASK_UNKNOWN
         };
         result->phase = phases[update->outcome];
         result->request_id = 0;
         result->payload = claw_result_retain(update->result);
-        if (!result->payload && result->phase != XZ_TASK_CANCELLED) {
+        result->delivery_error = update->delivery_error;
+        if (!result->payload && !result->delivery_error && result->phase != XZ_TASK_CANCELLED) {
             result->delivery_error = XZ_DELIVERY_NO_MEMORY;
         }
         job->active = false;

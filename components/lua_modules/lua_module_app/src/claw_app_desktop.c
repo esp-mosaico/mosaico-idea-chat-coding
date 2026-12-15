@@ -230,6 +230,14 @@ static esp_err_t execute(claw_app_service_handle_t h, const claw_app_desktop_req
     if (!app_registry_id_is_valid(id)) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (!strcmp(action, "command_result")) {
+        const char *command_id = string(args, "command_id");
+        if (count != 3 || !command_id || strlen(command_id) != CLAW_APP_COMMAND_ID_SIZE - 1) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        // The original instance may have stopped or been uninstalled.
+        return app_desktop_command_result(h, request, id, command_id, result);
+    }
     if (!strcmp(action, "open") || !strcmp(action, "invoke")) {
         return launch(h, request, id, args, !strcmp(action, "invoke"), body, result);
     }
@@ -265,6 +273,7 @@ static const char *error_code(esp_err_t err)
     case CLAW_LUA_ERR_BUSY: return "busy";
     case APP_DESKTOP_OFFLINE: return "not_running";
     case APP_DESKTOP_EXITED: return "app_exited";
+    case APP_DESKTOP_NO_RECEIPT: return "command_not_found";
     case APP_DESKTOP_UNKNOWN: return "unknown";
     case APP_DESKTOP_UNDELIVERED: return "not_delivered";
     default: return esp_err_to_name(err);

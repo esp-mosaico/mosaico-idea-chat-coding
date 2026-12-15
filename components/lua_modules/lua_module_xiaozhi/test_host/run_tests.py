@@ -51,14 +51,15 @@ def main():
                     COMPONENTS / 'foundation/claw_utils/src/claw_json.c', COMPONENTS / 'foundation/claw_utils/src/claw_paths.c',
                     COMPONENTS / 'foundation/claw_hw_registry/src/claw_hw_registry.c',
                     HOST / 'host_platform.c', HOST / 'host_sync.c', CJSON / 'cJSON.c',
-                    EDGE / 'app_voice.c', HERE / 'test_tools.c', HERE / 'test_worker.c']
+                    EDGE / 'app_voice.c', HERE / 'voice_agent_fixture.c', HERE / 'test_tools.c', HERE / 'test_worker.c']
         flags = ['-std=gnu11', '-D_GNU_SOURCE', '-DLUA_32BITS=1', '-g', '-Wall', '-Wextra', '-Werror',
                  '-DCONFIG_APP_XIAOZHI=1', '-DCONFIG_APP_XIAOZHI_WAKE_WORD=1', '-DCONFIG_XIAOZHI_SCRIPT_INDEX_BYTES=131072',
                  '-DCONFIG_CLAW_LUA_NATIVE_RESERVE_BYTES=65536',
                  '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-ffunction-sections',
                  '-include', str(HOST / 'host_compat.h'), '-include', str(HERE / 'host.h')]
         subprocess.run([os.environ.get('CC', 'cc'), *flags, *('-I' + str(p) for p in includes), *map(str, sources),
-                        '-Wl,--gc-sections', '-Wl,--wrap=write', '-Wl,--wrap=fopen', '-pthread', '-lm', '-ldl', '-o', str(binary)], check=True)
+                        '-Wl,--gc-sections', '-Wl,--wrap=write', '-Wl,--wrap=fopen', '-Wl,--wrap=claw_lua_ipc_send_typed',
+                        '-Wl,--wrap=claw_app_service_receive_command', '-pthread', '-lm', '-ldl', '-o', str(binary)], check=True)
         subprocess.run([str(binary), directory], timeout=30, check=True)
 
 

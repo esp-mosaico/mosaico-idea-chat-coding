@@ -70,6 +70,9 @@ typedef struct {
     const claw_event_t *event; /*!< Borrowed request and its JSON arguments */
     const claw_execution_context_t *execution; /*!< Trusted caller and absolute deadline */
     bool (*stop_requested)(void *ctx); /*!< Cooperative cancellation or elapsed deadline */
+    // Optional deadline receipt for an admitted side effect. The responder can transfer
+    // one CLAW_RESULT_ERROR here before complete. Late business values are always discarded.
+    claw_result_handle_t *timeout_reply;
     void (*complete)(void *ctx, esp_err_t err, claw_result_handle_t result); /*!< One terminal value or error */
     void *ctx; /*!< Private argument to both callbacks */
 } claw_router_native_request_t;

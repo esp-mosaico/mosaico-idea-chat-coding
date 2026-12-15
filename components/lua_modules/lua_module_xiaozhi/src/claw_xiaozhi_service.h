@@ -17,13 +17,14 @@ typedef struct claw_xiaozhi_service *claw_xiaozhi_handle_t;
 
 /** A transport delivers ordered progress and exactly one terminal notification. */
 typedef enum {
-    CLAW_VOICE_PROGRESS, CLAW_VOICE_DONE, CLAW_VOICE_FAILED, CLAW_VOICE_BUSY, CLAW_VOICE_TIMEOUT, CLAW_VOICE_CANCELLED
+    CLAW_VOICE_PROGRESS, CLAW_VOICE_DONE, CLAW_VOICE_FAILED, CLAW_VOICE_BUSY, CLAW_VOICE_TIMEOUT, CLAW_VOICE_CANCELLED, CLAW_VOICE_UNKNOWN
 } claw_voice_outcome_t;
 
 typedef struct {
     claw_voice_outcome_t outcome;
     uint32_t session_id, request_id;
     const char *title, *approval_tool;
+    const char *delivery_error, *session_error; /*!< Static codes independent of the turn outcome */
     claw_result_handle_t result; /*!< Borrowed until the notification returns */
 } claw_voice_update_t;
 
@@ -92,6 +93,7 @@ typedef struct {
     const char *tool_phase;
     uint32_t background_task;
     const char *task_phase;
+    const char *task_delivery_error; /*!< Static transport error independent of task_phase */
 } claw_xiaozhi_update_t;
 
 /** Reader-owned buffers. The result is retained for an already completed task. */

@@ -6,8 +6,6 @@
 #include "claw_im_public_sessions.h"
 #include <string.h>
 
-#define PUBLIC_SESSION_PAGE_SIZE 4
-
 static const char *field(const cJSON *object, const char *key)
 {
     return cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(object, key));
@@ -17,8 +15,7 @@ static const char *field(const cJSON *object, const char *key)
 // Do not expose chat addresses, public Web tokens or transcript data in a list.
 static bool visible(const claw_im_public_sessions_t *s, const claw_im_session_info_t *info)
 {
-    return !info->agent_id && info->channel[0] &&
-           (info->title[0] || !strcmp(info->channel, s->channel)) &&
+    return claw_im_catalog_public_metadata(info, s->channel) &&
            !agent_host_session_is_private(s->agent, info->session_id);
 }
 
@@ -44,26 +41,64 @@ static esp_err_t create_selected(const claw_im_public_sessions_t *s, const char 
     return err;
 }
 
-esp_err_t claw_im_public_session_prepare(const claw_im_public_sessions_t *s, uint32_t target, const char *prompt, claw_im_session_info_t *info)
+static esp_err_t discard_reservation(const claw_im_public_sessions_t *s, uint32_t id)
 {
-    if (!s || !prompt || !info) {
+    const claw_execution_context_t ctx = {.source = CLAW_EXECUTION_SERVICE, .principal = s->channel};
+    esp_err_t err = agent_host_session_discard_unused(s->agent, &ctx, id);
+    return err == AGENT_HOST_ERR_BUSY || err == ESP_ERR_NOT_FOUND ? ESP_OK : err;
+}
+
+esp_err_t claw_im_public_session_prepare(const claw_im_public_sessions_t *s, uint32_t target, claw_im_public_input_t *input)
+{
+    if (!s || !input) {
         return ESP_ERR_INVALID_ARG;
     }
-    uint32_t id = target;
-    esp_err_t err = id ? ESP_OK : claw_im_session_get_selected(s->sessions, s->channel, s->chat, &id);
+    memset(input, 0, sizeof(*input));
+    const claw_execution_context_t ctx = {.source = CLAW_EXECUTION_SERVICE, .principal = s->channel};
+    esp_err_t err = target ? ESP_OK : claw_im_session_get_selected(s->sessions, s->channel, s->chat, &input->previous);
+    uint32_t id = target ? target : input->previous;
     if (err == ESP_OK) {
-        err = lookup(s, id, info);
+        err = lookup(s, id, &input->info);
     }
     if (err == ESP_OK) {
-        const claw_execution_context_t ctx = {.source = CLAW_EXECUTION_SERVICE, .principal = s->channel};
         err = agent_host_session_open(s->agent, &ctx, id);
     }
-    if (!target && err == ESP_ERR_NOT_FOUND) {
-        return create_selected(s, prompt, info);
+    if (target || err != ESP_ERR_NOT_FOUND) {
+        return err;
     }
-    // Catalog note preserves the original source and any existing title.
-    if (err == ESP_OK) {
-        err = claw_im_catalog_note(s->catalog, id, info->channel, info->chat_id, prompt);
+    err = agent_host_session_create(s->agent, &ctx, CLAW_AGENT_SESSION_PERSISTENCE_PERSISTENT, &id);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = agent_host_session_open(s->agent, &ctx, id);
+    if (err != ESP_OK) {
+        esp_err_t cleanup = discard_reservation(s, id);
+        return cleanup != ESP_OK ? cleanup : err;
+    }
+    input->created = true;
+    input->info = (claw_im_session_info_t) {
+        .session_id = id
+    };
+    strlcpy(input->info.channel, s->channel, sizeof(input->info.channel));
+    strlcpy(input->info.chat_id, s->chat, sizeof(input->info.chat_id));
+    return ESP_OK;
+}
+
+esp_err_t claw_im_public_session_finish(const claw_im_public_sessions_t *s, claw_im_public_input_t *input,
+                                        const char *prompt, bool accepted)
+{
+    if (!s || !input || !input->info.session_id || !prompt) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    claw_im_session_info_t *info = &input->info;
+    uint32_t id = info->session_id;
+    if (!accepted) {
+        return input->created ? discard_reservation(s, id) : ESP_OK;
+    }
+    // Once accepted, even a storage failure must preserve the actual conversation.
+    esp_err_t err = claw_im_catalog_note(s->catalog, id, info->channel, info->chat_id, prompt);
+    if (err == ESP_OK && input->created) {
+        err = claw_im_session_select_if_current(s->sessions, s->channel, s->chat, id, input->previous);
     }
     return err == ESP_OK ? lookup(s, id, info) : err;
 }
@@ -93,44 +128,25 @@ static esp_err_t list_sessions(const claw_im_public_sessions_t *s, const char *q
     if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
         return err;
     }
-    cJSON *list = cJSON_AddArrayToObject(result, "sessions");
-    if (!list || !(current ? cJSON_AddNumberToObject(result, "selected_claw_session_id", current) :
-                   cJSON_AddNullToObject(result, "selected_claw_session_id"))) {
-        return ESP_ERR_NO_MEM;
-    }
-    cJSON *page = NULL;
-    err = claw_im_catalog_search(s->catalog, query, cursor, PUBLIC_SESSION_PAGE_SIZE, &page);
+    claw_im_public_page_t page;
+    err = claw_im_catalog_search_public(s->catalog, s->channel, query, cursor, current, &page);
     if (err != ESP_OK) {
         return err;
     }
-    const cJSON *item;
-    cJSON_ArrayForEach(item, cJSON_GetObjectItem(page, "items")) {
-        claw_im_session_info_t info;
-        err = claw_im_catalog_get(s->catalog, field(item, "session"), &info);
-        if (err == ESP_ERR_NOT_FOUND) {
-            err = ESP_OK;
-            continue;
-        }
-        if (err != ESP_OK) {
-            break;
-        }
-        if (!visible(s, &info)) {
-            continue;
-        }
+    cJSON *list = cJSON_AddArrayToObject(result, "sessions");
+    if (!list || !(page.selected ? cJSON_AddNumberToObject(result, "selected_claw_session_id", page.selected) :
+                   cJSON_AddNullToObject(result, "selected_claw_session_id"))) {
+        return ESP_ERR_NO_MEM;
+    }
+    for (size_t i = 0; i < page.count; ++i) {
         cJSON *entry = cJSON_CreateObject();
-        if (!entry || !describe(entry, &info, current) || !cJSON_AddItemToArray(list, entry)) {
+        if (!entry || !describe(entry, &page.entries[i], page.selected) || !cJSON_AddItemToArray(list, entry)) {
             cJSON_Delete(entry);
-            err = ESP_ERR_NO_MEM;
-            break;
+            return ESP_ERR_NO_MEM;
         }
     }
-    bool more = cJSON_IsTrue(cJSON_GetObjectItem(page, "has_more"));
-    if (err == ESP_OK && !(more ? cJSON_AddNumberToObject(result, "next_cursor",
-                                                          cJSON_GetNumberValue(cJSON_GetObjectItem(page, "next_cursor"))) : cJSON_AddNullToObject(result, "next_cursor"))) {
-        err = ESP_ERR_NO_MEM;
-    }
-    cJSON_Delete(page);
-    return err;
+    return (page.more ? cJSON_AddNumberToObject(result, "next_cursor", cursor + page.count) :
+            cJSON_AddNullToObject(result, "next_cursor")) ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 // Check the exact field set for each action, including duplicate JSON keys.

@@ -188,6 +188,9 @@ Trusted native publishers can supply a private fallback script, owner command
 or asynchronous native responder per request. The native service receives a
 pinned request with a deadline and cooperative cancellation. It can decline
 before admission or complete exactly once with an immutable value or error.
+A native responder can supply an error receipt through `timeout_reply` to
+identify an admitted operation after its deadline. Late values are discarded.
+Cancellation and shutdown suppress the recovery receipt.
 A busy service returning `ESP_ERR_NOT_FINISHED` has accepted no work. The
 Router retries admission without repeating earlier rule actions. An explicit reply, drop or consuming match suppresses it.
 Independent bound requests may overlap. The publisher polls selected native

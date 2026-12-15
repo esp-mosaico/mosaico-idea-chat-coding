@@ -54,7 +54,7 @@ A desktop App may opt individual commands into voice control in `launcher.json`.
 {"commands":{"set_volume":{"allow_voice":true,"auto_start":true,"description":"Set playback volume","parameters":{"volume":{"type":"integer","required":true}}}}}
 ```
 
-Only explicitly enabled commands appear in `desktop_apps` discovery. Read `app.receive_command()` in the root job, enforce business constraints such as the volume range, then call `app.reply(message.command_id, value)`. The voice request waits for that value. An App that exits before consuming a command returns `not_delivered`. Exiting after receipt without replying returns `unknown`. A timeout can leave side effects. Check state before repeating an operation. The independent App and native rule allowlists still apply to their own senders.
+Only explicitly enabled commands appear in `desktop_apps` discovery. Read `app.receive_command()` in the root job, enforce business constraints such as the volume range, then call `app.reply(message.command_id, value)`. The voice request waits for that value. An App that exits before consuming a command returns `not_delivered`. Exiting after receipt without replying returns `unknown`. On timeout the original voice conversation can query `desktop_apps` with `action="command_result"`, `app_id` and the returned `command_id`. An unclaimed command expires at the voice deadline. For a command already received, `app.reply` can still deliver one value within 30 seconds of admission. Check state before repeating an operation. The independent App and native rule allowlists still apply to their own senders.
 
 ## MCP App development
 

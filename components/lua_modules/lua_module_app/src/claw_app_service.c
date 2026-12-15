@@ -47,12 +47,12 @@ typedef struct command_reply_t {
     struct command_reply_t *next;
     claw_app_command_id_t id;
     claw_lua_job_id_t sender, target;
-    char *principal;
+    char *principal, *voice_app;
     claw_result_handle_t result;
     SemaphoreHandle_t waiter; // A desktop caller pins the record while awaiting the App.
     uint64_t session;
-    int64_t expires;
-    bool received, closed;
+    int64_t expires, receive_until;
+    bool received, closed, inline_reply;
 } command_reply_t;
 struct claw_app_service_t {
     claw_lua_runtime_handle_t runtime;
@@ -92,6 +92,7 @@ static bool instance_owned(const app_instance_t *instance, const claw_execution_
 static void reply_free(command_reply_t *reply)
 {
     free(reply->principal);
+    free(reply->voice_app);
     claw_result_release(reply->result);
     free(reply);
 }
@@ -605,11 +606,21 @@ static esp_err_t reserve_reply(claw_app_service_handle_t h, const claw_app_comma
                                app_instance_t *target, command_reply_t **out)
 {
     unsigned count = 0;
-    for (command_reply_t *r = h->replies; r; r = r->next) {
-        count++;
+    command_reply_t **delivered = NULL;
+    for (command_reply_t **link = &h->replies; *link; link = &(*link)->next) {
+        ++count;
+        if ((*link)->inline_reply) {
+            delivered = link;
+        }
     }
-    if (count >= APP_REPLY_LIMIT || h->next_id == UINT64_MAX) {
+    if (h->next_id == UINT64_MAX || (count >= APP_REPLY_LIMIT && !delivered)) {
         return CLAW_LUA_ERR_BUSY;
+    }
+    // An inline value can be reclaimed before any pending or unresolved receipt.
+    if (count >= APP_REPLY_LIMIT) {
+        command_reply_t *old = *delivered;
+        *delivered = old->next;
+        reply_free(old);
     }
     command_reply_t *r = calloc(1, sizeof(*r));
     if (!r) {
@@ -628,6 +639,7 @@ static esp_err_t reserve_reply(claw_app_service_handle_t h, const claw_app_comma
     memcpy(r->target, target->job, sizeof(r->target));
     snprintf(r->id, sizeof(r->id), "%016" PRIx64, ++h->next_id);
     r->expires = esp_timer_get_time() + APP_REPLY_TIMEOUT_US;
+    r->receive_until = r->expires;
     *out = r;
     return ESP_OK;
 }
@@ -659,6 +671,19 @@ static esp_err_t send_command(claw_app_service_handle_t h, const claw_app_comman
     }
     if (err == ESP_OK && reply_id) {
         err = reserve_reply(h, source, target, &r);
+        if (r && voice_job) {
+            r->voice_app = strdup(id);
+            if (!r->voice_app) {
+                err = ESP_ERR_NO_MEM;
+            }
+            int64_t deadline = source->host->deadline_us;
+            if (deadline && deadline < r->receive_until) {
+                r->receive_until = deadline;
+            }
+            if (esp_timer_get_time() >= r->receive_until) {
+                err = ESP_ERR_TIMEOUT;
+            }
+        }
     }
     if (err == ESP_OK) {
         // Identifiers are validated ASCII. Payload is one encoded value from a trusted binding.
@@ -707,7 +732,7 @@ esp_err_t claw_app_service_receive_command(claw_app_service_handle_t h, claw_lua
     esp_err_t err = claw_lua_ipc_recv_typed(endpoint, &command_type, buffer, capacity, length);
     if (err == ESP_OK && buffer[0]) {
         command_reply_t *r = find_reply(h, buffer);
-        if (!r || esp_timer_get_time() >= r->expires) {
+        if (!r || r->closed || esp_timer_get_time() >= r->receive_until) {
             err = ESP_ERR_TIMEOUT;
         } else {
             r->received = true;
@@ -746,6 +771,18 @@ esp_err_t claw_app_service_reply(claw_app_service_handle_t h, const char *instan
     return err;
 }
 
+static const char *reply_status(const command_reply_t *r)
+{
+    if (r->result) {
+        return "replied";
+    }
+    if (r->voice_app && !r->waiter) {
+        return r->received ? "unknown" : "not_delivered";
+    }
+    return !r->closed && esp_timer_get_time() < r->expires ? "pending" :
+           r->received ? "unknown" : "not_delivered";
+}
+
 esp_err_t claw_app_service_command_result(claw_app_service_handle_t h, const claw_app_command_source_t *source,
                                           const char *id, char **out)
 {
@@ -756,14 +793,13 @@ esp_err_t claw_app_service_command_result(claw_app_service_handle_t h, const cla
     xSemaphoreTake(h->commands_lock, portMAX_DELAY);
     prune(h);
     command_reply_t *r = find_reply(h, id);
-    bool authorized = r && !r->waiter && (source->instance ? !strcmp(r->sender, source->instance) :
-                                          r->principal && source->host && (source->host->source == CLAW_EXECUTION_CONSOLE ||
-                                                                           (source->host->source == CLAW_EXECUTION_ROUTER && source->host->session_id == r->session &&
-                                                                            source->host->principal && !strcmp(r->principal, source->host->principal))));
+    bool authorized = r && !r->voice_app && !r->waiter && (source->instance ? !strcmp(r->sender, source->instance) :
+                                                           r->principal && source->host && (source->host->source == CLAW_EXECUTION_CONSOLE ||
+                                                                                            (source->host->source == CLAW_EXECUTION_ROUTER && source->host->session_id == r->session &&
+                                                                                             source->host->principal && !strcmp(r->principal, source->host->principal))));
     esp_err_t err = ESP_ERR_NOT_FOUND;
     if (authorized) {
-        const char *status = r->result ? "replied" : !r->closed && esp_timer_get_time() < r->expires ?
-                             "pending" : r->received ? "unknown" : "not_delivered";
+        const char *status = reply_status(r);
         err = asprintf(out, "{\"status\":\"%s\"%s%s}", status, r->result ? ",\"value\":" : "", r->result ? claw_result_data(r->result) : "") < 0 ?
               ESP_ERR_NO_MEM : ESP_OK;
     }
@@ -820,6 +856,35 @@ esp_err_t app_desktop_state(claw_app_service_handle_t h, const char *id, const c
 #define APP_DESKTOP_STACK_BYTES (12 * 1024)
 #define APP_DESKTOP_PRIORITY 4
 
+// Receipt fields are validated identifiers or internal constants. The App's
+// JSON is included only in a successful query by the originating conversation.
+static claw_result_handle_t voice_receipt(const command_reply_t *r, const char *error)
+{
+    const char *status = error ? (r->received ? "unknown" : "not_delivered") : reply_status(r);
+    char *json = NULL;
+    int n = asprintf(&json, "{\"app_id\":\"%s\",\"command_id\":\"%s\",\"status\":\"%s\"%s%s%s%s%s}",
+                     r->voice_app, r->id, status, error ? ",\"delivery_error\":\"" : "", error ? error : "", error ? "\"" : "",
+                     !error && r->result ? ",\"value\":" : "", !error && r->result ? claw_result_data(r->result) : "");
+    return n < 0 ? NULL : claw_result_take(error ? CLAW_RESULT_ERROR : CLAW_RESULT_VALUE, json);
+}
+
+esp_err_t app_desktop_command_result(claw_app_service_handle_t h, const claw_app_desktop_request_t *request,
+                                     const char *app_id, const char *id, claw_result_handle_t *result)
+{
+    xSemaphoreTake(h->commands_lock, portMAX_DELAY);
+    prune(h);
+    const command_reply_t *r = find_reply(h, id);
+    const claw_execution_context_t *caller = request->execution;
+    esp_err_t err = APP_DESKTOP_NO_RECEIPT;
+    if (r && r->voice_app && !r->waiter && !strcmp(r->voice_app, app_id) &&
+            r->session == caller->session_id && !strcmp(r->principal, caller->principal)) {
+        *result = voice_receipt(r, NULL);
+        err = *result ? ESP_OK : ESP_ERR_NO_MEM;
+    }
+    xSemaphoreGive(h->commands_lock);
+    return err;
+}
+
 esp_err_t app_desktop_invoke(claw_app_service_handle_t h, const char *id, const char *job,
                              const app_desktop_launch_t *launch, const char *payload, claw_result_handle_t *result)
 {
@@ -838,20 +903,28 @@ esp_err_t app_desktop_invoke(claw_app_service_handle_t h, const char *id, const 
             bool stop = request->stop_requested(request->ctx);
             xSemaphoreTake(h->commands_lock, portMAX_DELAY);
             prune(h);
-            command_reply_t **link = &h->replies;
-            while (*link && (*link)->waiter != waiter) {
-                link = &(*link)->next;
-            }
-            command_reply_t *r = *link;
-            if (r && !stop && !r->result && !r->closed && esp_timer_get_time() < r->expires) {
+            command_reply_t *r = find_reply(h, command_id);
+            if (r && !stop && !r->result && !r->closed && esp_timer_get_time() < r->receive_until) {
                 xSemaphoreGive(h->commands_lock);
                 continue;
             }
             if (r) {
-                *link = r->next;
-                *result = claw_result_retain(r->result);
-                err = *result ? ESP_OK : r->received ? APP_DESKTOP_UNKNOWN : APP_DESKTOP_UNDELIVERED;
-                reply_free(r);
+                // Withdraw an unconsumed message. An App that already received
+                // it may still reply until the ordinary App reply deadline.
+                r->waiter = NULL;
+                r->closed |= !r->received;
+                if (request->timeout_reply) {
+                    *request->timeout_reply = voice_receipt(r, "timeout");
+                }
+                if (stop || esp_timer_get_time() >= r->receive_until) {
+                    err = ESP_ERR_TIMEOUT;
+                } else if (r->result) {
+                    r->inline_reply = true;
+                    *result = claw_result_retain(r->result);
+                } else {
+                    err = r->received ? APP_DESKTOP_UNKNOWN : APP_DESKTOP_UNDELIVERED;
+                    *result = voice_receipt(r, "app_exited");
+                }
             } else {
                 err = ESP_ERR_NOT_FOUND;
             }

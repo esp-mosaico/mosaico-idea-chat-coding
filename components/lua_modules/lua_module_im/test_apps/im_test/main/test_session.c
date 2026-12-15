@@ -276,6 +276,11 @@ TEST_CASE("bindings keep failed commits pending, replace stale ids and return co
     TEST_ASSERT_NOT_EQUAL(BINDINGS_STALE_ID, selected);
     s_agent.live[BINDINGS_STALE_ID].live = true;
     s_agent.live[BINDINGS_STALE_ID].owner = 1;
+    // An automatic first-use reservation cannot replace an intervening user selection.
+    uint32_t chosen = selected;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_session_select_if_current(first, "web", "same-chat", BINDINGS_STALE_ID, 0));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_session_get_selected(first, "web", "same-chat", &selected));
+    TEST_ASSERT_EQUAL(chosen, selected);
     im_test_fail_nvs_commit(true);
     TEST_ASSERT_EQUAL(ESP_FAIL, claw_im_session_select(first, "web", "same-chat", BINDINGS_STALE_ID));
     TEST_ASSERT_EQUAL(ESP_FAIL, claw_im_session_get_selected(first, "web", "same-chat", &selected));

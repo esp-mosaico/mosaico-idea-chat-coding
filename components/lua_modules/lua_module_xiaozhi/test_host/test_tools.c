@@ -14,7 +14,7 @@
 #include "lua_module_xiaozhi.h"
 #include "xiaozhi_internal.h"
 #include "xz_script_private.h"
-#include "app_voice.h"
+#include "voice_agent_fixture.h"
 #include <pthread.h>
 #include "xiaozhi_quiet.h"
 
@@ -50,7 +50,35 @@ FILE *__wrap_fopen(const char *path, const char *mode)
     return __real_fopen(path, mode);
 }
 
-void host_advance_time(int64_t us);
+// Advance past the native deadline on either side of the inbox handoff.
+// The sender still owns the commands lock at the first injection point.
+static atomic_bool expire_inbox, hold_consumed;
+#define DESKTOP_LATE_US (11LL * 1000000)
+esp_err_t __real_claw_lua_ipc_send_typed(claw_lua_ipc_handle_t e, const void *type, const void *data, size_t len);
+esp_err_t __wrap_claw_lua_ipc_send_typed(claw_lua_ipc_handle_t e, const void *type, const void *data, size_t len)
+{
+    esp_err_t err = __real_claw_lua_ipc_send_typed(e, type, data, len);
+    if (err == ESP_OK && atomic_exchange(&expire_inbox, false)) {
+        host_advance_time(DESKTOP_LATE_US);
+    }
+    return err;
+}
+
+esp_err_t __real_claw_app_service_receive_command(claw_app_service_handle_t h, claw_lua_ipc_handle_t e,
+                                                  char *buffer, size_t cap, size_t *len);
+esp_err_t __wrap_claw_app_service_receive_command(claw_app_service_handle_t h, claw_lua_ipc_handle_t e,
+                                                  char *buffer, size_t cap, size_t *len)
+{
+    esp_err_t err = __real_claw_app_service_receive_command(h, e, buffer, cap, len);
+    if (err == ESP_OK && atomic_load(&hold_consumed)) {
+        host_advance_time(DESKTOP_LATE_US);
+        while (atomic_load(&hold_consumed)) {
+            usleep(1000);
+        }
+    }
+    return err;
+}
+
 void test_voice_worker(claw_xiaozhi_handle_t s, xz_transport_t net);
 
 struct xz_transport {
@@ -72,214 +100,6 @@ esp_err_t xz_transport_json(xz_transport_t net, const cJSON *root)
     net->reply = cJSON_Parse(wire);
     cJSON_free(wire);
     assert(net->reply);
-    return ESP_OK;
-}
-
-// Real IM catalog and gateway with an in-memory Agent and a single chat binding.
-struct agent_host_t {
-    app_voice_handle_t voice;
-    claw_im_gateway_handle_t gateway;
-    atomic_uint workers;
-    atomic_bool wait;
-    atomic_uint created, deleted, private_id, submitted, cancelled;
-};
-
-struct claw_im_session_t {
-    atomic_uint selected;
-};
-
-esp_err_t claw_im_session_get_selected(claw_im_session_handle_t h, const char *channel, const char *chat, uint32_t *id)
-{
-    assert(!strcmp(channel, "xiaozhi") && !strcmp(chat, "voice"));
-    *id = h->selected;
-    return *id ? ESP_OK : ESP_ERR_NOT_FOUND;
-}
-
-esp_err_t claw_im_session_select(claw_im_session_handle_t h, const char *channel, const char *chat, uint32_t id)
-{
-    assert(!strcmp(channel, "xiaozhi") && !strcmp(chat, "voice"));
-    h->selected = id;
-    return ESP_OK;
-}
-
-esp_err_t agent_host_session_create(agent_host_handle_t host, const claw_execution_context_t *ctx,
-                                    claw_agent_session_persistence_t persistence, uint32_t *out)
-{
-    assert(host && ctx && persistence == CLAW_AGENT_SESSION_PERSISTENCE_PERSISTENT);
-    *out = ++host->created;
-    return ESP_OK;
-}
-
-esp_err_t agent_host_session_open(agent_host_handle_t host, const claw_execution_context_t *ctx, uint32_t id)
-{
-    assert(host && ctx && id);
-    return id > host->created || id == host->deleted ? ESP_ERR_NOT_FOUND : ESP_OK;
-}
-
-esp_err_t agent_host_session_delete(agent_host_handle_t host, const claw_execution_context_t *ctx, uint32_t id)
-{
-    assert(host && ctx && id);
-    host->deleted = id;
-    return ESP_OK;
-}
-
-esp_err_t agent_host_session_list(agent_host_handle_t host, const claw_execution_context_t *ctx,
-                                  uint32_t *ids, size_t capacity, size_t *count)
-{
-    assert(ctx);
-    *count = 0;
-    for (uint32_t id = 1; id <= host->created; ++id) {
-        if (id != host->deleted) {
-            if (*count < capacity) {
-                ids[*count] = id;
-            }
-            ++*count;
-        }
-    }
-    return *count > capacity ? ESP_ERR_INVALID_SIZE : ESP_OK;
-}
-
-bool agent_host_session_is_private(agent_host_handle_t host, uint32_t id)
-{
-    return id == host->private_id;
-}
-
-esp_err_t agent_host_session_cancel_exclusive(agent_host_handle_t host, const claw_execution_context_t *ctx, uint32_t id)
-{
-    assert(!strcmp(ctx->channel, "xiaozhi") && *ctx->correlation_id);
-    host->cancelled = id;
-    return ESP_OK;
-}
-
-static void completed(esp_err_t err, void *ctx)
-{
-    (void)err;
-    (void)ctx;
-}
-
-static esp_err_t inbound(const claw_im_gateway_inbound_event_t *msg, void *arg)
-{
-    struct agent_host_t *host = arg;
-    assert(msg->session_id && !strcmp(msg->source, "xiaozhi"));
-    const claw_execution_context_t ctx = {
-        .source = CLAW_EXECUTION_ROUTER, .session_id = msg->session_id, .channel = msg->channel,
-        .chat_id = msg->chat_id, .correlation_id = msg->message_id
-    };
-    const agent_host_input_control_t control = {.complete = completed};
-    esp_err_t err;
-    do {
-        err = app_voice_input(host->voice, &ctx, msg->text, &control);
-    } while (err == ESP_ERR_NOT_FINISHED);
-    return err;
-}
-
-static esp_err_t emit_turn(agent_host_handle_t host, const claw_execution_context_t *ctx,
-                           uint32_t id, const char *text)
-{
-    if (!strcmp(text, "busy")) {
-        return ESP_ERR_NOT_FINISHED;
-    }
-    host->submitted = id;
-    claw_agent_event_t event = {.kind = CLAW_AGENT_EVENT_KIND_TURN_STARTED};
-    event.data.turn_started.origin = CLAW_AGENT_TURN_ORIGIN_USER;
-    agent_host_reply_route_t route = {0};
-    strcpy(route.channel, ctx->channel);
-    strcpy(route.chat_id, ctx->chat_id);
-    strlcpy(route.correlation_id, ctx->correlation_id, sizeof(route.correlation_id));
-    agent_host_event_t e = {.event = &event, .route = &route, .text = text, .session_id = id, .turn_id = 1};
-    app_voice_event(host->voice, &e, NULL);
-    if (!strcmp(text, "approve")) {
-        event.kind = CLAW_AGENT_EVENT_KIND_INPUT_REQUESTED;
-        event.data.input_requested.tool_call.name = "privileged";
-        e.request_id = 7;
-        assert(app_voice_event(host->voice, &e, NULL));
-        return ESP_OK;
-    }
-    if (atomic_load(&host->wait)) {
-        host_advance_time(XZ_AGENT_INLINE_MS * 1000LL);
-        while (atomic_load(&host->wait)) {
-            usleep(1000);
-        }
-    }
-    if (!strcmp(text, "fail")) {
-        return ESP_FAIL;
-    }
-    if (!strcmp(text, "timeout")) {
-        host_advance_time(301LL * 1000000);
-        return ESP_OK;
-    }
-    if (!strcmp(text, "cancel me")) {
-        return ESP_OK;
-    }
-    event.kind = CLAW_AGENT_EVENT_KIND_OUTPUT_END;
-    if (!strcmp(text, "drop")) {
-        app_voice_event(host->voice, &e, "dropped");
-        claw_event_t dropped = {.session_id = id, .event_id = "dropped", .source = "agent"};
-        strcpy(dropped.correlation_id, ctx->correlation_id);
-        app_voice_route_finished(host->voice, &dropped, ESP_OK);
-        event.kind = CLAW_AGENT_EVENT_KIND_TURN_ENDED;
-        app_voice_event(host->voice, &e, NULL);
-        return ESP_OK;
-    }
-    app_voice_event(host->voice, &e, "earlier");
-    app_voice_event(host->voice, &e, ctx->correlation_id);
-    claw_im_gateway_message_t msg = {
-        .session_id = id, .channel = ctx->channel, .chat_id = ctx->chat_id, .message = text, .message_id = "earlier"
-    };
-    assert(claw_im_gateway_send_message(host->gateway, &msg) == ESP_ERR_NOT_FOUND);
-    msg.message_id = ctx->correlation_id;
-    event.kind = CLAW_AGENT_EVENT_KIND_TURN_ENDED;
-    if (id % 2) {
-        app_voice_event(host->voice, &e, NULL);
-    }
-    assert(claw_im_gateway_send_message(host->gateway, &msg) == ESP_OK);
-    if (!(id % 2)) {
-        app_voice_event(host->voice, &e, NULL);
-    }
-    return ESP_OK;
-}
-
-typedef struct {
-    agent_host_handle_t host;
-    uint32_t id;
-    char *text;
-    char correlation[96];
-    agent_host_input_control_t control;
-} turn_fixture_t;
-
-static void *fixture_stream(void *arg)
-{
-    turn_fixture_t *work = arg;
-    const claw_execution_context_t ctx = {
-        .channel = "xiaozhi", .chat_id = "voice", .correlation_id = work->correlation
-    };
-    esp_err_t err = emit_turn(work->host, &ctx, work->id, work->text);
-    work->control.complete(err, work->control.complete_ctx);
-    atomic_fetch_sub(&work->host->workers, 1);
-    free(work->text);
-    free(work);
-    return NULL;
-}
-
-esp_err_t agent_host_session_input_async(agent_host_handle_t host, const claw_execution_context_t *ctx,
-                                         uint32_t id, uint32_t request, const char *text,
-                                         const agent_host_input_control_t *control)
-{
-    assert(!request && control->exclusive);
-    if (!strcmp(text, "busy")) {
-        return AGENT_HOST_ERR_BUSY;
-    }
-    turn_fixture_t *work = calloc(1, sizeof(*work));
-    assert(work);
-    work->text = strdup(text);
-    work->host = host;
-    work->control = *control;
-    work->id = id;
-    strlcpy(work->correlation, ctx->correlation_id, sizeof(work->correlation));
-    atomic_fetch_add(&host->workers, 1);
-    pthread_t thread;
-    assert(!pthread_create(&thread, NULL, fixture_stream, work));
-    assert(!pthread_detach(thread));
     return ESP_OK;
 }
 
@@ -1022,7 +842,15 @@ static void session_flow(claw_xiaozhi_handle_t s, xz_transport_t net)
     assert(!strstr(answer(call(t, net, 15, XZ_AGENT_SESSIONS, "{\"action\":\"list\"}")), "行程"));
     assert(net->bridge.agent->submitted == 3 && net->bridge.sessions->selected == 1);
     check_failed(call(t, net, 16, XZ_ASK_AGENT, "{\"text\":\"busy\"}"), "busy");
-    check_failed(call(t, net, 17, XZ_ASK_AGENT, "{\"text\":\"drop\"}"), "failed");
+    rpc = call(t, net, 17, XZ_ASK_AGENT, "{\"text\":\"drop\"}");
+    receipt(rpc, "done");
+    assert(strstr(answer(rpc), "not_delivered"));
+    rpc = call(t, net, 170, XZ_ASK_AGENT, "{\"text\":\"oversize\"}");
+    receipt(rpc, "done");
+    assert(strstr(answer(rpc), "result_too_large") && !strstr(answer(rpc), "execution_error"));
+    rpc = call(t, net, 171, XZ_ASK_AGENT, "{\"text\":\"aggregation failure\"}");
+    receipt(rpc, "done");
+    assert(strstr(answer(rpc), "no_memory") && !strstr(answer(rpc), "execution_error"));
     rpc = call(t, net, 18, XZ_ASK_AGENT, "{\"text\":\"approve\"}");
     task = receipt(rpc, "needs_approval");
     assert(strstr(answer(rpc), "privileged"));
@@ -1033,6 +861,31 @@ static void session_flow(claw_xiaozhi_handle_t s, xz_transport_t net)
     receipt(call(t, net, 21, XZ_CANCEL_AGENT, args), "cancelling");
     wait_task(s, XZ_AGENT, task, XZ_TASK_CANCELLED);
     assert(!net->bridge.agent->deleted && net->bridge.agent->cancelled == 1);
+
+    // An interrupt with a lost route cannot prove cancellation.
+    atomic_store(&net->bridge.agent->lose_cancel, true);
+    task = receipt(call(t, net, 201, XZ_ASK_AGENT, "{\"text\":\"approve\"}"), "needs_approval");
+    snprintf(args, sizeof(args), "{\"task_id\":%d}", task);
+    receipt(call(t, net, 202, XZ_CANCEL_AGENT, args), "cancelling");
+    wait_task(s, XZ_AGENT, task, XZ_TASK_UNKNOWN);
+    check_failed(call(t, net, 203, XZ_GET_AGENT, args), "unknown");
+    atomic_store(&net->bridge.agent->lose_cancel, false);
+
+    // The original turn can finish while an accepted interrupt is still pending.
+    atomic_store(&net->bridge.agent->wait, true);
+    atomic_store(&net->bridge.agent->delay_cancel, true);
+    net->bridge.agent->cancelled = 0;
+    task = receipt(call(t, net, 204, XZ_ASK_AGENT, "{\"text\":\"completed first\"}"), "running");
+    snprintf(args, sizeof(args), "{\"task_id\":%d}", task);
+    receipt(call(t, net, 205, XZ_CANCEL_AGENT, args), "cancelling");
+    while (!net->bridge.agent->cancelled) {
+        usleep(1000);
+    }
+    receipt(call(t, net, 206, XZ_GET_AGENT, args), "cancelling");
+    atomic_store(&net->bridge.agent->wait, false);
+    wait_task(s, XZ_AGENT, task, XZ_TASK_DONE);
+    assert(strstr(answer(call(t, net, 207, XZ_GET_AGENT, args)), "completed first"));
+    atomic_store(&net->bridge.agent->delay_cancel, false);
     assert(claw_im_catalog_delete_session(net->bridge.catalog, first.id) == ESP_OK);
     check_failed(call(t, net, 22, XZ_ASK_AGENT, "{\"text\":\"gone\",\"claw_session_id\":1}"), "failed");
     check_session(call(t, net, 23, XZ_ASK_AGENT, "{\"text\":\"新话题\"}"), 4, "新话题");
@@ -1058,6 +911,24 @@ static void session_flow(claw_xiaozhi_handle_t s, xz_transport_t net)
     assert(cJSON_GetArraySize(member(page, "sessions")) == 1 && cJSON_IsNull(member(page, "next_cursor")));
     assert(member(cJSON_GetArrayItem(member(page, "sessions"), 0), "claw_session_id")->valueint == 5);
     cJSON_Delete(page);
+    net->bridge.agent->private_id = 9;
+    page = cJSON_Parse(answer(call(t, net, 42, XZ_AGENT_SESSIONS, "{\"action\":\"list\",\"query\":\"日程\"}")));
+    assert(cJSON_IsNull(member(page, "selected_claw_session_id")));
+    assert(cJSON_GetArraySize(member(page, "sessions")) == 4 && cJSON_IsNull(member(page, "next_cursor")));
+    assert(member(cJSON_GetArrayItem(member(page, "sessions"), 0), "claw_session_id")->valueint == 8);
+    cJSON_Delete(page);
+    net->bridge.agent->private_id = 2;
+    net->bridge.sessions->selected = 0;
+    const char *rejected[] = {
+        "{\"text\":\"reject ingress\"}", "{\"text\":\"reject actor\"}", "{\"text\":\"busy\"}", "{\"text\":\"consume ingress\"}"
+    };
+    for (size_t n = 0; n < sizeof(rejected) / sizeof(rejected[0]); ++n) {
+        rpc = call(t, net, 43 + (int)n, XZ_ASK_AGENT, rejected[n]);
+        check_failed(rpc, n == 2 ? "busy" : "failed");
+        uint32_t created = net->bridge.agent->created;
+        assert(net->bridge.agent->deleted == created && !net->bridge.sessions->selected);
+        assert(claw_im_catalog_get_by_session_id(net->bridge.catalog, created, &web) == ESP_ERR_NOT_FOUND);
+    }
     xz_tools_close(t);
     s->running = false;
 }
@@ -1096,8 +967,25 @@ static esp_err_t desktop(void *ctx, const claw_router_native_request_t *request)
     return claw_app_service_desktop_async(host->apps, &(claw_app_desktop_request_t) {
         .arguments = request->event->payload_json, .execution = request->execution,
         .stop_requested = request->stop_requested, .complete = request->complete, .ctx = request->ctx,
+        .timeout_reply = request->timeout_reply,
         .opened = opened, .opened_ctx = host
     });
+}
+
+static void timeout_query(xz_tools_t t, xz_transport_t net, const char *name, const char *invoke,
+                          int rpc_id, const char *status, char *query, size_t capacity)
+{
+    const cJSON *failed = member(call(t, net, rpc_id, name, invoke), "result");
+    assert(cJSON_IsTrue(member(failed, "isError")));
+    const char *json = xz_string(cJSON_GetArrayItem(member(failed, "content"), 0), "text");
+    cJSON *body = cJSON_Parse(json);
+    assert(body && !strcmp(xz_string(body, "status"), status) && !strcmp(xz_string(body, "delivery_error"), "timeout"));
+    const char *id = xz_string(body, "command_id");
+    assert(id && strlen(id) == CLAW_APP_COMMAND_ID_SIZE - 1);
+    int n = snprintf(query, capacity, "{\"action\":\"command_result\",\"app_id\":\"player\",\"command_id\":\"%s\"}", id);
+    assert(n > 0 && (size_t)n < capacity);
+    cJSON_Delete(body);
+    assert(strstr(answer(call(t, net, rpc_id + 1, name, query)), status));
 }
 
 static void desktop_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_t s, xz_transport_t net, const char *root)
@@ -1211,6 +1099,24 @@ static void desktop_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_
     assert(strstr(answer(call(t, net, 7, name, status)), "ready"));
     assert(strstr(answer(call(t, net, 8, name, "{\"action\":\"open\",\"app_id\":\"player\",\"wait_ready\":true}")), "ready"));
     assert(strstr(answer(call(t, net, 9, name, set)), "\"count\":2"));
+    // An expired, unclaimed command must never execute. A claimed command
+    // may finish late, and retransmission must not invoke it a second time.
+    char query[128];
+    atomic_store(&expire_inbox, true);
+    timeout_query(t, net, name, set, 100, "not_delivered", query, sizeof(query));
+    assert(!atomic_load(&expire_inbox));
+    atomic_store(&hold_consumed, true);
+    timeout_query(t, net, name, set, 102, "unknown", query, sizeof(query));
+    atomic_store(&hold_consumed, false);
+    assert(cJSON_IsTrue(member(member(call(t, net, 102, name, set), "result"), "isError")));
+    assert(strstr(answer(call(t, net, 104, name, set)), "\"count\":4"));
+    body = cJSON_Parse(answer(call(t, net, 105, name, query)));
+    assert(body && !strcmp(xz_string(body, "status"), "replied") && member(member(body, "value"), "count")->valueint == 3);
+    cJSON_Delete(body);
+    char wrong[128];
+    strcpy(wrong, query);
+    memcpy(strstr(wrong, "player"), "absent", 6);
+    assert(cJSON_IsTrue(member(member(call(t, net, 106, name, wrong), "result"), "isError")));
     body = cJSON_Parse(answer(call(t, net, 10, name, close)));
     assert(!strcmp(xz_string(body, "status"), "stopping"));
     strlcpy(job, xz_string(body, "job_id"), sizeof(job));
@@ -1225,6 +1131,10 @@ static void desktop_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_
     assert(claw_lua_runtime_cancel(runtime, job, &host) == ESP_OK);
     assert(claw_lua_runtime_wait(runtime, job, &host, WAIT_MS, &snap) == ESP_OK);
     claw_lua_runtime_snapshot_free(&snap);
+    xz_tools_close(t);
+    s->running = false;
+    assert(claw_xiaozhi_start_conversation(s) == ESP_OK && xz_tools_open(s, &t) == ESP_OK);
+    assert(cJSON_IsTrue(member(member(call(t, net, 107, name, query), "result"), "isError")));
     xz_tools_close(t);
     s->running = false;
     app_registry_deinit();
@@ -1353,7 +1263,7 @@ int main(int argc, char **argv)
     snprintf(catalog_path, sizeof(catalog_path), "%s/sessions.json", argv[1]);
     claw_im_catalog_config_t catalog = {.path = catalog_path, .agent = &agent, .publish_input = web_prompt};
     claw_im_gateway_config_t gateway = CLAW_IM_GATEWAY_DEFAULT_CONFIG();
-    gateway.inbound_handler = inbound;
+    gateway.inbound_handler = voice_fixture_inbound;
     gateway.inbound_user_ctx = &agent;
     assert(claw_im_catalog_create(&catalog, &net.bridge.catalog) == ESP_OK);
     assert(claw_im_gateway_create(&gateway, &net.bridge.gateway) == ESP_OK);

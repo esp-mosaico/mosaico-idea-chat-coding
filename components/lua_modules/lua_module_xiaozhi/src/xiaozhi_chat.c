@@ -198,6 +198,7 @@ esp_err_t claw_xiaozhi_try_read(claw_xiaozhi_handle_t s, uint32_t generation, ui
     if (r) {
         out->background_task = r->id;
         out->task_phase = xz_task_phase_name(r->phase);
+        out->task_delivery_error = r->delivery_error;
     }
     if (!r || r->phase < XZ_TASK_DONE) {
         text->result[0] = 0;
@@ -318,7 +319,9 @@ static int poll_view(lua_State *L)
             lua_createtable(L, 0, 3);
             lua_pushinteger(L, v->task.id); lua_setfield(L, -2, "id");
             field(L, "phase", xz_task_phase_name(v->task.phase));
-            field(L, "result", xz_task_text(&v->task));
+            field(L, "result", v->task.delivery_error ? "" : xz_task_text(&v->task));
+            field(L, "delivery_error", v->task.delivery_error);
+            field(L, "session_error", v->task.session_error);
             xz_task_drop_payload(&v->task);
         } else {
             lua_pushboolean(L, false);

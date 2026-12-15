@@ -36,7 +36,7 @@ typedef struct {
     bool open, closing, deleted, publishing_request, receive_failed;
     bool restricted, ephemeral, active_route_valid, operation_pending;
     agent_host_operation_t *operation;
-    bool exclusive, interrupt_on_start;
+    bool exclusive, interrupt_on_start, unused;
     bool turn_did_work;
     agent_host_turn_result_t turn_failure;
     claw_execution_source_t owner_source;
@@ -52,7 +52,8 @@ typedef struct {
     agent_host_input_control_t input_control;
     char *output;
     size_t output_length, output_capacity;
-    bool discarded, suppressed, output_pending;
+    esp_err_t output_error;
+    bool suppressed, output_pending;
     int64_t output_retry_us;
 } session_t;
 typedef struct {
@@ -350,7 +351,7 @@ static esp_err_t notify(agent_host_handle_t h, const agent_host_event_t *event, 
 static void reset_output(session_t *s)
 {
     s->output_length = 0;
-    s->discarded = false;
+    s->output_error = ESP_OK;
     if (s->output) {
         s->output[0] = 0;
     }
@@ -358,12 +359,12 @@ static void reset_output(session_t *s)
 
 static void append_output(agent_host_handle_t h, session_t *s, const char *text)
 {
-    if (!text || s->discarded || s->suppressed) {
+    if (!text || s->output_error != ESP_OK || s->suppressed) {
         return;
     }
     size_t length = strlen(text);
     if (length > h->config.max_output_bytes - s->output_length) {
-        s->discarded = true;
+        s->output_error = ESP_ERR_INVALID_SIZE;
         return;
     }
     size_t size = s->output_length + length + 1;
@@ -377,7 +378,7 @@ static void append_output(agent_host_handle_t h, session_t *s, const char *text)
         }
         char *output = realloc(s->output, capacity);
         if (!output) {
-            s->discarded = true;
+            s->output_error = ESP_ERR_NO_MEM;
             return;
         }
         s->output = output;
@@ -446,6 +447,7 @@ static void process_event(agent_host_handle_t h, session_t *s, const claw_agent_
     bool publish = true;
     switch (event->kind) {
     case CLAW_AGENT_EVENT_KIND_TURN_STARTED:
+        s->unused = false;
         reset_output(s);
         s->suppressed = false;
         s->turn_did_work = false;
@@ -513,12 +515,14 @@ static void process_event(agent_host_handle_t h, session_t *s, const claw_agent_
         break;
     case CLAW_AGENT_EVENT_KIND_OUTPUT_DELTA:
         append_output(h, s, event->data.text_delta.text);
-        publish = h->config.emit_output_deltas && !s->discarded && !s->suppressed;
+        publish = h->config.emit_output_deltas && s->output_error == ESP_OK && !s->suppressed;
         break;
     case CLAW_AGENT_EVENT_KIND_OUTPUT_END:
         s->turn_did_work = true;
-        if (s->discarded) {
-            s->turn_failure = AGENT_HOST_TURN_FAILED;
+        if (s->output_error != ESP_OK) {
+            // Observers still receive an error notice. Only the actor can
+            // declare an execution failure for a completed output.
+            view.delivery_error = s->output_error;
             error.data.error.message = "Agent output exceeded its buffer budget or could not be allocated";
             view.event = &error;
         } else if (!s->suppressed && s->output_length) {
@@ -662,6 +666,9 @@ static bool poll_input(agent_host_handle_t h, session_t *s)
         if (control.exclusive) {
             s->exclusive = s->interrupt_on_start = false;
         }
+    }
+    if (result == ESP_OK) {
+        s->unused = false;
     }
     uint32_t request = s->input_request;
     s->input_operation = 0;
@@ -935,6 +942,7 @@ esp_err_t agent_host_session_create(agent_host_handle_t h, const claw_execution_
     session_t *s = allocate_session(h, ctx);
     esp_err_t err = s ? claw_agent_session_create(persistence, &s->id) : ESP_ERR_NO_MEM;
     if (err == ESP_OK) {
+        s->unused = true;
         s->ephemeral = persistence == CLAW_AGENT_SESSION_PERSISTENCE_EPHEMERAL;
         *out_id = s->id;
     } else if (s) {
@@ -1097,6 +1105,7 @@ static esp_err_t submit(agent_host_handle_t h, const claw_execution_context_t *c
         }
         s->tail = p;
         s->pending_count++;
+        s->unused = false;
         p = NULL;
     }
     unlock(h);
@@ -1306,7 +1315,7 @@ esp_err_t agent_host_session_respond_im(agent_host_handle_t h, const char *chann
     return respond(h, &ctx, id, request_id, text, sender_id ? sender_id : "");
 }
 
-typedef enum { CONTROL_INTERRUPT, CONTROL_CANCEL, CONTROL_CLOSE, CONTROL_DELETE } control_t;
+typedef enum { CONTROL_INTERRUPT, CONTROL_CANCEL, CONTROL_CLOSE, CONTROL_DELETE, CONTROL_DISCARD_UNUSED } control_t;
 static esp_err_t control(agent_host_handle_t h, const claw_execution_context_t *ctx, uint32_t id, control_t op)
 {
     if (!h) {
@@ -1318,7 +1327,18 @@ static esp_err_t control(agent_host_handle_t h, const claw_execution_context_t *
     if (err == ESP_OK && (h->stopping || (s && s->deleted))) {
         err = ESP_ERR_INVALID_STATE;
     }
-    if (err == ESP_OK && op != CONTROL_DELETE && (!s || !s->open || s->closing)) {
+    // The same mutex protects admission and cleanup. A rollback must never
+    // delete an adopted session, even if the other turn has already ended.
+    if (err == ESP_OK && op == CONTROL_DISCARD_UNUSED) {
+        if (!s || !s->unused || s->input_operation || s->pending_count || s->turn_id || s->request_id) {
+            err = AGENT_HOST_ERR_BUSY;
+        } else if (s->owner_source != ctx->source || s->owner_session != ctx->session_id ||
+                   strcmp(s->principal, ctx->principal)) {
+            err = ESP_ERR_NOT_ALLOWED;
+        }
+    }
+    bool deleting = op == CONTROL_DELETE || op == CONTROL_DISCARD_UNUSED;
+    if (err == ESP_OK && !deleting && (!s || !s->open || s->closing)) {
         err = ESP_ERR_INVALID_STATE;
     }
     if (err == ESP_OK) {
@@ -1333,6 +1353,7 @@ static esp_err_t control(agent_host_handle_t h, const claw_execution_context_t *
             err = claw_agent_session_close(id);
             break;
         case CONTROL_DELETE:
+        case CONTROL_DISCARD_UNUSED:
             err = claw_agent_session_delete(id);
             break;
         }
@@ -1340,14 +1361,14 @@ static esp_err_t control(agent_host_handle_t h, const claw_execution_context_t *
             if (op == CONTROL_CLOSE) {
                 s->closing = true;
             }
-            if (op == CONTROL_DELETE) {
+            if (deleting) {
                 s->deleted = true;
                 s->closing = s->open;
             }
         }
     }
     unlock(h);
-    if (err == ESP_OK && op == CONTROL_DELETE) {
+    if (err == ESP_OK && deleting) {
         const agent_host_event_t event = {.kind = AGENT_HOST_DELETED, .session_id = id};
         (void)notify(h, &event, true);
     }
@@ -1363,6 +1384,7 @@ CONTROL_API(interrupt, CONTROL_INTERRUPT)
 CONTROL_API(cancel, CONTROL_CANCEL)
 CONTROL_API(close, CONTROL_CLOSE)
 CONTROL_API(delete, CONTROL_DELETE)
+CONTROL_API(discard_unused, CONTROL_DISCARD_UNUSED)
 #undef CONTROL_API
 esp_err_t agent_host_get_route(agent_host_handle_t h, uint32_t id, uint32_t turn_id,
                                agent_host_reply_route_t *out)
