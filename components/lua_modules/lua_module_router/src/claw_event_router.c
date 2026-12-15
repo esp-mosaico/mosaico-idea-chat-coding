@@ -110,7 +110,7 @@ static esp_err_t enqueue(claw_event_router_handle_t h, const claw_event_t *event
         return err;
     }
     if (responder) {
-        if (!!responder->code + !!responder->path + responder->command != 1 ||
+        if (!!responder->code + !!responder->path + responder->command + !!responder->native != 1 ||
                 !responder->timeout_ms || responder->timeout_ms > CLAW_EVENT_ROUTER_MAX_TIMEOUT_MS) {
             return ESP_ERR_INVALID_ARG;
         }

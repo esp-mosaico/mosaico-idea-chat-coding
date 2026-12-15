@@ -357,6 +357,24 @@ esp_err_t claw_lua_runtime_list(claw_lua_runtime_handle_t handle, const claw_exe
                                 char **out_json);
 
 /**
+ * @brief Check for active work without allocating a job snapshot.
+ *
+ *        Matches either the inherited App identity or a file under directory.
+ *        With both filters NULL, matches any active job visible to the caller.
+ *
+ * @param[in] handle Runtime instance
+ * @param[in] context Trusted caller used for job visibility
+ * @param[in] app_id Optional App identifier, including its workers
+ * @param[in] directory Optional package directory with no trailing slash
+ * @param[out] active Whether any matching job is active
+ * @return
+ *       - ESP_OK  Query completed
+ *       - ESP_ERR_INVALID_ARG  Invalid runtime, context, filter or output
+ */
+esp_err_t claw_lua_runtime_has_active(claw_lua_runtime_handle_t handle, const claw_execution_context_t *context,
+                                      const char *app_id, const char *directory, bool *active);
+
+/**
  * @brief Read incremental log output from a job's circular log buffer as JSON
  *
  *        Caller must free *out_json with claw_lua_runtime_buffer_free().

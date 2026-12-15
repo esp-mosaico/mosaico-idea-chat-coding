@@ -8,34 +8,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "claw_task.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 
 #define XZ_AGENT_BUDGET_US (300LL * 1000000)
-#define XZ_AGENT_STACK_BYTES (12 * 1024)
 #define XZ_DELIVERY_TOO_LARGE "result_too_large"
 #define XZ_DELIVERY_NO_MEMORY "no_memory"
 
-// Nothing here borrows the voice worker, transport, RPC envelope or subtitle ring.
-// The service mutex protects callbacks, lookup and cancellation. Only the
-// job worker calls agent_host, always outside that mutex.
+// The voice mutex protects progress and receipt references. The transport
+// owns admission, cancellation and delivery until its terminal notification.
 struct xz_task {
     claw_xiaozhi_handle_t owner;
     claw_execution_context_t ctx;
     char chat[28], correlation[48], rpc_session[XZ_SESSION_BYTES];
-    cJSON *rpc_id;
-    char *prompt;
-    SemaphoreHandle_t wake, stopped;
+    SemaphoreHandle_t stopped;
     int64_t completed_us;
-    uint32_t target, turn;
-    agent_host_input_control_t input;
-    char *routed_text;
-    char output_id[sizeof(((claw_event_t *)0)->event_id)];
-    bool active, ended, delivered, submitting;
-    esp_err_t im_error;
-    bool hint_pending;
+    bool active, hint_pending;
+    char *loading_args; // Owned until storage completion. A non-NULL value precedes Router admission.
+    uint32_t timeout_ms;
     xz_task_result_t result;
 };
 
@@ -45,7 +36,7 @@ const char *xz_task_phase_name(xz_task_phase_t phase)
     return names[phase];
 }
 
-// The legacy voice task API uses cancelling/cancelled for both Lua and Agent.
+// The UI distinguishes cancellation from a request to stop a Lua job.
 const char *xz_lua_status_name(xz_task_phase_t phase)
 {
     if (phase == XZ_TASK_CANCELLING) {
@@ -72,7 +63,7 @@ const char *xz_task_text(const xz_task_result_t *result)
     return result->payload ? claw_result_data(result->payload) : "";
 }
 
-// IM owns the input text only until its callback returns.
+// Local admission errors have no producer-owned payload.
 esp_err_t xz_task_set_text(xz_task_result_t *result, const char *text)
 {
     xz_task_drop_payload(result);
@@ -88,265 +79,43 @@ esp_err_t xz_task_set_text(xz_task_result_t *result, const char *text)
     return ESP_OK;
 }
 
-static void fail(xz_task_t j, const char *reason)
-{
-    j->result.phase = XZ_TASK_FAILED;
-    (void)xz_task_set_text(&j->result, reason);
-}
-
-// Only the last output of the original user turn is a voice reply. Router
-// delivery and TURN_ENDED may arrive in either order, including after a switch.
-static void finish_output(xz_task_t j)
-{
-    if (!j->ended) {
-        return;
-    }
-    if (!j->output_id[0]) {
-        fail(j, "Agent finished without a text response");
-    } else if (j->im_error != ESP_OK) {
-        fail(j, esp_err_to_name(j->im_error));
-    } else if (j->delivered) {
-        j->result.phase = XZ_TASK_DONE;
-    } else {
-        return;
-    }
-    xSemaphoreGive(j->wake);
-}
-
-static bool running_on(xz_task_t j, uint64_t id)
-{
-    return j && id && j->result.claw_session_id == id && j->result.phase == XZ_TASK_RUNNING;
-}
-
-esp_err_t claw_xiaozhi_route_input(claw_xiaozhi_handle_t s, const claw_execution_context_t *ctx,
-                                   const char *text, const agent_host_input_control_t *control)
-{
-    if (!s || !ctx || !text || !*text || !control || !control->complete || ctx->request_id ||
-            !ctx->channel || strcmp(ctx->channel, CLAW_IM_CHANNEL_XIAOZHI) ||
-            !ctx->chat_id || strcmp(ctx->chat_id, XZ_VOICE_CHAT) || !ctx->correlation_id) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (!xSemaphoreTake(s->mutex, 0)) {
-        return ESP_ERR_NOT_FINISHED;
-    }
-    xz_task_t j = s->jobs[XZ_AGENT][0];
-    esp_err_t err = ESP_ERR_NOT_FOUND;
-    if (running_on(j, ctx->session_id) && !strcmp(j->correlation, ctx->correlation_id) && !j->input.complete) {
-        j->routed_text = strdup(text);
-        err = j->routed_text ? ESP_OK : ESP_ERR_NO_MEM;
-        if (err == ESP_OK) {
-            j->input = *control;
-            xSemaphoreGive(j->wake);
-        }
-    }
-    xSemaphoreGive(s->mutex);
-    return err;
-}
-
-bool claw_xiaozhi_agent_event(claw_xiaozhi_handle_t s, const agent_host_event_t *e, const char *outbound_id)
-{
-    if (!s) {
-        return false;
-    }
-    const claw_agent_event_t *raw = e->event;
-    bool voice = e->route && !strcmp(e->route->channel, CLAW_IM_CHANNEL_XIAOZHI);
-    bool closed = e->kind == AGENT_HOST_DELETED || (raw && raw->kind == CLAW_AGENT_EVENT_KIND_CLOSED);
-    bool stream_failure = raw && raw->kind == CLAW_AGENT_EVENT_KIND_ERROR && !e->turn_id;
-    if (!voice && !closed && !stream_failure && e->kind != AGENT_HOST_RESPONDED) {
-        return false;
-    }
-    // Never install an IM approval binding for voice, even if the job timed out.
-    bool consume = voice && raw && (raw->kind == CLAW_AGENT_EVENT_KIND_INPUT_REQUESTED ||
-                                    raw->kind == CLAW_AGENT_EVENT_KIND_ERROR);
-    xSemaphoreTake(s->mutex, portMAX_DELAY);
-    xz_task_t j = s->jobs[XZ_AGENT][0];
-    if (!running_on(j, e->session_id)) {
-        goto done;
-    }
-    if (e->kind == AGENT_HOST_RESPONDED && e->request_id == j->result.request_id) {
-        j->result.request_id = 0;
-    } else if (closed || stream_failure) {
-        fail(j, closed ? "Agent session closed" : "Agent stream failed");
-    } else if (voice && raw && j->submitting && !strcmp(j->correlation, e->route->correlation_id)) {
-        if (raw->kind == CLAW_AGENT_EVENT_KIND_TURN_STARTED &&
-                raw->data.turn_started.origin == CLAW_AGENT_TURN_ORIGIN_USER && !j->turn) {
-            j->turn = e->turn_id;
-        }
-        if (!j->turn || j->turn != e->turn_id) {
-            goto done;
-        }
-        switch (raw->kind) {
-        case CLAW_AGENT_EVENT_KIND_OUTPUT_END:
-            strlcpy(j->output_id, outbound_id ? outbound_id : "", sizeof(j->output_id));
-            j->delivered = false;
-            j->im_error = ESP_OK;
-            break;
-        case CLAW_AGENT_EVENT_KIND_TURN_ENDED:
-            j->ended = true;
-            j->result.request_id = 0;
-            finish_output(j);
-            break;
-        case CLAW_AGENT_EVENT_KIND_ERROR:
-            fail(j, raw->data.error.message ? raw->data.error.message : "Agent failed");
-            break;
-        case CLAW_AGENT_EVENT_KIND_INPUT_REQUESTED: {
-            j->result.request_id = e->request_id;
-            const char *tool = raw->data.input_requested.tool_call.name;
-            strlcpy(j->result.approval_tool, tool ? tool : "", sizeof(j->result.approval_tool));
-            break;
-        }
-        case CLAW_AGENT_EVENT_KIND_CANCELLED:
-        case CLAW_AGENT_EVENT_KIND_INTERRUPTED:
-            j->result.phase = XZ_TASK_CANCELLED;
-            xz_task_drop_payload(&j->result);
-            break;
-        default:
-            break;
-        }
-    }
-    if (j->result.phase != XZ_TASK_RUNNING) {
-        xSemaphoreGive(j->wake);
-    }
-done:
-    xSemaphoreGive(s->mutex);
-    return consume;
-}
-
-esp_err_t xz_im_receive(const claw_im_gateway_message_t *message, void *ctx)
-{
-    claw_xiaozhi_handle_t s = ctx;
-    if (!message->message_id || !message->message_id[0] || strcmp(message->chat_id, XZ_VOICE_CHAT)) {
-        return ESP_ERR_NOT_ALLOWED;
-    }
-    xSemaphoreTake(s->mutex, portMAX_DELAY);
-    xz_task_t j = s->jobs[XZ_AGENT][0];
-    esp_err_t err = ESP_ERR_NOT_FOUND;
-    if (running_on(j, message->session_id) && !strcmp(message->message_id, j->output_id) && !j->delivered) {
-        err = xz_task_set_text(&j->result, message->message);
-        j->delivered = true;
-        j->im_error = err;
-        finish_output(j);
-    }
-    xSemaphoreGive(s->mutex);
-    return err;
-}
-
-void claw_xiaozhi_route_finished(claw_xiaozhi_handle_t s, const claw_event_t *event, esp_err_t err)
-{
-    if (!s) {
-        return;
-    }
-    xSemaphoreTake(s->mutex, portMAX_DELAY);
-    xz_task_t j = s->jobs[XZ_AGENT][0];
-    if (running_on(j, event->session_id) && !strcmp(j->correlation, event->correlation_id)) {
-        if (!strcmp(event->source, CLAW_IM_CHANNEL_XIAOZHI) && !j->input.complete) {
-            fail(j, err == ESP_OK ? "Router did not send the prompt to Agent" : esp_err_to_name(err));
-            xSemaphoreGive(j->wake);
-        } else if (j->output_id[0] && !strcmp(event->event_id, j->output_id) && !j->delivered) {
-            j->im_error = err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
-            finish_output(j);
-        }
-    }
-    xSemaphoreGive(s->mutex);
-}
-
 static TickType_t remaining(int64_t deadline)
 {
     int64_t us = deadline - esp_timer_get_time();
     return us > 0 ? pdMS_TO_TICKS((us + 999) / 1000) : 0;
 }
 
-static esp_err_t publish_prompt(xz_task_t j)
+static void agent_update(void *ctx, const claw_voice_update_t *update)
 {
-    claw_xiaozhi_handle_t s = j->owner;
-    claw_im_session_info_t info;
-    esp_err_t err = xz_session_prepare(s, j->target, j->prompt, &info);
-    if (err != ESP_OK) {
-        return err;
-    }
+    xz_task_t job = ctx;
+    claw_xiaozhi_handle_t s = job->owner;
     xSemaphoreTake(s->mutex, portMAX_DELAY);
-    j->result.claw_session_id = info.session_id;
-    strlcpy(j->result.title, info.title, sizeof(j->result.title));
-    bool running = j->result.phase == XZ_TASK_RUNNING;
+    xz_task_result_t *result = &job->result;
+    result->claw_session_id = update->session_id;
+    result->request_id = update->request_id;
+    if (update->title) {
+        strlcpy(result->title, update->title, sizeof(result->title));
+    }
+    if (update->approval_tool) {
+        strlcpy(result->approval_tool, update->approval_tool, sizeof(result->approval_tool));
+    }
+    if (update->outcome != CLAW_VOICE_PROGRESS) {
+        static const xz_task_phase_t phases[] = {
+            [CLAW_VOICE_DONE] = XZ_TASK_DONE, [CLAW_VOICE_FAILED] = XZ_TASK_FAILED,
+            [CLAW_VOICE_BUSY] = XZ_TASK_BUSY, [CLAW_VOICE_TIMEOUT] = XZ_TASK_TIMEOUT,
+            [CLAW_VOICE_CANCELLED] = XZ_TASK_CANCELLED
+        };
+        result->phase = phases[update->outcome];
+        result->request_id = 0;
+        result->payload = claw_result_retain(update->result);
+        if (!result->payload && result->phase != XZ_TASK_CANCELLED) {
+            result->delivery_error = XZ_DELIVERY_NO_MEMORY;
+        }
+        job->active = false;
+        job->completed_us = esp_timer_get_time();
+        xSemaphoreGive(job->stopped);
+    }
     xSemaphoreGive(s->mutex);
-    if (!running) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    const claw_im_gateway_inbound_event_t message = {
-        .source = CLAW_IM_CHANNEL_XIAOZHI, .channel = CLAW_IM_CHANNEL_XIAOZHI, .chat_id = XZ_VOICE_CHAT,
-        .message_id = j->correlation, .content_type = "text", .text = j->prompt, .session_id = info.session_id
-    };
-    return claw_im_gateway_publish_inbound(s->gateway, &message);
-}
-
-static void agent_worker(void *arg)
-{
-    xz_task_t j = arg;
-    claw_xiaozhi_handle_t s = j->owner;
-    esp_err_t err = publish_prompt(j);
-    free(j->prompt);
-    j->prompt = NULL;
-    if (err == ESP_OK) {
-        xSemaphoreTake(j->wake, remaining(j->ctx.deadline_us));
-    }
-    const claw_execution_context_t route = {
-        .source = CLAW_EXECUTION_SERVICE, .principal = CLAW_IM_CHANNEL_XIAOZHI,
-        .channel = CLAW_IM_CHANNEL_XIAOZHI, .chat_id = XZ_VOICE_CHAT, .correlation_id = j->correlation
-    };
-    xSemaphoreTake(s->mutex, portMAX_DELAY);
-    // Seal admission while holding the same lock as route_input. A late action
-    // cannot start a turn after cancellation or acquire an abandoned callback.
-    bool accepted = false;
-    j->submitting = err == ESP_OK && j->input.complete && j->result.phase == XZ_TASK_RUNNING;
-    if (j->input.complete) {
-        xSemaphoreGive(s->mutex);
-        if (!j->submitting || (j->input.stop_requested && j->input.stop_requested(j->input.stop_ctx))) {
-            err = ESP_ERR_INVALID_STATE;
-        } else if (!remaining(j->ctx.deadline_us) ||
-                   (j->input.deadline_us && esp_timer_get_time() >= j->input.deadline_us)) {
-            err = ESP_ERR_TIMEOUT;
-        } else {
-            err = agent_host_session_submit_exclusive(s->agent, &route, j->result.claw_session_id, j->routed_text);
-            accepted = err == ESP_OK;
-        }
-        free(j->routed_text);
-        j->routed_text = NULL;
-        j->input.complete(err, j->input.complete_ctx);
-        if (accepted) {
-            xSemaphoreTake(j->wake, remaining(j->ctx.deadline_us));
-        }
-        xSemaphoreTake(s->mutex, portMAX_DELAY);
-    }
-    if (j->result.phase == XZ_TASK_RUNNING) {
-        if (err == ESP_ERR_NOT_FINISHED) {
-            j->result.phase = XZ_TASK_BUSY;
-            (void)xz_task_set_text(&j->result, "Session busy. No input submitted.");
-        } else if (err != ESP_OK && err != ESP_ERR_TIMEOUT) {
-            fail(j, esp_err_to_name(err));
-        } else {
-            j->result.phase = XZ_TASK_TIMEOUT;
-            (void)xz_task_set_text(&j->result, "Agent task timed out");
-        }
-    }
-    bool cancel = accepted && !j->ended && (j->result.phase == XZ_TASK_CANCELLING || j->result.phase == XZ_TASK_TIMEOUT);
-    if (cancel) {
-        xSemaphoreGive(s->mutex);
-        err = agent_host_session_cancel_exclusive(s->agent, &route, j->result.claw_session_id);
-        xSemaphoreTake(s->mutex, portMAX_DELAY);
-        if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
-            fail(j, "Unable to cancel Agent task");
-        }
-    }
-    if (j->result.phase == XZ_TASK_CANCELLING) {
-        j->result.phase = XZ_TASK_CANCELLED;
-        xz_task_drop_payload(&j->result);
-    }
-    j->result.request_id = 0;
-    j->completed_us = esp_timer_get_time();
-    j->active = false;
-    xSemaphoreGive(j->stopped);
-    xSemaphoreGive(s->mutex);
-    claw_task_delete(NULL);
 }
 
 static void dispose(xz_task_t j)
@@ -355,12 +124,8 @@ static void dispose(xz_task_t j)
         if (j->stopped) {
             vSemaphoreDelete(j->stopped);
         }
-        if (j->wake) {
-            vSemaphoreDelete(j->wake);
-        }
+        free(j->loading_args);
         xz_task_drop_payload(&j->result);
-        cJSON_Delete(j->rpc_id);
-        free(j->prompt);
         free(j);
     }
 }
@@ -388,20 +153,6 @@ static void script_finished(void *arg, const char *id, const char *status, claw_
     j->active = false;
     xSemaphoreGive(j->stopped);
     xSemaphoreGive(s->mutex);
-}
-
-static esp_err_t start_agent(xz_task_t j, const char *prompt)
-{
-    j->prompt = strdup(prompt);
-    j->wake = xSemaphoreCreateBinary();
-    const claw_task_config_t task = {
-        .name = "xz_agent", .stack_size = XZ_AGENT_STACK_BYTES, .priority = 4,
-        .core_id = tskNO_AFFINITY, .stack_policy = CLAW_TASK_STACK_INTERNAL_ONLY
-    };
-    if (!j->prompt || !j->wake || claw_task_create(&task, agent_worker, j, NULL) != pdPASS) {
-        return ESP_ERR_NO_MEM;
-    }
-    return ESP_OK;
 }
 
 static void retain_task(xz_task_t *jobs, xz_task_t job, size_t keep)
@@ -445,28 +196,60 @@ esp_err_t xz_request_tool(claw_xiaozhi_handle_t s, const claw_execution_context_
     return claw_event_router_request_bound(s->router, &event, ctx, responder, callback, arg);
 }
 
-static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc,
+static esp_err_t dispatch_script(xz_task_t j, const char *path, const char *source, const char *args)
+{
+    const claw_router_responder_t responder = {.code = source, .path = path, .timeout_ms = j->timeout_ms};
+    return xz_request_tool(j->owner, &j->ctx, j->result.job_id, j->result.script, args, &responder, script_finished, j);
+}
+
+// The active receipt keeps the service and job alive through this callback.
+// Stop and deadline checks precede dispatch, under the same lock as cancellation.
+static void script_loaded(void *ctx, esp_err_t err, const char *source)
+{
+    xz_task_t j = ctx;
+    claw_xiaozhi_handle_t s = j->owner;
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    const char *failure = NULL;
+    xz_task_phase_t phase = XZ_TASK_FAILED;
+    if (j->result.phase == XZ_TASK_CANCELLING || s->draining) {
+        phase = XZ_TASK_CANCELLED;
+    } else if (esp_timer_get_time() >= j->ctx.deadline_us) {
+        phase = XZ_TASK_TIMEOUT;
+        failure = "Lua request timed out while loading";
+    } else if (err != ESP_OK) {
+        failure = "Could not load the published Lua script";
+    } else {
+        err = dispatch_script(j, NULL, source, j->loading_args);
+        if (err == ESP_ERR_TIMEOUT) {
+            phase = XZ_TASK_TIMEOUT;
+        }
+        if (err != ESP_OK) {
+            failure = esp_err_to_name(err);
+        }
+    }
+    free(j->loading_args);
+    j->loading_args = NULL;
+    if (failure || phase == XZ_TASK_CANCELLED) {
+        if (failure) {
+            (void)xz_task_set_text(&j->result, failure);
+        }
+        j->result.phase = phase;
+        j->completed_us = esp_timer_get_time();
+        j->active = false;
+        xSemaphoreGive(j->stopped);
+    }
+    xSemaphoreGive(s->mutex);
+}
+
+static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session,
                               const xz_lua_call_t *lua, const char *input, uint32_t target, uint32_t *id)
 {
     if (s->draining || !s->enabled || atomic_load(&s->ending) || s->last_task_id == INT32_MAX) {
         return ESP_ERR_INVALID_STATE;
     }
-    const xz_script_t *script = lua ? lua->script : NULL;
+    xz_script_t *script = lua ? lua->script : NULL;
     xz_task_kind_t kind = !script ? XZ_AGENT : lua->background ? XZ_LUA : XZ_DIRECT;
     xz_task_t *jobs = s->jobs[kind];
-    // A foreground RPC may already have moved into the background history.
-    for (size_t k = kind == XZ_DIRECT ? XZ_LUA : kind; k <= kind; ++k) {
-        for (size_t i = 0; i < XZ_TASK_HISTORY && s->jobs[k][i]; ++i) {
-            xz_task_t j = s->jobs[k][i];
-            if (j->ctx.session_id == s->status.generation && !strcmp(j->rpc_session, session) && xz_same_id(j->rpc_id, rpc)) {
-                if (target != j->target || (script && strcmp(j->result.script, script->name))) {
-                    return ESP_ERR_INVALID_ARG;
-                }
-                *id = j->result.id;
-                return ESP_OK;
-            }
-        }
-    }
     if (jobs[0] && jobs[0]->active) {
         *id = jobs[0]->result.id;
         return ESP_ERR_NOT_FINISHED;
@@ -476,13 +259,11 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, cons
         return ESP_ERR_NO_MEM;
     }
     j->owner = s;
-    j->target = target;
     j->result.id = s->last_task_id + 1;
     j->active = true;
-    j->rpc_id = cJSON_Duplicate(rpc, true);
     strlcpy(j->rpc_session, session, sizeof(j->rpc_session));
     j->stopped = xSemaphoreCreateBinary();
-    if (!j->rpc_id || !j->stopped) {
+    if (!j->stopped) {
         dispose(j);
         return ESP_ERR_NO_MEM;
     }
@@ -497,20 +278,28 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, cons
     esp_err_t err;
     if (script) {
         strlcpy(j->result.script, script->name, sizeof(j->result.script));
-        const claw_router_responder_t responder = {
-            .code = lua->source, .path = lua->source ? NULL : script->path, .timeout_ms = lua->timeout_ms
-        };
+        j->timeout_ms = lua->timeout_ms;
         // The public voice job handle is available at admission, before the
         // Router selects or starts the underlying Lua job.
         snprintf(j->result.job_id, sizeof(j->result.job_id), "%016" PRIx64, (uint64_t)esp_timer_get_time());
-        err = xz_request_tool(s, &j->ctx, j->result.job_id, script->name, input, &responder, script_finished, j);
+        if (script->revision) {
+            j->loading_args = strdup(input);
+            err = j->loading_args ? xz_script_read_async(s->published, script, script_loaded, j) : ESP_ERR_NO_MEM;
+        } else {
+            err = dispatch_script(j, script->path, NULL, input);
+        }
         uint32_t wait_ms = script->async && !lua->background ?
                            claw_lua_foreground_wait_ms(lua->yield_time_ms, lua->timeout_ms) : 0;
         if (err == ESP_OK && wait_ms) {
             j->result.yield_at_us = esp_timer_get_time() + (int64_t)wait_ms * 1000;
         }
     } else {
-        err = start_agent(j, input);
+        const claw_voice_prompt_t prompt = {
+            .id = j->result.id, .target = target, .text = input, .correlation = j->correlation,
+            .deadline_us = j->ctx.deadline_us, .max_text_bytes = XZ_TOOL_RESULT_BYTES - 1,
+            .notify = agent_update, .ctx = j
+        };
+        err = s->channel.publish(s->channel.ctx, &prompt);
     }
     if (err != ESP_OK) {
         dispose(j);
@@ -526,11 +315,11 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session, cons
     return ESP_OK;
 }
 
-esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session, const cJSON *rpc,
+esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session,
                          const xz_lua_call_t *lua, const char *input, uint32_t target, uint32_t *id)
 {
     xSemaphoreTake(s->mutex, portMAX_DELAY);
-    esp_err_t err = start_locked(s, session, rpc, lua, input, target, id);
+    esp_err_t err = start_locked(s, session, lua, input, target, id);
     xSemaphoreGive(s->mutex);
     return err;
 }
@@ -538,13 +327,17 @@ esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session, const cJS
 static esp_err_t cancel_locked(xz_task_t j)
 {
     if (j && j->result.phase == XZ_TASK_RUNNING) {
+        if (j->loading_args) {
+            j->result.phase = XZ_TASK_CANCELLING;
+            return ESP_OK;
+        }
         if (j->result.job_id[0]) {
             esp_err_t err = claw_event_router_cancel_event(j->owner->router, j->result.job_id, &j->ctx);
             if (err != ESP_OK) {
                 return err;
             }
         } else {
-            xSemaphoreGive(j->wake);
+            j->owner->channel.cancel(j->owner->channel.ctx, j->result.id);
         }
         j->result.phase = XZ_TASK_CANCELLING;
     }

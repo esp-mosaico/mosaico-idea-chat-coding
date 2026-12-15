@@ -88,8 +88,6 @@ static void system_ui_handle_launcher_select_event(uint32_t generation)
         const system_ui_launcher_item_t item = {
             .id = request.id,
             .title = request.title,
-            .action = request.action,
-            .args_json = request.args_json[0] ? request.args_json : NULL,
         };
         cb(&item, user_ctx);
     }

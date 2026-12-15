@@ -227,6 +227,7 @@ pub fn claw_core::SessionControl::request_operation(&self, claw_core::AgentId, c
 pub async fn claw_core::SessionControl::respond(&self, claw_core::InputRequestId, claw_core::Message) -> core::result::Result<(), claw_core::SessionControlError>
 pub async fn claw_core::SessionControl::set_permission_level(&self, claw_permission::level::PermissionLevel) -> core::result::Result<(), claw_core::SessionControlError>
 pub async fn claw_core::SessionControl::set_reasoning_effort(&self, claw_core::ReasoningEffort) -> core::result::Result<(), claw_core::SessionControlError>
+pub fn claw_core::SessionControl::try_append(&self, claw_core::Message) -> core::result::Result<claw_core::SessionInputReceipt, claw_core::SessionControlError>
 pub fn claw_core::SessionControl::try_input(&self, claw_core::Message, core::option::Option<claw_core::InputRequestId>) -> core::result::Result<claw_core::SessionInputReceipt, claw_core::SessionControlError>
 pub struct claw_core::SessionHistory
 pub claw_core::SessionHistory::active: bool

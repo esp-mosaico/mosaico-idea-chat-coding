@@ -3,7 +3,8 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-#include "xiaozhi_internal.h"
+#include "xz_script_private.h"
+#include "xiaozhi_json.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -18,11 +19,11 @@
 #include "esp_log.h"
 
 #define XZ_RECORD_FORMAT 1
-#define XZ_RECORD_HEADER_BYTES XZ_WIRE_LIMIT
+#define XZ_RECORD_HEADER_BYTES 16384
 
 // One atomic record contains a compact JSON header, a newline and the exact Lua source.
 // Numeric slot filenames also keep case-sensitive tool names distinct on FAT.
-static esp_err_t record_path(claw_xiaozhi_handle_t s, size_t slot, char path[CLAW_LUA_JOB_PATH_SIZE])
+static esp_err_t record_path(xz_scripts_t s, size_t slot, char path[CLAW_LUA_JOB_PATH_SIZE])
 {
     int n = snprintf(path, CLAW_LUA_JOB_PATH_SIZE, "%s/%zu.tool", s->script_store_dir, slot);
     return n > 0 && n < CLAW_LUA_JOB_PATH_SIZE ? ESP_OK : ESP_ERR_INVALID_SIZE;
@@ -51,7 +52,7 @@ static char *encode_header(const xz_script_t *script)
     return json;
 }
 
-esp_err_t xz_store_save(claw_xiaozhi_handle_t s, xz_script_t *script, const char *source)
+esp_err_t xz_store_save(xz_scripts_t s, xz_script_t *script, const char *source)
 {
     char path[CLAW_LUA_JOB_PATH_SIZE];
     esp_err_t err = record_path(s, script->slot, path);
@@ -117,7 +118,7 @@ static bool decode_parameters(const cJSON *obj, xz_parameters_t *params)
     return true;
 }
 
-static esp_err_t decode_header(claw_xiaozhi_handle_t s, size_t slot, const char *header, size_t offset, size_t bytes)
+static esp_err_t decode_header(xz_scripts_t s, size_t slot, const char *header, size_t offset, size_t bytes)
 {
     cJSON *obj = cJSON_ParseWithOpts(header, NULL, true);
     xz_parameters_t *params = calloc(1, sizeof(*params));
@@ -137,7 +138,7 @@ static esp_err_t decode_header(claw_xiaozhi_handle_t s, size_t slot, const char 
     return err;
 }
 
-static esp_err_t load_slot(claw_xiaozhi_handle_t s, size_t slot)
+static esp_err_t load_slot(xz_scripts_t s, size_t slot)
 {
     char path[CLAW_LUA_JOB_PATH_SIZE];
     esp_err_t err = record_path(s, slot, path);
@@ -179,7 +180,7 @@ static esp_err_t load_slot(claw_xiaozhi_handle_t s, size_t slot)
 }
 
 // The script writer serializes this read with replacement and removal of the slot.
-esp_err_t xz_store_read(claw_xiaozhi_handle_t s, const xz_script_t *script, char **source)
+esp_err_t xz_store_read(xz_scripts_t s, const xz_script_t *script, char **source)
 {
     char path[CLAW_LUA_JOB_PATH_SIZE];
     esp_err_t err = record_path(s, script->slot, path);
@@ -210,7 +211,7 @@ esp_err_t xz_store_read(claw_xiaozhi_handle_t s, const xz_script_t *script, char
 }
 
 // Remove any stale FAT backup first so recovery cannot resurrect a removed tool.
-esp_err_t xz_store_remove(claw_xiaozhi_handle_t s, size_t slot)
+esp_err_t xz_store_remove(xz_scripts_t s, size_t slot)
 {
     char path[CLAW_LUA_JOB_PATH_SIZE];
     esp_err_t err = record_path(s, slot, path);
@@ -232,7 +233,7 @@ static int compare_slots(const void *a, const void *b)
 }
 
 // Gather both committed records and backup-only slots before recovery mutates the directory.
-esp_err_t xz_store_load(claw_xiaozhi_handle_t s)
+esp_err_t xz_store_load(xz_scripts_t s)
 {
     DIR *dir = opendir(s->script_store_dir);
     if (!dir) {
@@ -248,7 +249,7 @@ esp_err_t xz_store_load(claw_xiaozhi_handle_t s)
             break;
         }
         const char *name = entry->d_name;
-        if (!isdigit((unsigned char)*name) || (*name == '0' && isdigit((unsigned char)name[1]))) {
+        if (!isdigit((unsigned char) * name) || (*name == '0' && isdigit((unsigned char)name[1]))) {
             continue;
         }
         char *end;

@@ -659,10 +659,16 @@ static bool poll_input(agent_host_handle_t h, session_t *s)
     }
     if (result != ESP_OK && s->input_route) {
         remove_pending(s, s->input_route);
+        if (control.exclusive) {
+            s->exclusive = s->interrupt_on_start = false;
+        }
     }
     uint32_t request = s->input_request;
     s->input_operation = 0;
     s->input_route = NULL;
+    s->input_control = (agent_host_input_control_t) {
+        0
+    };
     if (result == ESP_OK && request) {
         clear_request(s);
     }
@@ -1048,7 +1054,7 @@ bool agent_host_session_is_private(agent_host_handle_t h, uint32_t id)
     return hidden;
 }
 
-typedef enum { SUBMIT_QUEUE, SUBMIT_INTERRUPT, SUBMIT_EXCLUSIVE } submit_mode_t;
+typedef enum { SUBMIT_QUEUE, SUBMIT_INTERRUPT } submit_mode_t;
 static esp_err_t submit(agent_host_handle_t h, const claw_execution_context_t *ctx, uint32_t id,
                         const char *text, submit_mode_t mode)
 {
@@ -1070,11 +1076,7 @@ static esp_err_t submit(agent_host_handle_t h, const claw_execution_context_t *c
     if (err == ESP_OK && (h->stopping || !s || !s->open || s->closing || s->deleted)) {
         err = ESP_ERR_INVALID_STATE;
     }
-    if (err == ESP_OK && mode == SUBMIT_EXCLUSIVE && (s->restricted || s->ephemeral)) {
-        err = ESP_ERR_NOT_ALLOWED;
-    }
-    if (err == ESP_OK && (s->input_operation || s->exclusive ||
-                          (mode == SUBMIT_EXCLUSIVE && (s->turn_id || s->request_id || s->pending_count)))) {
+    if (err == ESP_OK && (s->input_operation || s->exclusive)) {
         err = ESP_ERR_NOT_FINISHED;
     }
     if (err == ESP_OK && s->pending_count >= h->config.max_pending_inputs) {
@@ -1095,7 +1097,6 @@ static esp_err_t submit(agent_host_handle_t h, const claw_execution_context_t *c
         }
         s->tail = p;
         s->pending_count++;
-        s->exclusive = mode == SUBMIT_EXCLUSIVE;
         p = NULL;
     }
     unlock(h);
@@ -1110,15 +1111,6 @@ esp_err_t agent_host_session_submit(agent_host_handle_t h, const claw_execution_
                                     uint32_t id, const char *text)
 {
     return submit(h, ctx, id, text, SUBMIT_QUEUE);
-}
-
-esp_err_t agent_host_session_submit_exclusive(agent_host_handle_t h, const claw_execution_context_t *ctx,
-                                              uint32_t id, const char *text)
-{
-    if (!ctx || !ctx->channel || !ctx->chat_id || !ctx->correlation_id || !*ctx->correlation_id || ctx->request_id) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    return submit(h, ctx, id, text, SUBMIT_EXCLUSIVE);
 }
 
 esp_err_t agent_host_session_cancel_exclusive(agent_host_handle_t h, const claw_execution_context_t *ctx, uint32_t id)
@@ -1161,6 +1153,10 @@ esp_err_t agent_host_session_input_async(agent_host_handle_t h, const claw_execu
     if (!h || !valid_context(ctx) || !text || !control || !control->complete) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (control->exclusive && (request_id || ctx->request_id || !ctx->channel || !*ctx->channel || !ctx->chat_id ||
+                               !*ctx->chat_id || !ctx->correlation_id || !*ctx->correlation_id)) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (input_stopped(h, control)) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -1171,6 +1167,13 @@ esp_err_t agent_host_session_input_async(agent_host_handle_t h, const claw_execu
     esp_err_t err = authorize(s, ctx, id);
     if (err == ESP_OK && (h->stopping || !s || !s->open || s->closing || s->deleted)) {
         err = ESP_ERR_INVALID_STATE;
+    }
+    if (err == ESP_OK && control->exclusive) {
+        if (s->restricted || s->ephemeral) {
+            err = ESP_ERR_NOT_ALLOWED;
+        } else if (s->input_operation || s->exclusive || s->turn_id || s->request_id || s->pending_count) {
+            err = AGENT_HOST_ERR_BUSY;
+        }
     }
     if (err == ESP_OK && (s->input_operation || (!request_id && s->exclusive))) {
         err = ESP_ERR_NOT_FINISHED;
@@ -1209,8 +1212,12 @@ esp_err_t agent_host_session_input_async(agent_host_handle_t h, const claw_execu
         }
     }
     if (err == ESP_OK) {
-        err = claw_agent_session_input_begin(id, request_id, text, &s->input_operation);
+        err = control->exclusive ? claw_agent_session_append_begin(id, text, &s->input_operation) :
+              claw_agent_session_input_begin(id, request_id, text, &s->input_operation);
         if (err == ESP_OK) {
+            if (control->exclusive) {
+                s->exclusive = true;
+            }
             s->input_control = *control;
             s->input_control.sender_id = NULL;
             s->input_request = request_id;

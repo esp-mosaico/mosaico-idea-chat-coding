@@ -3,7 +3,9 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-#include "claw_app_service.h"
+#include "app_desktop_internal.h"
+#include "claw_task.h"
+#include <stdatomic.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,13 +40,16 @@ typedef struct app_instance_t {
     claw_lua_job_id_t job;
     claw_lua_ipc_handle_t endpoint;
     cJSON *commands;
-    bool background;
+    bool background, ready, stopping, voice_owned;
+    uint64_t voice_session;
 } app_instance_t;
 typedef struct command_reply_t {
     struct command_reply_t *next;
     claw_app_command_id_t id;
     claw_lua_job_id_t sender, target;
-    char *principal, *result;
+    char *principal;
+    claw_result_handle_t result;
+    SemaphoreHandle_t waiter; // A desktop caller pins the record while awaiting the App.
     uint64_t session;
     int64_t expires;
     bool received, closed;
@@ -55,6 +60,7 @@ struct claw_app_service_t {
     app_instance_t *instances;
     command_reply_t *replies;
     uint64_t next_id;
+    atomic_bool desktop_busy;
     char outgoing[CLAW_APP_COMMAND_BYTES + 1]; // Owned by commands_lock, including the encoder's NUL.
 };
 static app_instance_t *find_instance(claw_app_service_handle_t h, const char *id, bool by_job);
@@ -86,7 +92,7 @@ static bool instance_owned(const app_instance_t *instance, const claw_execution_
 static void reply_free(command_reply_t *reply)
 {
     free(reply->principal);
-    free(reply->result);
+    claw_result_release(reply->result);
     free(reply);
 }
 
@@ -96,7 +102,7 @@ static void prune(claw_app_service_handle_t h)
     int64_t now = esp_timer_get_time();
     for (command_reply_t **p = &h->replies; *p;) {
         command_reply_t *r = *p;
-        if (now < r->expires + APP_REPLY_TIMEOUT_US) {
+        if (r->waiter || now < r->expires + APP_REPLY_TIMEOUT_US) {
             p = &r->next;
             continue;
         }
@@ -199,26 +205,15 @@ static esp_err_t active_app(claw_app_service_handle_t h, const char *id)
 {
     app_lookup_t entry = {.id = id};
     esp_err_t err = app_registry_foreach(lookup, &entry);
-    char *text = NULL;
     const claw_execution_context_t host = {.source = CLAW_EXECUTION_SERVICE, .principal = "app-management"};
-    if (err == ESP_OK && entry.directory) {
-        err = claw_lua_runtime_list(h->runtime, &host, &text);
-    }
-    cJSON *jobs = text ? cJSON_Parse(text) : NULL;
-    if (text && !jobs) {
-        err = ESP_ERR_NO_MEM;
-    }
-    const cJSON *job;
-    cJSON_ArrayForEach(job, jobs) {
-        const char *path = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(job, "path"));
-        const char *status = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(job, "status"));
-        size_t bytes = strlen(entry.directory);
-        if (path && status && !strncmp(path, entry.directory, bytes) && path[bytes] == '/' &&
-                (!strcmp(status, "queued") || !strcmp(status, "running") || !strcmp(status, "stopping"))) {
-            err = CLAW_LUA_ERR_BUSY; break;
+    if (err == ESP_OK) {
+        bool busy;
+        err = claw_lua_runtime_has_active(h->runtime, &host, id, entry.directory, &busy);
+        if (err == ESP_OK && busy) {
+            err = CLAW_LUA_ERR_BUSY;
         }
     }
-    free(text); cJSON_Delete(jobs); lookup_free(&entry);
+    lookup_free(&entry);
     return err;
 }
 
@@ -232,6 +227,7 @@ esp_err_t claw_app_service_create(const claw_app_service_config_t *config, claw_
     if (!h) {
         return ESP_ERR_NO_MEM;
     }
+    atomic_init(&h->desktop_busy, false);
     h->runtime = config->runtime;
     h->lock = xSemaphoreCreateMutex();
     h->commands_lock = xSemaphoreCreateMutex();
@@ -246,6 +242,9 @@ esp_err_t claw_app_service_create(const claw_app_service_config_t *config, claw_
 esp_err_t claw_app_service_delete(claw_app_service_handle_t h)
 {
     if (h) {
+        if (atomic_load(&h->desktop_busy)) {
+            return ESP_ERR_INVALID_STATE;
+        }
         while (h->instances) {
             app_instance_t *i = h->instances;
             h->instances = i->next;
@@ -321,7 +320,7 @@ esp_err_t claw_app_service_list(claw_app_service_handle_t h, char **out_json)
 }
 
 static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *args_json, bool replace,
-                       const claw_execution_context_t *context, claw_lua_job_id_t out_id, bool *already_running)
+                       const claw_execution_context_t *context, claw_lua_job_id_t out_id, app_desktop_launch_t *desktop)
 {
     if (!h || !app_registry_id_is_valid(id) || !context || !out_id) {
         return ESP_ERR_INVALID_ARG;
@@ -335,12 +334,21 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
         instance->session_id = context->session_id;
         instance->principal = context->principal ? strdup(context->principal) : NULL;
     }
-    app_lookup_t entry = {.id = id, .instance = instance, .desktop_only = already_running != NULL};
+    app_lookup_t entry = {.id = id, .instance = instance, .desktop_only = desktop != NULL};
     esp_err_t err = (instance && instance->principal) ? app_registry_foreach(lookup, &entry) : ESP_ERR_NO_MEM;
     if (err == ESP_OK && !entry.entry) {
         err = ESP_ERR_NOT_FOUND;
     }
+    bool auto_start = true;
+    if (err == ESP_OK && desktop && desktop->command) {
+        err = app_desktop_validate(instance->commands, desktop, &auto_start);
+    }
     if (err == ESP_OK) {
+        // The app inherits identity and causal depth, never the launcher's deadline.
+        claw_execution_context_t launch = *context;
+        launch.deadline_us = 0;
+        instance->voice_owned = desktop != NULL;
+        instance->voice_session = desktop ? context->session_id : 0;
         char name[CLAW_LUA_JOB_NAME_SIZE];
         snprintf(name, sizeof(name), "app:%.*s", (int)sizeof(name) - 5, id);
         const claw_lua_request_t request = {.path = entry.entry, .args_json = args_json ? args_json : entry.args,
@@ -358,9 +366,13 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
             prune(h);
             err = ESP_OK;
             for (app_instance_t *i = h->instances; i; i = i->next) {
-                if (already_running && !strcmp(i->id, id)) {
+                if (desktop && !strcmp(i->id, id)) {
+                    if (i->stopping) {
+                        err = CLAW_LUA_ERR_BUSY;
+                        break;
+                    }
                     memcpy(out_id, i->job, sizeof(i->job));
-                    *already_running = true;
+                    desktop->reused = true;
                     break;
                 }
                 if (strcmp(i->id, id) && (instance->background || i->background)) {
@@ -372,19 +384,25 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
                 err = CLAW_LUA_ERR_BUSY;
                 break;
             }
-            if (already_running && *already_running) {
+            if (desktop && desktop->reused) {
                 xSemaphoreGive(h->commands_lock);
                 break;
             }
-            if (err == ESP_OK && already_running) {
+            if (err == ESP_OK && !auto_start) {
+                err = APP_DESKTOP_OFFLINE;
+            }
+            if (err == ESP_OK && desktop) {
                 // The lifecycle lock serializes starts and installations. Let
                 // running Apps exchange commands while the storage is read.
                 xSemaphoreGive(h->commands_lock);
                 err = check_entry_readable(entry.entry);
                 xSemaphoreTake(h->commands_lock, portMAX_DELAY);
             }
+            if (err == ESP_OK && desktop && desktop->request->stop_requested(desktop->request->ctx)) {
+                err = ESP_ERR_TIMEOUT;
+            }
             if (err == ESP_OK) {
-                err = claw_lua_ipc_submit(h->runtime, &request, context, &ipc, out_id, &instance->endpoint);
+                err = claw_lua_ipc_submit(h->runtime, &request, &launch, &ipc, out_id, &instance->endpoint);
             }
             if (err == ESP_OK) {
                 memcpy(instance->job, out_id, sizeof(instance->job));
@@ -479,16 +497,10 @@ esp_err_t claw_app_service_start(claw_app_service_handle_t h, const char *id, co
     return start(h, id, args_json, replace, context, out_id, NULL);
 }
 
-esp_err_t claw_app_service_open_desktop(claw_app_service_handle_t h, const char *id, const claw_execution_context_t *context,
-                                        claw_lua_job_id_t out_id, bool *already_running)
+esp_err_t app_desktop_launch(claw_app_service_handle_t h, const char *id, app_desktop_launch_t *desktop,
+                             claw_lua_job_id_t job)
 {
-    if (!context || !already_running) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    *already_running = false;
-    claw_execution_context_t launch = *context;
-    launch.deadline_us = 0;
-    return start(h, id, NULL, false, &launch, out_id, already_running);
+    return start(h, id, NULL, false, desktop->request->execution, job, desktop);
 }
 
 esp_err_t claw_app_service_publish(claw_app_service_handle_t h, const char *id)
@@ -620,8 +632,9 @@ static esp_err_t reserve_reply(claw_app_service_handle_t h, const claw_app_comma
     return ESP_OK;
 }
 
-esp_err_t claw_app_service_send_command(claw_app_service_handle_t h, const claw_app_command_source_t *source,
-                                        const char *id, const char *command, const char *payload, claw_app_command_id_t reply_id)
+static esp_err_t send_command(claw_app_service_handle_t h, const claw_app_command_source_t *source,
+                              const char *id, const char *command, const char *payload, claw_app_command_id_t reply_id,
+                              const char *voice_job, SemaphoreHandle_t waiter)
 {
     if (!h || !source || !app_registry_id_is_valid(id) || !app_registry_id_is_valid(command) || !payload) {
         return ESP_ERR_INVALID_ARG;
@@ -636,7 +649,12 @@ esp_err_t claw_app_service_send_command(claw_app_service_handle_t h, const claw_
     app_instance_t *target = find_instance(h, id, false);
     esp_err_t err = target ? ESP_OK : ESP_ERR_NOT_FOUND;
     command_reply_t *r = NULL;
-    if (target && !permitted(h, cJSON_GetObjectItemCaseSensitive(target->commands, command), source)) {
+    const cJSON *acl = target ? cJSON_GetObjectItemCaseSensitive(target->commands, command) : NULL;
+    // Voice validation and admission must refer to the very same running instance.
+    if (voice_job && (!target || strcmp(target->job, voice_job) || target->stopping)) {
+        err = APP_DESKTOP_OFFLINE;
+    } else if (target && !(voice_job ? cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(acl, "allow_voice")) :
+                           permitted(h, acl, source))) {
         err = ESP_ERR_NOT_ALLOWED;
     }
     if (err == ESP_OK && reply_id) {
@@ -661,6 +679,7 @@ esp_err_t claw_app_service_send_command(claw_app_service_handle_t h, const claw_
     }
     if (r) {
         if (err == ESP_OK) {
+            r->waiter = waiter;
             memcpy(reply_id, r->id, sizeof(r->id));
             r->next = h->replies;
             h->replies = r;
@@ -670,6 +689,12 @@ esp_err_t claw_app_service_send_command(claw_app_service_handle_t h, const claw_
     }
     xSemaphoreGive(h->commands_lock);
     return err == ESP_ERR_INVALID_STATE ? ESP_ERR_NOT_FOUND : err;
+}
+
+esp_err_t claw_app_service_send_command(claw_app_service_handle_t h, const claw_app_command_source_t *source,
+                                        const char *id, const char *command, const char *payload, claw_app_command_id_t reply_id)
+{
+    return send_command(h, source, id, command, payload, reply_id, NULL, NULL);
 }
 
 esp_err_t claw_app_service_receive_command(claw_app_service_handle_t h, claw_lua_ipc_handle_t endpoint,
@@ -710,8 +735,11 @@ esp_err_t claw_app_service_reply(claw_app_service_handle_t h, const char *instan
         } else if (esp_timer_get_time() >= r->expires) {
             err = ESP_ERR_TIMEOUT;
         } else {
-            r->result = strdup(json);
+            r->result = claw_result_take(CLAW_RESULT_VALUE, strdup(json));
             err = r->result ? ESP_OK : ESP_ERR_NO_MEM;
+            if (r->waiter) {
+                xSemaphoreGive(r->waiter);
+            }
         }
     }
     xSemaphoreGive(h->commands_lock);
@@ -728,17 +756,156 @@ esp_err_t claw_app_service_command_result(claw_app_service_handle_t h, const cla
     xSemaphoreTake(h->commands_lock, portMAX_DELAY);
     prune(h);
     command_reply_t *r = find_reply(h, id);
-    bool authorized = r && (source->instance ? !strcmp(r->sender, source->instance) :
-                            r->principal && source->host && (source->host->source == CLAW_EXECUTION_CONSOLE ||
-                                                             (source->host->source == CLAW_EXECUTION_ROUTER && source->host->session_id == r->session &&
-                                                              source->host->principal && !strcmp(r->principal, source->host->principal))));
+    bool authorized = r && !r->waiter && (source->instance ? !strcmp(r->sender, source->instance) :
+                                          r->principal && source->host && (source->host->source == CLAW_EXECUTION_CONSOLE ||
+                                                                           (source->host->source == CLAW_EXECUTION_ROUTER && source->host->session_id == r->session &&
+                                                                            source->host->principal && !strcmp(r->principal, source->host->principal))));
     esp_err_t err = ESP_ERR_NOT_FOUND;
     if (authorized) {
         const char *status = r->result ? "replied" : !r->closed && esp_timer_get_time() < r->expires ?
                              "pending" : r->received ? "unknown" : "not_delivered";
-        err = asprintf(out, "{\"status\":\"%s\"%s%s}", status, r->result ? ",\"value\":" : "", r->result ? r->result : "") < 0 ?
+        err = asprintf(out, "{\"status\":\"%s\"%s%s}", status, r->result ? ",\"value\":" : "", r->result ? claw_result_data(r->result) : "") < 0 ?
               ESP_ERR_NO_MEM : ESP_OK;
     }
     xSemaphoreGive(h->commands_lock);
     return err;
+}
+
+esp_err_t claw_app_service_ready(claw_app_service_handle_t h, const char *job)
+{
+    if (!h || !job) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(h->commands_lock, portMAX_DELAY);
+    prune(h);
+    app_instance_t *instance = find_instance(h, job, true);
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    if (instance && !instance->stopping) {
+        instance->ready = true;
+        err = ESP_OK;
+    }
+    xSemaphoreGive(h->commands_lock);
+    return err;
+}
+
+esp_err_t app_desktop_state(claw_app_service_handle_t h, const char *id, const claw_app_desktop_request_t *request,
+                            bool close, claw_lua_job_id_t job, const char **state)
+{
+    esp_err_t err = ESP_OK;
+    xSemaphoreTake(h->commands_lock, portMAX_DELAY);
+    prune(h);
+    app_instance_t *i = find_instance(h, id, false);
+    if (!i || i->background) {
+        *state = "stopped";
+        job[0] = 0;
+    } else {
+        if (close && (!i->voice_owned || i->voice_session != request->execution->session_id)) {
+            err = ESP_ERR_NOT_ALLOWED;
+        } else if (close && request->stop_requested(request->ctx)) {
+            err = ESP_ERR_TIMEOUT;
+        } else if (close && !i->stopping) {
+            err = claw_lua_runtime_cancel(h->runtime, i->job, request->execution);
+            i->stopping = err == ESP_OK;
+        }
+        memcpy(job, i->job, sizeof(i->job));
+        *state = i->stopping ? "stopping" : i->ready ? "ready" : "running";
+    }
+    xSemaphoreGive(h->commands_lock);
+    return err;
+}
+
+// A single desktop worker waits outside the voice and Router tasks. The semaphore
+// wakes on an actual reply. Also observe cancellation and target exit at bounded intervals.
+#define APP_DESKTOP_CHECK_MS 20
+#define APP_DESKTOP_STACK_BYTES (12 * 1024)
+#define APP_DESKTOP_PRIORITY 4
+
+esp_err_t app_desktop_invoke(claw_app_service_handle_t h, const char *id, const char *job,
+                             const app_desktop_launch_t *launch, const char *payload, claw_result_handle_t *result)
+{
+    const claw_app_desktop_request_t *request = launch->request;
+    const claw_app_command_source_t source = {.host = request->execution};
+    claw_app_command_id_t command_id;
+    SemaphoreHandle_t waiter = xSemaphoreCreateBinary();
+    if (!waiter) {
+        return ESP_ERR_NO_MEM;
+    }
+    esp_err_t err = request->stop_requested(request->ctx) ? ESP_ERR_TIMEOUT :
+                    send_command(h, &source, id, launch->command, payload, command_id, job, waiter);
+    if (err == ESP_OK) {
+        for (;;) {
+            xSemaphoreTake(waiter, pdMS_TO_TICKS(APP_DESKTOP_CHECK_MS) + 1);
+            bool stop = request->stop_requested(request->ctx);
+            xSemaphoreTake(h->commands_lock, portMAX_DELAY);
+            prune(h);
+            command_reply_t **link = &h->replies;
+            while (*link && (*link)->waiter != waiter) {
+                link = &(*link)->next;
+            }
+            command_reply_t *r = *link;
+            if (r && !stop && !r->result && !r->closed && esp_timer_get_time() < r->expires) {
+                xSemaphoreGive(h->commands_lock);
+                continue;
+            }
+            if (r) {
+                *link = r->next;
+                *result = claw_result_retain(r->result);
+                err = *result ? ESP_OK : r->received ? APP_DESKTOP_UNKNOWN : APP_DESKTOP_UNDELIVERED;
+                reply_free(r);
+            } else {
+                err = ESP_ERR_NOT_FOUND;
+            }
+            xSemaphoreGive(h->commands_lock);
+            break;
+        }
+    }
+    vSemaphoreDelete(waiter);
+    return err;
+}
+
+typedef struct {
+    claw_app_service_handle_t service;
+    claw_app_desktop_request_t request;
+} desktop_work_t;
+
+static void desktop_worker(void *arg)
+{
+    desktop_work_t *work = arg;
+    claw_result_handle_t result = NULL;
+    esp_err_t err = app_desktop_execute(work->service, &work->request, &result);
+    atomic_store(&work->service->desktop_busy, false);
+    work->request.complete(work->request.ctx, err, result);
+    free(work);
+    claw_task_delete(NULL);
+}
+
+esp_err_t claw_app_service_desktop_async(claw_app_service_handle_t h, const claw_app_desktop_request_t *request)
+{
+    if (!h || !request || !request->execution || !request->stop_requested || !request->complete || !request->arguments) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const claw_execution_context_t *host = request->execution;
+    if (host->source != CLAW_EXECUTION_MCP || !host->principal || strcmp(host->principal, "xiaozhi") ||
+            !host->session_id || host->session_id > UINT32_MAX || host->event_hops) {
+        return ESP_ERR_NOT_ALLOWED;
+    }
+    if (atomic_exchange(&h->desktop_busy, true)) {
+        return CLAW_LUA_ERR_BUSY;
+    }
+    const claw_task_config_t config = {
+        .name = "app_desktop", .priority = APP_DESKTOP_PRIORITY, .stack_size = APP_DESKTOP_STACK_BYTES,
+        .core_id = tskNO_AFFINITY, .stack_policy = CLAW_TASK_STACK_PREFER_PSRAM
+    };
+    desktop_work_t *work = malloc(sizeof(*work));
+    if (work) {
+        *work = (desktop_work_t) {
+            .service = h, .request = *request
+        };
+        if (claw_task_create(&config, desktop_worker, work, NULL) == pdPASS) {
+            return ESP_OK;
+        }
+        free(work);
+    }
+    atomic_store(&h->desktop_busy, false);
+    return ESP_ERR_NO_MEM;
 }

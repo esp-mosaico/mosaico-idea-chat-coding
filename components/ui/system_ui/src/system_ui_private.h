@@ -38,7 +38,6 @@ extern "C" {
 #define SYSTEM_UI_LAUNCHER_MAX_APPS 32
 #define SYSTEM_UI_LAUNCHER_ID_LEN 64
 #define SYSTEM_UI_LAUNCHER_TITLE_LEN APP_REGISTRY_LAUNCHER_TITLE_BYTES
-#define SYSTEM_UI_LAUNCHER_ARGS_LEN APP_REGISTRY_LAUNCHER_ARGS_BYTES
 #define SYSTEM_UI_LAUNCHER_MAX_TILES 16
 #define SYSTEM_UI_EVENT_QUEUE_LEN 12
 
@@ -102,9 +101,7 @@ static inline int32_t system_ui_short_side_from(uint32_t width, uint32_t height)
 typedef struct system_ui_launcher_app_t {
     char id[SYSTEM_UI_LAUNCHER_ID_LEN];
     char title[SYSTEM_UI_LAUNCHER_TITLE_LEN];
-    char action[SYSTEM_UI_PATH_MAX];
     char icon_path[SYSTEM_UI_PATH_MAX];
-    char args_json[SYSTEM_UI_LAUNCHER_ARGS_LEN];
     lv_image_dsc_t icon_dsc;
     uint8_t *icon_data;
     size_t icon_data_size;
@@ -144,8 +141,6 @@ typedef struct {
 typedef struct {
     char id[SYSTEM_UI_LAUNCHER_ID_LEN];
     char title[SYSTEM_UI_LAUNCHER_TITLE_LEN];
-    char action[SYSTEM_UI_PATH_MAX];
-    char args_json[SYSTEM_UI_LAUNCHER_ARGS_LEN];
 } system_ui_launcher_request_t;
 
 /* Kept small: work events are built on caller stacks, including the system event task. */

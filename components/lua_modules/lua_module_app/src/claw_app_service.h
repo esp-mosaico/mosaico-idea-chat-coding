@@ -9,6 +9,7 @@
 #include "app_registry.h"
 #include "claw_lua_runtime.h"
 #include "claw_lua_ipc.h"
+#include "claw_result.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -56,6 +57,7 @@ esp_err_t claw_app_service_create(const claw_app_service_config_t *config, claw_
  *
  * @return
  *       - ESP_OK  On success, or handle is NULL
+ *       - ESP_ERR_INVALID_STATE  Desktop request still active
  */
 esp_err_t claw_app_service_delete(claw_app_service_handle_t handle);
 
@@ -87,7 +89,7 @@ const claw_execution_context_t *claw_app_service_desktop_context(void);
  * @param[in]  app_id     Valid App identifier
  * @param[in]  args_json  Optional JSON argument override; NULL uses manifest default args
  * @param[in]  replace    When true for a foreground App, cancel conflicting foreground Apps and retry briefly
- * @param[in]  context    Trusted execution context for job submission
+ * @param[in]  context    Trusted caller identity. The App runs beyond the caller deadline
  * @param[out] out_id     Submitted Lua job identifier
  *
  * @return
@@ -153,22 +155,46 @@ esp_err_t claw_app_service_status(claw_app_service_handle_t handle, const char *
 esp_err_t claw_app_service_foreach_desktop(claw_app_service_handle_t handle, app_registry_entry_cb_t visit, void *ctx);
 
 /**
- * @brief Open a visible foreground App with its manifest arguments or return its live instance
- * @param[in]  handle           App service
- * @param[in]  app_id           Installed desktop App ID
- * @param[in]  context          Caller identity retained by the independently running App
- * @param[out] out_id           Job ID on success
- * @param[out] already_running  True when reusing the running instance
- * @return
- *       - ESP_OK               Started or already running
- *       - ESP_ERR_INVALID_ARG  Invalid ID or required parameter missing
- *       - ESP_ERR_NOT_FOUND    No visible foreground entry with this ID
- *       - CLAW_LUA_ERR_BUSY    Another foreground owner is active
- *       - CLAW_APP_ERR_ENTRY_UNREADABLE   The installed entry cannot be read
- *       - Others               Registry, allocation, lock or submission error
+ * @brief Trusted desktop request. The host enables this endpoint only on voice-enabled desktop boards.
+ *
+ *        Inputs and callback contexts remain valid until complete, including on cancellation.
+ *        The service copies the descriptor. The completion owns one immutable result reference.
  */
-esp_err_t claw_app_service_open_desktop(claw_app_service_handle_t handle, const char *app_id,
-                                        const claw_execution_context_t *context, claw_lua_job_id_t out_id, bool *already_running);
+typedef struct {
+    const char *arguments; /*!< JSON arguments, never executable paths or source */
+    const claw_execution_context_t *execution; /*!< Trusted voice MCP caller */
+    bool (*stop_requested)(void *ctx); /*!< Cooperative cancellation and deadline */
+    void (*complete)(void *ctx, esp_err_t error, claw_result_handle_t result); /*!< Called once after admission */
+    void *ctx; /*!< Control and completion context */
+    void (*opened)(void *ctx, uint32_t generation, const char *app_id); /*!< Optional presentation notification */
+    void *opened_ctx; /*!< Borrowed presentation context */
+} claw_app_desktop_request_t;
+
+/**
+ * @brief Admit a desktop operation without blocking the caller on storage or IPC.
+ *
+ * @param[in] handle App service
+ * @param[in] request Trusted request descriptor
+ * @return
+ *       - ESP_OK  Accepted, completion may already have run
+ *       - ESP_ERR_INVALID_ARG  Incomplete request
+ *       - ESP_ERR_NOT_ALLOWED  Caller is not a voice MCP session
+ *       - CLAW_LUA_ERR_BUSY  Another desktop request is active
+ *       - ESP_ERR_NO_MEM  Cannot allocate request or worker
+ */
+esp_err_t claw_app_service_desktop_async(claw_app_service_handle_t handle, const claw_app_desktop_request_t *request);
+
+/**
+ * @brief Mark the calling App's root job ready for user interaction.
+ *
+ * @param[in] handle App service
+ * @param[in] job Exact root job ID
+ * @return
+ *       - ESP_OK  Readiness recorded
+ *       - ESP_ERR_INVALID_ARG  Missing service or job
+ *       - ESP_ERR_NOT_FOUND  Instance is no longer running
+ */
+esp_err_t claw_app_service_ready(claw_app_service_handle_t handle, const char *job);
 
 /**
  * @brief Publish a staged App package in the DATA root when the App is not running

@@ -38,7 +38,19 @@ For UDP replies, the worker buffers up to 48 compressed Opus packets, preferring
 
 On a board with the System UI Launcher, ask Xiaozhi to open an installed App by its display name. The native `desktop_apps` tool accepts `{"action":"list"}` and returns visible foreground Apps with their `app_id` and `display_name`. Pass a non-null `next_cursor` as `cursor` to read the next page. Then call it with `{"action":"open","app_id":"guess_number"}` for an installed App with that ID.
 
-The desktop service starts the installed entry with its manifest arguments. The reply includes a job ID and `started` or `already_running`. A different foreground owner returns `busy`. An unreadable entry file returns `app_unreadable` and leaves the current screen in place. Opening an App dismisses the matching voice overlay, and the App keeps running after the conversation ends. The registry is available again after reboot. The `last_opened_app` field in voice status identifies the most recent successful open in the current conversation. If a published script already owns the tool name at upgrade, the native tool advertises a numbered suffix.
+The desktop service starts the installed entry with its manifest arguments. The reply includes a job ID and `started` or `already_running`. A different foreground owner returns `busy`. An unreadable entry file returns `app_unreadable` and leaves the current screen in place. Opening an App dismisses the matching voice overlay, and the App keeps running after the conversation ends. The registry is available again after reboot. The `last_opened_app` field in voice status identifies the most recent successful open in the current conversation. If a published script already owns the tool name at upgrade, the native tool advertises a numbered suffix. The same rule applies to the four Lua control tools. Use their advertised names and the exact call in each publication receipt.
+
+Use `desktop_apps` with the following actions and an installed visible foreground `app_id`. Use `list` without an ID to resolve a name.
+
+| Action | Behavior |
+| --- | --- |
+| `describe` | List the commands the App exposes to voice, including their descriptions, payload fields and automatic start policy. |
+| `open` | Launch or reuse an instance. `started` acknowledges admission. With `wait_ready=true`, wait up to two seconds for `ready`. Check `status` after `starting`. |
+| `status` | Read `running`, `ready`, `stopping` or `stopped`. Only the App can declare readiness. |
+| `invoke` | Supply `command` and optional object `payload`. The device validates fields before launch. An offline App requires `auto_start=true` on this command. The tool returns the value supplied by `app.reply`. |
+| `close` | Request cancellation only of an App started by this voice conversation. Check `status` to confirm exit. |
+
+On `unknown`, timeout or lost delivery, verify the operation before retrying. The App might already have acted. Every new tool call needs its own RPC ID. Within the current conversation, a bounded history replays the original receipt for an identical retransmission and rejects changes to the tool or arguments under a retained ID. Use a fresh ID to request current status.
 
 ## Lua tools
 
@@ -50,13 +62,10 @@ Xiaozhi can discover tools while MQTT is idle and call them during a conversatio
 | `lua_run` | Takes an `async=true` script and optional `args`. Returns a receipt immediately. Both launch tools accept a positive `timeout_ms` up to the registered limit. |
 | `lua_jobs` | Use `action="list"` for retained voice jobs, `"get"` or `"tail"` with a string `job_id` for a snapshot or logs. Logs require a retained runtime record. Optional `since_seq` is a decimal string and `max_bytes` is 1..1024. |
 | `lua_stop` | Requests cancellation by string `job_id`. Check the returned status. |
-| `run_lua_async` | Takes a registered `script` name and an optional `args` object. Returns `task_id`, `script` and `status` immediately. A `running` receipt confirms acceptance. |
-| `get_lua_result` | Takes an optional integer `task_id`. Omit it to check the latest Lua task. A `done` receipt includes the script's inline JSON value in `result` when available. Failed tasks include an `error` message. |
-| `cancel_lua_task` | Requires a Lua `task_id`. Cancellation is cooperative. Check again if the status is `cancelling`. Prior side effects cannot be undone. |
 
-For example, Xiaozhi can call `run_lua_async` with `{"script":"read_device_status","args":{"include_memory":true}}`. Each eligible script advertises background support and its inputs in its own tool declaration. The device accepts only listed names. It never takes a script path or source code from this tool.
+For example, Xiaozhi can call `lua_run` with `{"script":"read_device_status","args":{"include_memory":true}}`. Each eligible script advertises background support and its inputs in its own tool declaration. The device accepts only listed names. It never takes a script path or source code from this tool.
 
-One background Lua task can run alongside an Agent task and one foreground call, subject to runtime capacity. If the background slot is occupied, a foreground call continues waiting until it finishes or can yield. A second immediate background request returns busy. An accepted background task survives the end of the conversation or a lost connection. Check its status before resubmitting. The newest four background Lua tasks and the latest foreground call remain in memory across conversations. Terminal states are `done`, `failed`, `timeout` and `stopped`. The older tools that use `task_id` report `cancelling` and `cancelled` for `stopping` and `stopped`. Keep the serialized result within 4095 bytes and the runtime inline limit. If the result exceeds either limit, the receipt keeps the execution status and includes `delivery_error="result_too_large"` instead of the value. This also applies to direct calls by name. Report the status and avoid repeating the action.
+One background Lua task can run alongside an Agent task and one foreground call, subject to runtime capacity. If the background slot is occupied, a foreground call continues waiting until it finishes or can yield. A second immediate background request returns busy. An accepted background task survives the end of the conversation or a lost connection. Check its status before resubmitting. The newest four background Lua tasks and the latest foreground call remain in memory across conversations. Terminal states are `done`, `failed`, `timeout` and `stopped`. Keep the serialized result within 4095 bytes and the runtime inline limit. If the result exceeds either limit, the receipt keeps the execution status and includes `delivery_error="result_too_large"` instead of the value. This also applies to direct calls by name. Report the status and avoid repeating the action.
 
 ### Publish a script for Xiaozhi
 
@@ -84,18 +93,20 @@ return require("xiaozhi").publish_script({
 })
 ```
 
-Set `async=true` to allow foreground calls to yield and enable `lua_run` and `run_lua_async`. With the example inputs, the receipt contains `direct_call={name="countdown",arguments={seconds=10}}` and `async_call={name="run_lua_async",arguments={script="countdown",args={seconds=10}}}`. Omit `arguments` to publish without preparing specific inputs. Xiaozhi can then submit `{"script":"countdown","args":{"seconds":10}}`. Only the nested object becomes Lua's global `args`. The direct tool takes `{"seconds":10}`. A connected client can refresh its catalogue on a tool-list change notification. For a newly published asynchronous script, `run_lua_async` accepts its registered name immediately, including on a cached connection.
+Set `async=true` to allow foreground calls to yield and enable `lua_run`. With the example inputs, the receipt contains `direct_call={name="countdown",arguments={seconds=10}}` and `async_call={name="lua_run",arguments={script="countdown",args={seconds=10}}}`. Omit `arguments` to publish without preparing specific inputs. Xiaozhi can then submit `{"script":"countdown","args":{"seconds":10}}`. Only the nested object becomes Lua's global `args`. The direct tool takes `{"seconds":10}`. A connected client can refresh its catalogue on a tool-list change notification. For a newly published asynchronous script, `lua_run` accepts its registered name immediately, including on a cached connection.
 
 - Declare up to six named inputs with `type`, `description` and optional `required=true`. Supported types are `string`, `boolean`, `integer` (signed 32-bit), `number`, `object` and `array`. Describe defaults, units and ranges. Apply defaults and validate ranges and nested values in the script.
 - Declared inputs are checked on both call paths. Missing required inputs, wrong types, unknown keys and duplicate keys are rejected before execution. With `async=true` and no declarations the script accepts no inputs. For `register_script`, omitting both `async` and `parameters` preserves the original direct call and its untyped arguments.
 - Publication compiles the file and saves its source and declarations together. Each job uses the version it started with. Editing or removing the draft leaves the published version available. Republishing changed content or declarations increments its revision. Retrying an identical publication returns the existing revision. Published scripts use installed Lua modules and should be self-contained. For `publish_script`, omitted parameters declare an empty schema.
 - A local console, Router or service script can use `register_script` to save the same persistent snapshot. Both entry points share the catalogue and revision history. Use `unpublish_script` to remove a tool saved through either entry point.
 - Use a trusted local file. Names accept letters, digits, underscores, dots and hyphens. Script names and descriptions allow 63 and 159 bytes respectively. Parameter names and descriptions allow 31 and 95 bytes. The timeout defaults to 15000 ms and must be 1–120000 ms.
-- The device loads published source when a tool is called. The available storage and index memory budget govern how many scripts fit. MCP clients follow `nextCursor` through tool arrays of up to 14 KiB each. Restart discovery when a catalogue change invalidates a cursor. A failed publication preserves the previous revision. Errors include `index_full`, `storage_full`, `tool_too_large` (a field, parameter count or page limit is exceeded) and `invalid_arguments` (the proposed call inputs fail validation). An idle MQTT connection refreshes after the catalogue changes. Device startup restores published scripts automatically.
+- The script registry owns immutable declarations, revision checks, the index budget and the private records. Tool discovery only reads the index. A call pins the validated revision before a short-lived reader loads the source. The timeout includes loading. If a commit or read already holds the storage gate, admission reports busy and starts no job. Cancellation during loading prevents Router dispatch. The available storage and index memory budget govern how many scripts fit. MCP clients follow `nextCursor` through tool arrays of up to 14 KiB each. Restart discovery when a catalogue change invalidates a cursor. A failed publication preserves the previous revision. Errors include `index_full`, `storage_full`, `tool_too_large` (a field, parameter count or page limit is exceeded) and `invalid_arguments` (the proposed call inputs fail validation). An idle MQTT connection refreshes after the catalogue changes. Device startup restores published scripts automatically.
 
 ## Agent tools
 
-Xiaozhi delegates through the IM gateway and the device’s message and Agent output rules. The IM binding for channel `xiaozhi`, chat `voice` stores the device’s selection in NVS. The shared IM catalog owns the title and source. The Agent persists conversation history. Ordinary voice turns stay out of the catalog. A custom router configuration must forward incoming text to `agent_input` and Agent output to `im_send` on its original route. The default rules `im_any_message_agent` and `agent_out_message` do both.
+The application injects a voice channel. Xiaozhi owns the MCP conversation, receipts and spoken notifications. The channel handles session commands as a Router responder and delegates prompts through the IM gateway and the device’s message and Agent output rules. Agent Host handles asynchronous admission on its stream worker. The channel matches the original correlation, session, turn and output event before delivering a final reply. Switching the selected session leaves active tasks on their original route.
+
+The IM binding for channel `xiaozhi`, chat `voice` stores the device’s selection in NVS. The shared IM catalog owns the title and source. The Agent persists conversation history. Ordinary voice turns stay out of the catalog. A custom router configuration must forward incoming text to `agent_input` and Agent output to `im_send` on its original route. The default rules `im_any_message_agent` and `agent_out_message` do both.
 
 | Device MCP tool | Behavior |
 | --- | --- |
@@ -110,9 +121,9 @@ Task receipts include `claw_session_id`, `title`, `task_id`, `status` and `resul
 
 Everyone using the device shares the selected session. Voice can use public Web and IM sessions in the catalog and returns their names and delegated results to the configured Xiaozhi server. Each persistent session keeps its original source. Voice turns reply to their own task. Web continuations of a voice session reply in Web.
 
-After a `running` receipt, the device may prompt Xiaozhi to read the result of the latest Agent task or a retained Lua task. It waits for playback to finish and 1.2 seconds of quiet microphone input. Within 60 seconds of completion, failure or timeout, it attempts one `listen` message with `state="detect"` and `text="agent done N"` or `text="lua done N"` in the original conversation. A terminal lookup, cancellation or the end of the conversation suppresses the prompt. Only the latest Agent request can trigger an Agent prompt.
+After a `running` receipt, the device may prompt Xiaozhi to read the result of the latest Agent task or a retained Lua task. It waits for playback to finish and 1.2 seconds of quiet microphone input. Within 60 seconds of completion, failure or timeout, it attempts one `listen` message with `state="detect"` and `text="agent done N"` or `text="lua done JOB_ID"` in the original conversation. A terminal lookup, cancellation or the end of the conversation suppresses the prompt. Only the latest Agent request can trigger an Agent prompt.
 
-During the prompt turn the device accepts only the corresponding `get_agent_result` or `get_lua_result` for that number. A new user utterance takes precedence. Automatic speech depends on the server accepting the prompt and the model calling the tool. If you hear no result, ask Xiaozhi to check the task or read it on the chat page.
+During the prompt turn the device accepts only `get_agent_result` for the indicated Agent task or `lua_jobs` with `action="get"` and the indicated Lua `job_id`. A new user utterance takes precedence. Automatic speech depends on the server accepting the prompt and the model calling the tool. If you hear no result, ask Xiaozhi to check the task or read it on the chat page.
 
 In `xiaozhi.status()` and the `xiaozhi` object in `GET /api/status`, `agent_hint_id` is the most recent task number sent as a prompt in this conversation, or zero. `agent_hint_read` becomes true when the device answers a matching lookup during the prompt turn. Playback is tracked separately by `played_frames`. These fields reset when a new conversation starts.
 
@@ -141,9 +152,11 @@ The service holds the latest 20 turns in PSRAM, with 767 user bytes and 2047 rep
 `ask_agent` uses the IM ingress and reply routes. Other business calls use
 Router requests with `source="xiaozhi"`, `event_type="tool"` and the registered
 script or native command name as `event_key`. Arguments appear in `event.payload`.
-The registered version stays private and is copied at admission. The voice
-worker serves native controls only when selected by Router. Discovery and
-audio remain local to the voice service.
+The registry pins the selected revision at admission. Only the trusted Router
+responder receives the loaded source. The App service handles desktop requests
+asynchronously. IM handles public session commands through the voice channel.
+The voice worker serves Router-selected lookups and cancellations for its own
+receipts. Discovery and audio remain local to the voice service.
 
 An explicit `run_script` with `reply=true` replaces the default tool for that
 request. Dropping or consuming the request suppresses the default. The voice

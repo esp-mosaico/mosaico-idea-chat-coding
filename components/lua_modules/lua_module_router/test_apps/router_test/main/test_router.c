@@ -1399,6 +1399,59 @@ static void retain_reply(void *ctx, const char *id, const char *status, claw_res
     *held = claw_result_retain(result);
 }
 
+typedef struct {
+    atomic_uint attempts;
+    atomic_uint admitted;
+    claw_router_native_request_t request;
+} native_probe_t;
+
+static esp_err_t admit_native(void *ctx, const claw_router_native_request_t *request)
+{
+    native_probe_t *probe = ctx;
+    if (!atomic_fetch_add(&probe->attempts, 1)) {
+        return ESP_ERR_NOT_FINISHED;
+    }
+    probe->request = *request;
+    atomic_fetch_add(&probe->admitted, 1);
+    return ESP_OK;
+}
+
+TEST_CASE("native replies survive admission retry and cancellation drains accepted work", "[router]")
+{
+    command_fixture_start();
+    const claw_execution_context_t owner = {.source = CLAW_EXECUTION_MCP, .principal = "device", .session_id = 5};
+    native_probe_t probe = {0};
+    const claw_router_responder_t responder = {.native = admit_native, .native_ctx = &probe, .timeout_ms = 5000};
+    claw_event_t packet;
+    event(&packet, "native");
+    claw_result_handle_t held = NULL, result = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_request_bound(router, &packet, &owner, &responder, retain_reply, &held));
+    wait_count(&probe.admitted, 1);
+    TEST_ASSERT_EQUAL(2, atomic_load(&probe.attempts));
+    TEST_ASSERT_FALSE(probe.request.stop_requested(probe.request.ctx));
+    TEST_ASSERT_EQUAL_STRING("device", probe.request.execution->principal);
+    claw_result_handle_t sent = claw_result_take(CLAW_RESULT_VALUE, strdup("42"));
+    probe.request.complete(probe.request.ctx, ESP_OK, sent);
+    wait_count(&callbacks, 1);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_poll_command(router, packet.event_id, &owner, NULL, NULL, &result));
+    TEST_ASSERT_EQUAL_PTR(sent, held);
+    TEST_ASSERT_EQUAL_PTR(held, result);
+    claw_result_release(result);
+    claw_result_release(held);
+    event(&packet, "cancel-native");
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_request_bound(router, &packet, &owner, &responder, NULL, NULL));
+    wait_count(&probe.admitted, 2);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_cancel_event(router, packet.event_id, &owner));
+    TEST_ASSERT_TRUE(probe.request.stop_requested(probe.request.ctx));
+    probe.request.complete(probe.request.ctx, ESP_OK, claw_result_take(CLAW_RESULT_VALUE, strdup("true")));
+    wait_count(&callbacks, 2);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_poll_command(router, packet.event_id, &owner, NULL, NULL, &result));
+    TEST_ASSERT_EQUAL(CLAW_RESULT_ERROR, claw_result_kind(result));
+    TEST_ASSERT_NOT_NULL(strstr(claw_result_data(result), "cancelled"));
+    claw_result_release(result);
+    reply_fixture_close();
+}
+
 TEST_CASE("command polling consumes only owned replies and drains their storage", "[router]")
 {
     command_fixture_start();

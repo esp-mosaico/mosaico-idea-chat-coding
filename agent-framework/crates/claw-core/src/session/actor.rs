@@ -394,6 +394,7 @@ where
             SessionCommand::Input {
                 lease,
                 request,
+                interrupt,
                 message,
                 cancelled,
                 ack,
@@ -403,7 +404,9 @@ where
                 } else if let Some(request) = request {
                     self.respond(lease, request, message, ack);
                 } else if self.accepts(lease) {
-                    self.apply_control(ControlOp::Interrupt);
+                    if interrupt {
+                        self.apply_control(ControlOp::Interrupt);
+                    }
                     self.append(lease, message, ack);
                 } else {
                     self.reject_closed(ack);

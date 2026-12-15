@@ -126,7 +126,7 @@ esp_err_t router_reply_reserve_locked(claw_event_router_handle_t h, router_event
     r->source = packet->context.source;
     r->session = packet->context.session_id;
     r->agent = packet->context.agent_id;
-    r->pollable = request->responder && request->responder->command;
+    r->pollable = request->responder && (request->responder->command || request->responder->native);
     r->callback = request->callback;
     r->ctx = request->ctx;
     packet->reply = r;
@@ -444,7 +444,7 @@ esp_err_t claw_event_router_poll_command(claw_event_router_handle_t h, const cha
                                          const claw_execution_context_t *ctx, claw_router_command_fn serve,
                                          void *arg, claw_result_handle_t *result)
 {
-    if (!h || !id || !ctx || !ctx->principal || !serve || !result) {
+    if (!h || !id || !ctx || !ctx->principal || !result) {
         return ESP_ERR_INVALID_ARG;
     }
     *result = NULL;
@@ -466,22 +466,37 @@ esp_err_t claw_event_router_poll_command(claw_event_router_handle_t h, const cha
         router_unlock(h);
         return ESP_ERR_NOT_FINISHED;
     }
+    if (!serve) {
+        router_unlock(h);
+        return ESP_ERR_INVALID_ARG;
+    }
     // Claim once. The coordinator now drains this call even on cancellation.
     r->command = NULL;
     router_unlock(h);
     char *body = NULL;
     esp_err_t err = serve(arg, &body);
-    claw_result_handle_t payload = claw_result_take(err == ESP_OK ? CLAW_RESULT_VALUE : CLAW_RESULT_ERROR, body);
+    router_reply_native_complete(e, err, claw_result_take(err == ESP_OK ? CLAW_RESULT_VALUE : CLAW_RESULT_ERROR, body));
+    return ESP_ERR_NOT_FINISHED;
+}
+
+void router_reply_native_complete(void *ctx, esp_err_t err, claw_result_handle_t result)
+{
+    router_execution_t *e = ctx;
+    claw_event_router_handle_t h = e->owner;
     router_lock(h);
     if (esp_timer_get_time() >= e->native_context.deadline_us) {
-        claw_result_release(payload);
         err = ESP_ERR_TIMEOUT;
-    } else {
-        store_locked(h, r, err == ESP_OK ? "done" : "failed", payload);
+    }
+    if (!result && err == ESP_OK) {
+        err = ESP_ERR_NO_MEM;
+    }
+    if (err == ESP_ERR_TIMEOUT || h->stopping || e->packet->cancelled) {
+        claw_result_release(result);
+    } else if (result) {
+        store_locked(h, e->packet->reply, err == ESP_OK ? "done" : "failed", result);
     }
     e->completion_error = err;
     e->completed = true;
     xSemaphoreGive(h->wake);
     router_unlock(h);
-    return ESP_ERR_NOT_FINISHED;
 }

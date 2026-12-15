@@ -14,18 +14,9 @@
 
 static const char *TAG = "app_ui";
 
-static bool action_is_lua_script(const char *action)
-{
-    if (!action || action[0] != '/' || strstr(action, "..")) {
-        return false;
-    }
-    size_t len = strlen(action);
-    return len > 4 && !strcmp(action + len - 4, ".lua");
-}
-
 static void launcher_select(const system_ui_launcher_item_t *selection, void *ctx)
 {
-    if (!selection || !action_is_lua_script(selection->action)) {
+    if (!selection || !selection->id) {
         ESP_LOGW(TAG, "invalid launcher action");
         return;
     }
@@ -34,12 +25,12 @@ static void launcher_select(const system_ui_launcher_item_t *selection, void *ct
         return;
     }
     claw_lua_job_id_t id;
-    esp_err_t err = claw_app_service_start(apps, selection->id, selection->args_json, true, claw_app_service_desktop_context(), id);
+    esp_err_t err = claw_app_service_start(apps, selection->id, NULL, true, claw_app_service_desktop_context(), id);
     app_runtime_release(ctx);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "launcher submission failed: %s", esp_err_to_name(err));
     } else {
-        ESP_LOGI(TAG, "launcher accepted job=%s action=%s", id, selection->action);
+        ESP_LOGI(TAG, "launcher accepted job=%s app=%s", id, selection->id);
     }
 }
 

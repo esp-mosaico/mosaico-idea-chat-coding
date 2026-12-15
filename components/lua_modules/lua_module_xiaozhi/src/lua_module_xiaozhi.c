@@ -207,7 +207,7 @@ static int script_error(lua_State *L, esp_err_t err)
 }
 
 // Prepare call parameters before committing. Publication itself never submits a job.
-static int prepare_receipt(lua_State *L, const char *name, const xz_parameters_t *params, int *receipt)
+static int prepare_receipt(lua_State *L, const char *name, const char *run_tool, const xz_parameters_t *params, int *receipt)
 {
     lua_getfield(L, 1, "arguments");
     int args = lua_gettop(L);
@@ -252,7 +252,7 @@ static int prepare_receipt(lua_State *L, const char *name, const xz_parameters_t
     lua_setfield(L, *receipt, "direct_call");
     if (params && params->async) {
         lua_newtable(L);
-        lua_pushliteral(L, XZ_RUN_LUA);
+        lua_pushstring(L, run_tool);
         lua_setfield(L, -2, "name");
         lua_newtable(L);
         lua_pushstring(L, name);
@@ -278,9 +278,9 @@ static int register_native_draft(lua_State *L)
 {
     native_registration_t *r = lua_touserdata(L, 1);
     const char *source = NULL;
-    if (!read_draft(L, r->path, r->owner->max_script_bytes, &source)) {
+    if (!read_draft(L, r->path, xz_script_limit(r->owner->published), &source)) {
         uint32_t revision;
-        r->err = xz_script_publish(r->owner, r->name, r->description, source, r->timeout_ms,
+        r->err = xz_script_publish(r->owner->published, r->name, r->description, source, r->timeout_ms,
                                    &untyped_parameters, &revision);
     }
     return 0;
@@ -296,7 +296,8 @@ esp_err_t claw_xiaozhi_register_script(claw_xiaozhi_handle_t s, const char *name
         return ESP_ERR_NO_MEM;
     }
     native_registration_t request = {.owner = s, .name = name, .description = desc, .path = path,
-                                     .timeout_ms = ms, .err = ESP_ERR_INVALID_ARG};
+                                     .timeout_ms = ms, .err = ESP_ERR_INVALID_ARG
+                                    };
     lua_pushcfunction(L, register_native_draft);
     lua_pushlightuserdata(L, &request);
     int status = lua_pcall(L, 1, 0, 0);
@@ -329,7 +330,9 @@ static int configure_script(lua_State *L, bool publish)
     if (!s) {
         return claw_lua_module_error(L, "unavailable", "Xiaozhi voice is disabled");
     }
-    size_t limit = s->max_script_bytes;
+    size_t limit = xz_script_limit(s->published);
+    char run_tool[XZ_TOOL_NAME];
+    strlcpy(run_tool, s->methods[XZ_RUN], sizeof(run_tool));
     claw_service_ref_release(ref);
     const char *source = NULL;
     int error_values = read_draft(L, path, limit, &source);
@@ -338,7 +341,7 @@ static int configure_script(lua_State *L, bool publish)
     }
     int receipt = 0;
     if (publish) {
-        error_values = prepare_receipt(L, name, params, &receipt);
+        error_values = prepare_receipt(L, name, run_tool, params, &receipt);
         if (error_values) {
             return error_values;
         }
@@ -349,7 +352,7 @@ static int configure_script(lua_State *L, bool publish)
     }
     uint32_t revision;
     const xz_parameters_t *schema = !publish && !params ? &untyped_parameters : params;
-    esp_err_t err = xz_script_publish(s, name, description, source, (uint32_t)timeout, schema, &revision);
+    esp_err_t err = xz_script_publish(s->published, name, description, source, (uint32_t)timeout, schema, &revision);
     claw_service_ref_release(ref);
     if (err != ESP_OK) {
         return script_error(L, err);
@@ -385,7 +388,7 @@ static int list_scripts(lua_State *L)
         return claw_lua_module_error(L, "unavailable", "Xiaozhi voice is disabled");
     }
     cJSON *page = cJSON_CreateObject();
-    esp_err_t err = page ? xz_script_list(s, cursor, page) : ESP_ERR_NO_MEM;
+    esp_err_t err = page ? xz_script_list(s->published, cursor, page) : ESP_ERR_NO_MEM;
     claw_service_ref_release(ref);
     char *json = err == ESP_OK ? cJSON_PrintUnformatted(page) : NULL;
     cJSON_Delete(page);
@@ -410,7 +413,7 @@ static int unpublish_script(lua_State *L)
     if (!s) {
         return claw_lua_module_error(L, "unavailable", "Xiaozhi voice is disabled");
     }
-    esp_err_t err = xz_script_unpublish(s, name);
+    esp_err_t err = xz_script_unpublish(s->published, name);
     claw_service_ref_release(ref);
     return err == ESP_OK ? result(L, err) : script_error(L, err);
 }

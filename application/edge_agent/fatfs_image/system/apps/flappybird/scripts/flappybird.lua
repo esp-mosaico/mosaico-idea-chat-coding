@@ -943,6 +943,10 @@ local run_ok, run_err = xpcall(function()
 
         update_particles(df)
         render()
+        if frame_count == 0 then
+            local installed, app = pcall(require, "app")
+            if installed and app.ready then app.ready() end
+        end
         frame_count = frame_count + 1
         local rest = FRAME_MS - (time.millis() - frame_started)
         -- Let idle and lower-priority work run even when rendering misses its frame budget.
