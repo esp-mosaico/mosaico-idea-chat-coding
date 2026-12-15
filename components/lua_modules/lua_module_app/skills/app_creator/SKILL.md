@@ -1,13 +1,13 @@
 ---
 {
   "name": "app_creator",
-  "description": "Create, update, or remove a launcher App (a Lua program started from the device UI); not for Skills. For create or update, activate it together with lua_package_authoring and builtin_lua_modules."
+  "description": "Create, update, or remove foreground or background Lua Apps, including Apps controlled by Xiaozhi voice. For create or update, activate it together with lua_package_authoring and builtin_lua_modules."
 }
 ---
 
 # App Creator
 
-Runtime Apps live in `<APPS_ROOT>/<app_id>/`; SYSTEM Apps are read-only. Use `skill_creator` when the model, not the UI, should invoke the behavior.
+Runtime Apps live in `<APPS_ROOT>/<app_id>/`; SYSTEM Apps are read-only. Use `skill_creator` for Agent instructions and workflows. Use an App for a running instance that handles commands.
 
 ## Create Or Update
 
@@ -19,9 +19,11 @@ Runtime Apps live in `<APPS_ROOT>/<app_id>/`; SYSTEM Apps are read-only. Use `sk
    {"schema_version": 1, "id": "app_id", "display_name": "Name", "entry": "scripts/main.lua"}
    ```
 
-   `id` matches the directory and uses 1–63 of `A-Z a-z 0-9 _ -`; `display_name` fits 39 UTF-8 bytes; paths are package-relative. For `icon`, `args`, `order`, `visible`, `run_mode` or `commands`, read `{CUR_SKILL_DIR}/references/app-package-spec.md`. Never fabricate JPEG data; omit `icon` instead.
+   `id` matches the directory and uses 1–63 of `A-Z a-z 0-9 _ -`; `display_name` fits 39 UTF-8 bytes; paths are package-relative. For `icon`, `args`, `order`, `visible`, `run_mode`, `allow_voice` or `commands`, read `{CUR_SKILL_DIR}/references/app-package-spec.md`. Never fabricate JPEG data; omit `icon` instead.
 4. Run `require("runtime").check({path=...})` on every written script. If `launcher.json` sets `icon`, confirm the file exists with exact case; publication silently drops a missing icon.
 5. Publish with `return require("app").publish("app_id")` and report its result as is. It validates the manifest, so do not re-check it by hand.
+
+For a voice-controlled App, read `{CUR_SKILL_DIR}/references/app-package-spec.md`. Set top-level `allow_voice=true` for a hidden or background App that should be available to Xiaozhi. Enable only the requested commands and implement them with `app.receive_command()` and `app.reply()`. Set `auto_start=true` on a command only when it should start an offline App. After publication, Xiaozhi can discover it through the `apps` tool.
 
 For a UI, use `lvgl` for widgets, forms, settings, lists and scrolling, and `display` for games, animations, gauges, visualizations and camera overlays; a job owns the screen through one of them. For a widget UI with a custom-drawn area, let `lvgl` own the screen and show a `display.OffscreenCanvas` with `picture:set_pixels(canvas)`.
 

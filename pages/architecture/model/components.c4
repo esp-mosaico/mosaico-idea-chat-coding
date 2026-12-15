@@ -130,8 +130,8 @@ model {
           metadata { source 'components/lua_modules/lua_module_app/src/lua_module_app.c' }
         }
         service = native_service 'App service' {
-          description '按注册入口启动，管理前后台实例与就绪状态，校验语音命令并通过 IPC 等待业务回复'
-          metadata { source 'components/lua_modules/lua_module_app/src/claw_app_service.c; components/lua_modules/lua_module_app/src/claw_app_desktop.c' }
+          description '按注册入口启动，管理前后台实例与就绪状态。分别校验应用和命令的语音权限，通过 IPC 等待业务回复。'
+          metadata { source 'components/lua_modules/lua_module_app/src/claw_app_service.c; components/lua_modules/lua_module_app/src/claw_app_voice.c' }
         }
       }
       im = lua_module 'lua_module_im' {
@@ -178,12 +178,8 @@ model {
           metadata { source 'components/lua_modules/lua_module_xiaozhi/src/lua_module_xiaozhi.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_chat.c' }
         }
         service = native_service 'Xiaozhi voice' {
-          description '负责本地唤醒、MQTT 控制、UDP 或 WebSocket 音频、MCP 工具发现、重复请求识别和回执播报。通过 Router 请求桌面、会话和脚本操作，向应用注入的通道发布委派。保留最近 20 轮字幕，Agent 与 Lua 后台任务各保留最近 4 条回执。语音历史引用可交付的共享结果。后台任务完成后 60 秒内可在原对话中提示回查。'
-          metadata { source 'components/lua_modules/lua_module_xiaozhi/src/claw_xiaozhi_service.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_wake.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_scripts.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tasks.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tools.c' }
-        }
-        scripts = native_service 'Published scripts' {
-          description '持有声明、版本、索引预算和 DATA 记录。工具发现只读索引。异步读取固定已校验版本，提交前检查取消和截止时间。'
-          metadata { source 'components/lua_modules/lua_module_xiaozhi/src/xz_script_registry.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_script_store.c' }
+          description '负责语音交互、MCP 工具发现、重复请求识别和回执播报。MCP 提供 agent 和 apps，无需桌面。应用、会话和任务控制通过 Router 请求。agent 的 ask 操作由 IM 通道经 Router 委派给 Claw Agent。保留最近 20 轮字幕和 4 条 Agent 任务回执。后台任务完成后 60 秒内可在原对话中提示回查。'
+          metadata { source 'components/lua_modules/lua_module_xiaozhi/src/claw_xiaozhi_service.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_wake.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_catalog.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tasks.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tools.c' }
         }
       }
       scheduler = lua_module 'lua_module_scheduler' {

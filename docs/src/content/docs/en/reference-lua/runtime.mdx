@@ -23,7 +23,7 @@ Each job has its own VM. The application creates the runtime, registers modules 
 | `lua_run` | `path`; optional `args`, `timeout_ms`, `name`, `exclusive`, `replace` | Return accepted and a job ID; deliver the result and printed output to the originating Agent later |
 | `lua_jobs` | `action=list/get/tail/stop` | List owned jobs, fetch a status or result, read logs, or request cancellation; get/tail/stop take exactly one of `job_id` or `name`, and stop may use `all=true` instead, filtered by `exclusive`, with `wait_ms` of 0–10000 milliseconds. Fields another action uses are ignored |
 
-`yield_time_ms` controls the foreground wait. The firmware default is 3000 ms, configurable with `CONFIG_CLAW_LUA_DEFAULT_YIELD_MS`. Set it to `0` to wait for completion. A `running` receipt keeps the same job alive. Do not resubmit or poll. Wait for the actual result before taking dependent actions. For Xiaozhi delegations through `ask_agent`, the outer call handles background execution and the inner `lua_exec` waits for completion.
+`yield_time_ms` controls the foreground wait. The firmware default is 3000 ms, configurable with `CONFIG_CLAW_LUA_DEFAULT_YIELD_MS`. Set it to `0` to wait for completion. A `running` receipt keeps the same job alive. Do not resubmit or poll. Wait for the actual result before taking dependent actions. When Xiaozhi calls `agent` with `action="ask"`, the outer call handles background execution and the inner `lua_exec` waits for completion.
 
 Background job `name` and `exclusive` values accept up to 31 UTF-8 bytes. If a matching job is active, `replace=true` requests cancellation and returns busy. Submit again after the old job releases its resources; exclusive ownership never overlaps.
 

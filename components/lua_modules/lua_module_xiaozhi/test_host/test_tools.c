@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <assert.h>
-#include <errno.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,53 +12,22 @@
 #include "lua_module_app.h"
 #include "lua_module_xiaozhi.h"
 #include "xiaozhi_internal.h"
-#include "xz_script_private.h"
 #include "voice_agent_fixture.h"
-#include <pthread.h>
 #include "xiaozhi_quiet.h"
 
 #define WAIT_MS 5000
 #define member cJSON_GetObjectItemCaseSensitive
 
-// Inject ENOSPC only on the publishing thread, leaving concurrent Lua jobs unaffected.
-static _Thread_local bool disk_full;
-ssize_t __real_write(int fd, const void *data, size_t size);
-ssize_t __wrap_write(int fd, const void *data, size_t size)
-{
-    if (disk_full) {
-        errno = ENOSPC;
-        return -1;
-    }
-    return __real_write(fd, data, size);
-}
-
-// Hold a committed record open to exercise cancellation, deadlines and
-// discovery without depending on filesystem speed or worker scheduling.
-static atomic_bool pause_read, reading;
-static pthread_t caller;
-FILE *__real_fopen(const char *path, const char *mode);
-FILE *__wrap_fopen(const char *path, const char *mode)
-{
-    if (atomic_load(&pause_read) && !strcmp(mode, "rb") && strstr(path, ".tool")) {
-        assert(!pthread_equal(pthread_self(), caller));
-        atomic_store(&reading, true);
-        while (atomic_load(&pause_read)) {
-            usleep(1000);
-        }
-    }
-    return __real_fopen(path, mode);
-}
-
 // Advance past the native deadline on either side of the inbox handoff.
 // The sender still owns the commands lock at the first injection point.
 static atomic_bool expire_inbox, hold_consumed;
-#define DESKTOP_LATE_US (11LL * 1000000)
+#define APP_LATE_US (11LL * 1000000)
 esp_err_t __real_claw_lua_ipc_send_typed(claw_lua_ipc_handle_t e, const void *type, const void *data, size_t len);
 esp_err_t __wrap_claw_lua_ipc_send_typed(claw_lua_ipc_handle_t e, const void *type, const void *data, size_t len)
 {
     esp_err_t err = __real_claw_lua_ipc_send_typed(e, type, data, len);
     if (err == ESP_OK && atomic_exchange(&expire_inbox, false)) {
-        host_advance_time(DESKTOP_LATE_US);
+        host_advance_time(APP_LATE_US);
     }
     return err;
 }
@@ -71,7 +39,7 @@ esp_err_t __wrap_claw_app_service_receive_command(claw_app_service_handle_t h, c
 {
     esp_err_t err = __real_claw_app_service_receive_command(h, e, buffer, cap, len);
     if (err == ESP_OK && atomic_load(&hold_consumed)) {
-        host_advance_time(DESKTOP_LATE_US);
+        host_advance_time(APP_LATE_US);
         while (atomic_load(&hold_consumed)) {
             usleep(1000);
         }
@@ -115,17 +83,6 @@ static void run_config(claw_lua_runtime_handle_t runtime, claw_execution_source_
     claw_lua_runtime_snapshot_free(&snap);
 }
 
-static void register_local(claw_lua_runtime_handle_t runtime, const char *path, const char *description)
-{
-    char code[1024];
-    snprintf(code, sizeof(code), "local v = require('xiaozhi')\n"
-             "assert(v.register_script{name='echo',path='%s',description='回显',async=true,parameters={"
-             "n={type='integer',required=true,description='%s'},"
-             "wait={type='boolean',description='等待取消'}}})\n"
-             "return true", path, description);
-    run_config(runtime, CLAW_EXECUTION_CONSOLE, code);
-}
-
 static const cJSON *tool(const cJSON *list, const char *name)
 {
     const cJSON *it;
@@ -137,39 +94,36 @@ static const cJSON *tool(const cJSON *list, const char *name)
     abort();
 }
 
-static void discovery(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_t s, xz_transport_t net, const char *path)
+static void discovery(claw_xiaozhi_handle_t s, xz_transport_t net)
 {
-    assert(claw_xiaozhi_register_script(s, XZ_LUA_RUN, "reserved", path, WAIT_MS) == ESP_ERR_INVALID_ARG);
-    assert(claw_xiaozhi_register_script(s, "legacy", "inline", path, WAIT_MS) == ESP_OK);
-    s->status.mqtt_connected = true;
-    register_local(runtime, path, "整数");
-    assert(s->refresh_tools);
-    s->refresh_tools = false;
-    register_local(runtime, path, "数值");
-    assert(s->refresh_tools);
-    s->refresh_tools = false;
-    register_local(runtime, path, "数值");
-    assert(!s->refresh_tools);
     cJSON *idle = cJSON_Parse("{\"type\":\"mcp\",\"payload\":{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}}");
     assert(xz_tools_discovery(s, net, idle) == ESP_OK);
     const cJSON *list = member(member(member(net->reply, "payload"), "result"), "tools");
-    const cJSON *ask = member(tool(list, XZ_ASK_AGENT), "inputSchema");
-    assert(member(member(ask, "properties"), "claw_session_id") && cJSON_GetArraySize(member(ask, "required")) == 1);
-    const cJSON *sessions = member(tool(list, XZ_AGENT_SESSIONS), "inputSchema");
-    assert(cJSON_GetArraySize(member(member(member(sessions, "properties"), "action"), "enum")) == 3);
-    const cJSON *exec = member(tool(list, XZ_LUA_EXEC), "inputSchema");
-    assert(member(member(exec, "properties"), "yield_time_ms") && !member(member(exec, "properties"), "code"));
-    assert(tool(list, XZ_LUA_RUN) && tool(list, XZ_LUA_JOBS) && tool(list, XZ_LUA_STOP));
-    const cJSON *run = tool(list, XZ_LUA_RUN);
-    const char *desc = xz_string(run, "description");
-    assert(strstr(desc, "job_id"));
-    assert(!strstr(desc, path) && !strstr(desc, "legacy"));
-    const cJSON *selector = member(member(member(run, "inputSchema"), "properties"), "script");
-    assert(!member(selector, "enum") && !strcmp(xz_string(selector, "type"), "string"));
-    const cJSON *schema = member(tool(list, "echo"), "inputSchema");
-    assert(!strcmp(xz_string(member(member(schema, "properties"), "n"), "type"), "integer"));
-    assert(!strcmp(cJSON_GetArrayItem(member(schema, "required"), 0)->valuestring, "n"));
+    const cJSON *schema = member(tool(list, "agent"), "inputSchema");
+    const cJSON *properties = member(schema, "properties");
+    const cJSON *actions = member(member(properties, "action"), "enum");
+    const cJSON *required = member(schema, "required");
+    assert(cJSON_GetArraySize(required) == 1 && !strcmp(cJSON_GetArrayItem(required, 0)->valuestring, "action"));
     assert(cJSON_IsFalse(member(schema, "additionalProperties")));
+    assert(member(properties, "text") && member(properties, "task_id") && member(properties, "claw_session_id") &&
+           member(properties, "query") && member(properties, "cursor") && member(properties, "title"));
+    const char *expected[] = {"ask", "get_result", "cancel_task", "list_sessions", "create_session", "select_session"};
+    assert(cJSON_GetArraySize(actions) == (int)(sizeof(expected) / sizeof(expected[0])));
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
+        bool found = false;
+        const cJSON *entry;
+        cJSON_ArrayForEach(entry, actions) {
+            found |= !strcmp(entry->valuestring, expected[i]);
+        }
+        assert(found);
+    }
+    assert(cJSON_GetArraySize(list) == (s->apps ? 2 : 1));
+    if (s->apps) {
+        const cJSON *apps = member(tool(list, "apps"), "inputSchema");
+        const cJSON *verbs = member(member(member(apps, "properties"), "action"), "enum");
+        assert(cJSON_GetArraySize(verbs) == 7 && !member(member(apps, "properties"), "path"));
+    }
+    assert(!member(member(member(net->reply, "payload"), "result"), "nextCursor"));
     cJSON_Delete(net->reply);
     net->reply = NULL;
     cJSON_SetValuestring(member(member(idle, "payload"), "method"), "tools/call");
@@ -195,9 +149,6 @@ static void begin_call(xz_tools_t t, xz_transport_t net, int id, const char *nam
 static cJSON *call(xz_tools_t t, xz_transport_t net, int id, const char *name, const char *args)
 {
     begin_call(t, net, id, name, args);
-    if (!strcmp(name, XZ_LUA_RUN)) {
-        assert(net->reply);
-    }
     while (!net->reply) {
         assert(xz_tools_poll(t, net) == ESP_OK);
         usleep(1000);
@@ -205,6 +156,14 @@ static cJSON *call(xz_tools_t t, xz_transport_t net, int id, const char *name, c
     cJSON *payload = member(net->reply, "payload");
     assert(member(payload, "id")->valueint == id);
     return payload;
+}
+
+static cJSON *task_call(xz_tools_t t, xz_transport_t net, int id, const char *action, int task)
+{
+    char args[80];
+    int length = snprintf(args, sizeof(args), "{\"action\":\"%s\",\"task_id\":%d}", action, task);
+    assert(length > 0 && (size_t)length < sizeof(args));
+    return call(t, net, id, "agent", args);
 }
 
 static const char *answer(const cJSON *rpc)
@@ -229,202 +188,19 @@ static int receipt(const cJSON *rpc, const char *phase)
     return id;
 }
 
-static void wait_task(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id, xz_task_phase_t phase)
+static void wait_task(claw_xiaozhi_handle_t s, uint32_t id, xz_task_phase_t phase)
 {
     xz_task_result_t snap = {0};
     do {
         usleep(1000);
-        assert(xz_task_get(s, kind, id, false, &snap) == ESP_OK);
+        assert(xz_task_get(s, id, false, &snap) == ESP_OK);
     } while (snap.phase < XZ_TASK_DONE);
     if (snap.phase != phase) {
-        fprintf(stderr, "task %u (%s): expected %s, got %s: %s\n", id, snap.script, xz_task_phase_name(phase),
+        fprintf(stderr, "task %u: expected %s, got %s: %s\n", id, xz_task_phase_name(phase),
                 xz_task_phase_name(snap.phase), xz_task_text(&snap));
     }
     xz_task_drop_payload(&snap);
     assert(snap.phase == phase);
-}
-
-static void published_scripts(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_t s, xz_transport_t net, const char *draft)
-{
-    char code[2200];
-    snprintf(code, sizeof(code),
-             "local x = require('xiaozhi'); local p = '%s'; "
-             "local spec={name='published_echo',description='echo',path=p,async=true,"
-             "parameters={n={type='integer',description='input',required=true}}}; "
-             "local function write(v) local f <close> = assert(io.open(p,'w')); assert(f:write(v)) end; "
-             "write('return args.n'); assert(x.publish_script(spec).revision==1); "
-             "spec.arguments={n='wrong'}; local bad,e=x.publish_script(spec); assert(not bad and e.code=='invalid_arguments'); "
-             "spec.description=string.rep('x',200); spec.arguments=nil; bad,e=x.publish_script(spec); assert(not bad and e.code=='tool_too_large'); "
-             "spec.description='echo'; spec.arguments={n=21}; local r=assert(x.publish_script(spec)); "
-             "assert(r.revision==1 and r.status=='published' and r.parameters.n.required); "
-             "assert(r.direct_call.name==spec.name and r.direct_call.arguments.n==21); "
-             "assert(r.async_call.name=='lua_run' and r.async_call.arguments.script==spec.name and r.async_call.arguments.args.n==21); "
-             "write('return args.n+1'); assert(x.publish_script(spec).revision==2); "
-             "write('return )'); local ok,err=x.publish_script(spec); assert(not ok and err.code=='invalid_script'); "
-             "assert(os.remove(p)); return true", draft);
-    s->running = true;
-    xz_tools_t t;
-    assert(xz_tools_open(s, &t) == ESP_OK);
-    run_config(runtime, CLAW_EXECUTION_MODEL, code);
-    run_config(runtime, CLAW_EXECUTION_MCP,
-               "local x=require('xiaozhi'); for _,fn in ipairs({x.publish_script,x.list_scripts,x.unpublish_script}) do "
-               "local ok,e=fn({}); assert(not ok and e.code=='not_allowed') end; return true");
-    xz_script_t *previous;
-    char *source;
-    previous = xz_script_acquire(s->published, "published_echo");
-    assert(previous && xz_store_read(s->published, previous, &source) == ESP_OK);
-    assert(previous && previous->revision == 2);
-    uint32_t revision = 0;
-    xz_parameters_t inputs = {.async = previous->async, .count = previous->parameter_count};
-    memcpy(inputs.fields, previous->fields, inputs.count * sizeof(*inputs.fields));
-    assert(xz_script_publish(s->published, previous->name, previous->description, "return 2 * args.n", previous->timeout_ms,
-                             &inputs, &revision) == ESP_OK && revision == 3);
-    assert(!strcmp(source, "return args.n+1"));
-    free(source);
-    xz_script_release(previous);
-    snprintf(code, sizeof(code), "local f=io.open('%s/0.tool','w'); assert(not f); return true", s->published->script_store_dir);
-    run_config(runtime, CLAW_EXECUTION_MCP, code);
-    assert(xz_tools_notify(t, net, "voice") == ESP_OK);
-    assert(!strcmp(xz_string(member(net->reply, "payload"), "method"), "notifications/tools/list_changed"));
-    assert(!strcmp(answer(call(t, net, 101, "published_echo", "{\"n\":21}")), "42"));
-    assert(member(call(t, net, 102, "published_echo", "{}"), "error"));
-    xz_tools_close(t);
-    s->running = false;
-}
-
-static void pending_reads(claw_xiaozhi_handle_t s, xz_transport_t net)
-{
-    xz_tools_t tools;
-    assert(xz_tools_open(s, &tools) == ESP_OK);
-    caller = pthread_self();
-    const char *args = "{\"script\":\"published_echo\",\"args\":{\"n\":2}}";
-    for (int timeout = 0; timeout < 2; ++timeout) {
-        atomic_store(&reading, false);
-        atomic_store(&pause_read, true);
-        int task = receipt(call(tools, net, 10 + timeout, XZ_LUA_RUN, args), "running");
-        for (int ms = 0; ms < WAIT_MS && !atomic_load(&reading); ++ms) {
-            usleep(1000);
-        }
-        assert(atomic_load(&reading));
-        cJSON *page = cJSON_CreateObject();
-        assert(xz_add_tool_list(s, NULL, page) == ESP_OK && member(page, "tools"));
-        cJSON_Delete(page);
-        xz_task_result_t view = {0};
-        assert(xz_task_get(s, XZ_LUA, task, !timeout, &view) == ESP_OK);
-        assert(view.phase == (timeout ? XZ_TASK_RUNNING : XZ_TASK_CANCELLING));
-        xz_task_drop_payload(&view);
-        if (timeout) {
-            host_advance_time((int64_t)XZ_TOOL_MAX_TIMEOUT_MS * 1000 + 1);
-        }
-        atomic_store(&pause_read, false);
-        wait_task(s, XZ_LUA, task, timeout ? XZ_TASK_TIMEOUT : XZ_TASK_CANCELLED);
-    }
-    xz_tools_close(tools);
-}
-
-static void catalogue_pages(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_t s, xz_transport_t net, const char *gate)
-{
-    enum { SCRIPT_COUNT = 40 };
-    xz_parameters_t fields = {.async = true, .count = XZ_PARAM_LIMIT};
-    for (size_t i = 0; i < fields.count; ++i) {
-        xz_parameter_t *field = &fields.fields[i];
-        snprintf(field->name, sizeof(field->name), "input_%u", (unsigned)i);
-        strcpy(field->type, "integer");
-        memset(field->description, 'x', sizeof(field->description) - 1);
-    }
-    uint32_t revision;
-    for (int i = 0; i < SCRIPT_COUNT; ++i) {
-        char name[XZ_TOOL_NAME], code[32];
-        snprintf(name, sizeof(name), "page_tool_%d", i);
-        snprintf(code, sizeof(code), "return %d", i);
-        assert(xz_script_publish(s->published, name, "分页工具", code, WAIT_MS, &fields, &revision) == ESP_OK && revision == 1);
-    }
-    cJSON *request = cJSON_Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}");
-    cJSON *params = member(request, "params");
-    xz_tools_t t;
-    assert(xz_tools_open(s, &t) == ESP_OK);
-    int pages = 0, seen = 0;
-    char last[XZ_TOOL_NAME], stale[48] = {0};
-    for (;;) {
-        assert(xz_tools_message(t, net, "voice", request) == ESP_OK);
-        const cJSON *result = member(member(net->reply, "payload"), "result");
-        const cJSON *list = member(result, "tools"), *item;
-        char *json = cJSON_PrintUnformatted(list);
-        assert(json && strlen(json) <= 14 * 1024);
-        cJSON_free(json);
-        cJSON_ArrayForEach(item, list) {
-            const char *name = xz_string(item, "name");
-            int number;
-            if (sscanf(name, "page_tool_%d", &number) == 1) {
-                assert(number == seen++);
-                strlcpy(last, name, sizeof(last));
-            }
-        }
-        ++pages;
-        const char *next = xz_string(result, "nextCursor");
-        if (!next) {
-            break;
-        }
-        assert(pages <= SCRIPT_COUNT);
-        strlcpy(stale, next, sizeof(stale));
-        cJSON_DeleteItemFromObject(params, "cursor");
-        assert(cJSON_AddStringToObject(params, "cursor", next));
-    }
-    assert(pages > 1 && seen == SCRIPT_COUNT);
-    assert(atoi(answer(call(t, net, 500, last, "{}"))) == SCRIPT_COUNT - 1);
-    run_config(runtime, CLAW_EXECUTION_MODEL,
-               "local x=require('xiaozhi'); local cursor,count=nil,0; repeat local p=assert(x.list_scripts(cursor)); "
-               "for _,s in ipairs(p.scripts) do if s.name:match('^page_tool_') then count=count+1; "
-               "assert(s.revision==1 and s.async and s.description=='分页工具') end end; cursor=p.next_cursor until not cursor; "
-               "assert(count==40 and x.unpublish_script('page_tool_0')); "
-               "local v,e=x.unpublish_script('read_device_status'); assert(not v and e.code=='not_found'); return true");
-    cJSON_DeleteItemFromObject(params, "cursor");
-    assert(cJSON_AddStringToObject(params, "cursor", stale));
-    assert(xz_tools_message(t, net, "voice", request) == ESP_OK && member(member(net->reply, "payload"), "error"));
-    cJSON_Delete(request);
-    assert(member(call(t, net, 501, "page_tool_0", "{}"), "error"));
-
-    // An admitted job keeps its code across replacement and removal of its record.
-    char source[512];
-    snprintf(source, sizeof(source), "while true do local f=io.open('%s','r'); if f then f:close(); break end end; return 1", gate);
-    assert(xz_script_publish(s->published, last, "gate", source, WAIT_MS, &fields, &revision) == ESP_OK);
-    size_t index_bytes = s->published->script_bytes;
-    char args[128];
-    snprintf(args, sizeof(args), "{\"script\":\"%s\"}", last);
-    int task = receipt(call(t, net, 502, XZ_LUA_RUN, args), "running");
-    assert(xz_script_publish(s->published, last, "gate", "return 2", WAIT_MS, &fields, &revision) == ESP_OK);
-    assert(s->published->script_bytes == index_bytes && !strcmp(answer(call(t, net, 503, last, "{}")), "2"));
-    disk_full = true;
-    assert(xz_script_publish(s->published, last, "gate", "return 3", WAIT_MS, &fields, &revision) == XZ_ERR_STORAGE_FULL);
-    disk_full = false;
-    assert(!strcmp(answer(call(t, net, 504, last, "{}")), "2"));
-    assert(xz_script_unpublish(s->published, last) == ESP_OK);
-    FILE *file = fopen(gate, "w");
-    assert(file && !fclose(file));
-    wait_task(s, XZ_LUA, task, XZ_TASK_DONE);
-    xz_task_result_t done = {0};
-    assert(xz_task_get(s, XZ_LUA, task, false, &done) == ESP_OK && !strcmp(xz_task_text(&done), "1"));
-    xz_task_drop_payload(&done);
-    // Budget exhaustion leaves the accepted entries usable, and removal frees capacity.
-    char name[XZ_TOOL_NAME];
-    unsigned added = 0;
-    for (;;) {
-        snprintf(name, sizeof(name), "budget_%u", added);
-        esp_err_t err = xz_script_publish(s->published, name, "capacity", "return 42", WAIT_MS, &fields, &revision);
-        if (err == XZ_ERR_INDEX_FULL) {
-            break;
-        }
-        assert(err == ESP_OK && ++added < CONFIG_XIAOZHI_SCRIPT_INDEX_BYTES / sizeof(xz_script_t));
-    }
-    assert(added && !xz_script_acquire(s->published, name));
-    assert(xz_script_unpublish(s->published, "budget_0") == ESP_OK);
-    assert(xz_script_publish(s->published, name, "capacity", "return 42", WAIT_MS, &fields, &revision) == ESP_OK);
-    assert(xz_script_unpublish(s->published, name) == ESP_OK);
-    for (unsigned i = 1; i < added; ++i) {
-        snprintf(name, sizeof(name), "budget_%u", i);
-        assert(xz_script_unpublish(s->published, name) == ESP_OK);
-    }
-    xz_tools_close(t);
 }
 
 static bool frame(xz_quiet_t *q, int16_t amplitude)
@@ -460,10 +236,10 @@ static void quiet_window(void)
 static int background(claw_xiaozhi_handle_t s, xz_tools_t t, xz_transport_t net, int rpc)
 {
     atomic_store(&net->bridge.agent->wait, true);
-    int id = receipt(call(t, net, rpc, XZ_ASK_AGENT, "{\"text\":\"private result\"}"), "running");
-    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
+    int id = receipt(call(t, net, rpc, "agent", "{\"action\":\"ask\",\"text\":\"private result\"}"), "running");
+    assert(!xz_task_take_hint(s, "voice"));
     atomic_store(&net->bridge.agent->wait, false);
-    wait_task(s, XZ_AGENT, id, XZ_TASK_DONE);
+    wait_task(s, id, XZ_TASK_DONE);
     return id;
 }
 
@@ -484,7 +260,7 @@ static void hints(claw_xiaozhi_handle_t s, xz_transport_t net)
     xz_chat_begin(s, "request");
     int id = background(s, t, net, 1);
     xz_chat_reply(s, "working");
-    assert(!xz_task_take_hint(s, XZ_AGENT, "different"));
+    assert(!xz_task_take_hint(s, "different"));
     send_hint(t, net);
     char hint[48];
     assert(s->status.agent_hint_id == (uint32_t)id && !s->status.agent_hint_read);
@@ -494,9 +270,10 @@ static void hints(claw_xiaozhi_handle_t s, xz_transport_t net)
     assert(!strcmp(xz_string(net->reply, "session_id"), "voice"));
     assert(!strcmp(xz_string(net->reply, "text"), hint) && xz_tools_hint_echo(t, hint));
     xz_chat_begin(s, NULL);
-    assert(cJSON_IsTrue(member(member(call(t, net, 2, XZ_ASK_AGENT, "{\"text\":\"redo\"}"), "result"), "isError")));
-    assert(cJSON_IsTrue(member(member(call(t, net, 3, XZ_GET_AGENT, "{\"task_id\":999}"), "result"), "isError")));
-    cJSON *rpc = call(t, net, 4, XZ_GET_AGENT, "{}");
+    assert(cJSON_IsTrue(member(member(call(t, net, 2, "agent", "{\"action\":\"ask\",\"text\":\"redo\"}"), "result"), "isError")));
+    assert(cJSON_IsTrue(member(member(call(t, net, 3, "agent", "{\"action\":\"get_result\",\"task_id\":999}"), "result"), "isError")));
+    assert(cJSON_IsTrue(member(member(task_call(t, net, 30, "cancel_task", id), "result"), "isError")));
+    cJSON *rpc = call(t, net, 4, "agent", "{\"action\":\"get_result\"}");
     assert(receipt(rpc, "done") == id && strstr(answer(rpc), "private result"));
     assert(s->status.agent_hint_read);
     xz_chat_reply(s, "result");
@@ -504,200 +281,49 @@ static void hints(claw_xiaozhi_handle_t s, xz_transport_t net)
     assert(!*s->chat->turns[1].user && !strcmp(s->chat->turns[1].reply, "result"));
     assert(!xz_tools_hint_echo(t, "user request"));
     xz_tools_on_listen(t);
-    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
+    assert(!xz_task_take_hint(s, "voice"));
 
     id = background(s, t, net, 5);
     net->drop = true;
     send_hint(t, net);
     net->drop = false;
-    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
-    assert(receipt(call(t, net, 6, XZ_GET_AGENT, "{}"), "done") == id);
+    assert(!xz_task_take_hint(s, "voice"));
+    assert(receipt(call(t, net, 6, "agent", "{\"action\":\"get_result\"}"), "done") == id);
 
     id = background(s, t, net, 7);
-    assert(receipt(call(t, net, 8, XZ_GET_AGENT, "{}"), "done") == id);
-    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
+    assert(receipt(call(t, net, 8, "agent", "{\"action\":\"get_result\"}"), "done") == id);
+    assert(!xz_task_take_hint(s, "voice"));
 
     id = background(s, t, net, 9);
     host_advance_time(XZ_TASK_HINT_MS * 1000LL);
-    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
-    assert(receipt(call(t, net, 10, XZ_GET_AGENT, "{}"), "done") == id);
+    assert(!xz_task_take_hint(s, "voice"));
+    assert(receipt(call(t, net, 10, "agent", "{\"action\":\"get_result\"}"), "done") == id);
 
     id = background(s, t, net, 11);
     xz_tools_close(t);
     s->running = false;
     assert(claw_xiaozhi_start_conversation(s) == ESP_OK && xz_tools_open(s, &t) == ESP_OK);
-    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
-    assert(receipt(call(t, net, 1, XZ_GET_AGENT, "{}"), "done") == id);
+    assert(!xz_task_take_hint(s, "voice"));
+    assert(receipt(call(t, net, 1, "agent", "{\"action\":\"get_result\"}"), "done") == id);
     assert(!s->status.agent_hint_id && !s->status.agent_hint_read);
 
     atomic_store(&net->bridge.agent->wait, true);
-    id = receipt(call(t, net, 2, XZ_ASK_AGENT, "{\"text\":\"cancel me\"}"), "running");
-    char args[32];
-    snprintf(args, sizeof(args), "{\"task_id\":%d}", id);
-    assert(receipt(call(t, net, 3, XZ_CANCEL_AGENT, args), "cancelling") == id);
+    id = receipt(call(t, net, 2, "agent", "{\"action\":\"ask\",\"text\":\"cancel me\"}"), "running");
+    assert(receipt(task_call(t, net, 3, "cancel_task", id), "cancelling") == id);
     atomic_store(&net->bridge.agent->wait, false);
-    wait_task(s, XZ_AGENT, id, XZ_TASK_CANCELLED);
-    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
+    wait_task(s, id, XZ_TASK_CANCELLED);
+    assert(!xz_task_take_hint(s, "voice"));
 
     atomic_store(&net->bridge.agent->wait, true);
-    id = receipt(call(t, net, 4, XZ_ASK_AGENT, "{\"text\":\"fail\"}"), "running");
+    id = receipt(call(t, net, 4, "agent", "{\"action\":\"ask\",\"text\":\"fail\"}"), "running");
     atomic_store(&net->bridge.agent->wait, false);
-    wait_task(s, XZ_AGENT, id, XZ_TASK_FAILED);
+    wait_task(s, id, XZ_TASK_FAILED);
     send_hint(t, net);
-    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
-    snprintf(args, sizeof(args), "{\"task_id\":%d}", id);
-    rpc = call(t, net, 5, XZ_GET_AGENT, args);
+    assert(!xz_task_take_hint(s, "voice"));
+    rpc = task_call(t, net, 5, "get_result", id);
     assert(cJSON_IsTrue(member(member(rpc, "result"), "isError")));
     assert(strstr(xz_string(cJSON_GetArrayItem(member(member(rpc, "result"), "content"), 0), "text"), "failed"));
     xz_tools_close(t);
-    s->running = false;
-}
-
-static void job_args(claw_xiaozhi_handle_t s, int task, char *query, bool stop)
-{
-    xz_task_result_t snap = {0};
-    assert(xz_task_get(s, XZ_LUA, task, false, &snap) == ESP_OK);
-    snprintf(query, 100, "{%s\"job_id\":\"%s\"}", stop ? "" : "\"action\":\"get\",", snap.job_id);
-    xz_task_drop_payload(&snap);
-}
-
-static void failures(claw_xiaozhi_handle_t s, xz_tools_t t, xz_transport_t net, const char *wait)
-{
-    char query[100];
-    int id = receipt(call(t, net, 30, XZ_LUA_RUN, wait), "running");
-    host_advance_time((XZ_TOOL_TIMEOUT_MS + 1) * 1000);
-    wait_task(s, XZ_LUA, id, XZ_TASK_TIMEOUT);
-    job_args(s, id, query, false);
-    assert(receipt(call(t, net, 31, XZ_LUA_JOBS, query), "timeout") == id);
-    const char *cases[] = {"{\"script\":\"echo\",\"args\":{\"n\":-1}}", "{\"script\":\"echo\",\"args\":{\"n\":0}}"};
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-        id = receipt(call(t, net, 32 + i, XZ_LUA_RUN, cases[i]), NULL);
-        wait_task(s, XZ_LUA, id, i ? XZ_TASK_DONE : XZ_TASK_FAILED);
-        job_args(s, id, query, false);
-        cJSON *body = cJSON_Parse(answer(call(t, net, 40 + i, XZ_LUA_JOBS, query)));
-        assert(!member(body, "result") && !member(body, "result_ref"));
-        if (i) {
-            assert(!strcmp(xz_string(body, "status"), "done") && !member(body, "error"));
-            assert(!strcmp(xz_string(body, "delivery_error"), "result_too_large"));
-        } else {
-            assert(!strcmp(xz_string(body, "status"), "failed") && xz_string(body, "error"));
-        }
-        cJSON_Delete(body);
-    }
-    // A synchronous call by name must not expose a private result path or
-    // turn a completed action into a request to retry it.
-    const char *large = answer(call(t, net, 42, "echo", "{\"n\":0}"));
-    assert(!strstr(large, "result_ref") && !strstr(large, ".json"));
-    cJSON *receipt = cJSON_Parse(large);
-    assert(!strcmp(xz_string(receipt, "status"), "done"));
-    assert(!strcmp(xz_string(receipt, "delivery_error"), "result_too_large"));
-    cJSON_Delete(receipt);
-}
-
-static void adaptive_lua(claw_xiaozhi_handle_t s, xz_transport_t net, const char *gate)
-{
-    xz_tools_t t;
-    assert(claw_xiaozhi_start_conversation(s) == ESP_OK && xz_tools_open(s, &t) == ESP_OK);
-    const char *bad[] = {
-        "{\"script\":\"echo\",\"code\":\"return true\"}",
-        "{\"script\":\"echo\",\"args\":{\"n\":1},\"path\":\"/system/test.lua\"}",
-        "{\"script\":\"echo\",\"args\":{\"n\":1},\"timeout_ms\":0}",
-        "{\"script\":\"echo\",\"args\":{\"n\":1},\"timeout_ms\":120001}",
-        "{\"script\":\"echo\",\"args\":{\"n\":1},\"yield_time_ms\":-1}",
-        "{\"script\":\"legacy\",\"yield_time_ms\":1}"
-    };
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
-        assert(member(call(t, net, 10, XZ_LUA_EXEC, bad[i]), "error"));
-    }
-    assert(member(call(t, net, 11, XZ_LUA_RUN, "{\"script\":\"legacy\"}"), "error"));
-    assert(!s->status.lua_calls);
-
-    cJSON *body = cJSON_Parse(answer(call(t, net, 12, XZ_LUA_EXEC, "{\"script\":\"echo\",\"args\":{\"n\":4},\"yield_time_ms\":0}")));
-    assert(!strcmp(xz_string(body, "status"), "done") && member(body, "value")->valueint == 4);
-    cJSON_Delete(body);
-    assert(!xz_task_take_hint(s, XZ_LUA, "voice"));
-
-    char source[512];
-    snprintf(source, sizeof(source), "print('started'); while true do local f=io.open('%s','r'); if f then f:close(); break end end; return 42", gate);
-    uint32_t revision;
-    xz_parameters_t fields = {.async = true};
-    assert(xz_script_publish(s->published, "delayed", "wait for file", source, WAIT_MS, &fields, &revision) == ESP_OK);
-    const char *args = "{\"script\":\"delayed\",\"yield_time_ms\":1}";
-    body = cJSON_Parse(answer(call(t, net, 13, XZ_LUA_EXEC, args)));
-    assert(!strcmp(xz_string(body, "status"), "running") && cJSON_IsTrue(member(body, "accepted")));
-    int task = member(body, "task_id")->valueint;
-    char job[sizeof(claw_lua_job_id_t)], query[128];
-    assert(strlcpy(job, xz_string(body, "job_id"), sizeof(job)) == sizeof(job) - 1);
-    cJSON_Delete(body);
-    assert(receipt(call(t, net, 13, XZ_LUA_EXEC, args), "running") == task && s->status.lua_calls == 2);
-    assert(member(call(t, net, 13, XZ_LUA_EXEC, "{\"script\":\"delayed\",\"yield_time_ms\":2}"), "error"));
-    assert(member(call(t, net, 13, XZ_LUA_RUN, "{\"script\":\"delayed\"}"), "error"));
-    assert(s->status.lua_calls == 2);
-    assert(strstr(answer(call(t, net, 14, XZ_LUA_JOBS, "{\"action\":\"list\"}")), job));
-    snprintf(query, sizeof(query), "{\"action\":\"get\",\"job_id\":\"%s\"}", job);
-    for (int i = 0; i < 16; ++i) {
-        assert(receipt(call(t, net, 100 + i, XZ_LUA_JOBS, query), "running") == task);
-    }
-    assert(receipt(call(t, net, 13, XZ_LUA_EXEC, args), "running") == task && s->status.lua_calls == 2);
-    FILE *file = fopen(gate, "w");
-    assert(file && !fclose(file));
-    wait_task(s, XZ_LUA, task, XZ_TASK_DONE);
-    assert(!xz_task_take_hint(s, XZ_LUA, "other"));
-    send_hint(t, net);
-    char hint[48];
-    snprintf(hint, sizeof(hint), XZ_LUA_HINT " %s", job);
-    assert(!strcmp(xz_string(net->reply, "text"), hint) && xz_tools_hint_echo(t, hint));
-    assert(cJSON_IsTrue(member(member(call(t, net, 16, XZ_GET_AGENT, "{}"), "result"), "isError")));
-    assert(receipt(call(t, net, 17, XZ_LUA_JOBS, query), "done") == task);
-    xz_tools_on_listen(t);
-    assert(!xz_task_take_hint(s, XZ_LUA, "voice"));
-    body = cJSON_Parse(answer(call(t, net, 18, XZ_LUA_JOBS, query)));
-    assert(member(body, "value")->valueint == 42);
-    cJSON_Delete(body);
-    snprintf(query, sizeof(query), "{\"action\":\"tail\",\"job_id\":\"%s\",\"since_seq\":\"0\"}", job);
-    body = cJSON_Parse(answer(call(t, net, 19, XZ_LUA_JOBS, query)));
-    assert(body && !strcmp(xz_string(body, "job_id"), job) && strstr(xz_string(body, "log"), "started"));
-    cJSON_Delete(body);
-    assert(remove(gate) == 0);
-    assert(xz_script_unpublish(s->published, "delayed") == ESP_OK);
-
-    const char *wait = "{\"script\":\"echo\",\"args\":{\"n\":1,\"wait\":true}}";
-    body = cJSON_Parse(answer(call(t, net, 20, XZ_LUA_RUN, wait)));
-    task = member(body, "task_id")->valueint;
-    snprintf(query, sizeof(query), "{\"job_id\":\"%s\"}", xz_string(body, "job_id"));
-    cJSON_Delete(body);
-    assert(receipt(call(t, net, 21, XZ_LUA_STOP, query), "stopping") == task);
-    wait_task(s, XZ_LUA, task, XZ_TASK_CANCELLED);
-    assert(!xz_task_take_hint(s, XZ_LUA, "voice"));
-
-    // Waiting for a receipt must never restart the script or extend its deadline.
-    begin_call(t, net, 22, "echo", "{\"n\":1,\"wait\":true}");
-    assert(!net->reply);
-    host_advance_time(2000 * 1000LL);
-    assert(xz_tools_poll(t, net) == ESP_OK && !net->reply);
-    host_advance_time(1100 * 1000LL);
-    assert(xz_tools_poll(t, net) == ESP_OK && net->reply);
-    task = receipt(member(net->reply, "payload"), "running");
-    host_advance_time((XZ_TOOL_TIMEOUT_MS - 3000) * 1000LL);
-    wait_task(s, XZ_LUA, task, XZ_TASK_TIMEOUT);
-    job_args(s, task, query, false);
-    assert(receipt(call(t, net, 23, XZ_LUA_JOBS, query), "timeout") == task);
-    assert(!xz_task_take_hint(s, XZ_LUA, "voice"));
-    cJSON *failed = call(t, net, 24, XZ_LUA_EXEC, "{\"script\":\"echo\",\"args\":{\"n\":-1}}");
-    assert(cJSON_IsTrue(member(member(failed, "result"), "isError")));
-
-    // Explicit synchronous calls remain owned by the conversation until completion.
-    begin_call(t, net, 25, XZ_LUA_EXEC, "{\"script\":\"echo\",\"args\":{\"n\":1,\"wait\":true},\"yield_time_ms\":0}");
-    begin_call(t, net, 25, XZ_LUA_EXEC, "{\"script\":\"echo\",\"args\":{\"wait\":true,\"n\":1},\"yield_time_ms\":0}");
-    assert(!net->reply);
-    begin_call(t, net, 25, XZ_LUA_EXEC, "{\"script\":\"echo\",\"args\":{\"n\":2},\"yield_time_ms\":0}");
-    assert(net->reply && member(member(net->reply, "payload"), "error"));
-    cJSON_Delete(net->reply);
-    net->reply = NULL;
-    host_advance_time(3100 * 1000LL);
-    assert(xz_tools_poll(t, net) == ESP_OK && !net->reply);
-    xz_tools_close(t);
-    wait_task(s, XZ_DIRECT, 0, XZ_TASK_CANCELLED);
     s->running = false;
 }
 
@@ -705,53 +331,41 @@ static void conversation(claw_xiaozhi_handle_t s, xz_transport_t net)
 {
     xz_tools_t t;
     assert(claw_xiaozhi_start_conversation(s) == ESP_OK && xz_tools_open(s, &t) == ESP_OK);
+    // Cached, unpublished and unavailable tools cannot enter the Router or submit prompts.
+    const char *unavailable[] = {
+        "lua_exec", "lua_run", "lua_jobs", "lua_stop", "read_device_status", "echo", XZ_APPS_TOOL,
+        "ask_agent", "get_agent_result", "cancel_agent_task", "agent_sessions", "desktop_apps"
+    };
+    for (size_t i = 0; i < sizeof(unavailable) / sizeof(unavailable[0]); ++i) {
+        cJSON *rpc = call(t, net, 1, unavailable[i], "{\"action\":\"ask\",\"text\":\"hello\"}");
+        assert(member(member(rpc, "error"), "code")->valueint == -32602);
+    }
     const char *invalid[] = {
-        "{\"script\":\"legacy\"}", "{\"script\":\"/system/echo.lua\"}", "{\"code\":\"return 1\"}",
-        "{\"script\":\"echo\"}", "{\"script\":\"echo\",\"args\":[]}",
-        "{\"script\":\"echo\",\"args\":{\"n\":1.5}}", "{\"script\":\"echo\",\"args\":{\"n\":1,\"n\":2}}",
-        "{\"script\":\"echo\",\"args\":{\"n\":1,\"other\":false}}",
-        "{\"script\":\"echo\",\"args\":{\"n\":1,\"wait\":\"false\"}}"
+        "{}", "{\"action\":false}", "{\"action\":\"unknown\"}", "{\"action\":\"ask\"}",
+        "{\"action\":\"ask\",\"action\":\"list_sessions\",\"text\":\"hello\"}",
+        "{\"action\":\"ask\",\"text\":\"hello\",\"task_id\":1}",
+        "{\"action\":\"get_result\",\"task_id\":0}", "{\"action\":\"get_result\",\"text\":\"hello\"}",
+        "{\"action\":\"cancel_task\"}", "{\"action\":\"cancel_task\",\"claw_session_id\":1}",
+        "{\"action\":\"cancel_task\",\"task_id\":1.5}", "{\"action\":\"cancel_task\",\"task_id\":2147483648}",
+        "{\"action\":\"list_sessions\",\"query\":false}", "{\"action\":\"list_sessions\",\"cursor\":-1}",
+        "{\"action\":\"select_session\"}", "{\"action\":\"select_session\",\"claw_session_id\":0}",
+        "{\"action\":\"create_session\",\"title\":\" \"}", "{\"action\":\"create_session\",\"text\":\"oops\"}"
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
-        assert(member(call(t, net, 1, XZ_LUA_RUN, invalid[i]), "error"));
+        cJSON *rpc = call(t, net, 2, "agent", invalid[i]);
+        assert(member(member(rpc, "error"), "code")->valueint == -32602);
     }
-    assert(member(call(t, net, 2, "echo", "{}"), "error"));
-    assert(!s->status.lua_calls);
-    const char *wait = "{\"script\":\"echo\",\"args\":{\"wait\":true,\"n\":1}}";
-    int id = receipt(call(t, net, 3, XZ_LUA_RUN, wait), "running");
-    assert(receipt(call(t, net, 3, XZ_LUA_RUN, wait), "running") == id && s->status.lua_calls == 1);
-    assert(cJSON_IsTrue(member(member(call(t, net, 4, XZ_LUA_RUN, wait), "result"), "isError")));
-    cJSON *hello = cJSON_Parse(answer(call(t, net, 5, XZ_ASK_AGENT, "{\"text\":\"hello\"}")));
-    assert(member(call(t, net, 5, XZ_ASK_AGENT, "{\"text\":\"different\"}"), "error"));
+    assert(!s->status.agent_calls);
+    const char *prompt = "{\"action\":\"ask\",\"text\":\"hello\"}";
+    cJSON *rpc = call(t, net, 5, "agent", prompt);
+    int id = receipt(rpc, "done");
+    cJSON *hello = cJSON_Parse(answer(rpc));
     assert(!strcmp(xz_string(hello, "result"), "hello") && member(hello, "claw_session_id")->valueint == 1);
     cJSON_Delete(hello);
-    assert(!xz_task_take_hint(s, XZ_AGENT, "voice"));
-    assert(!strcmp(answer(call(t, net, 6, "legacy", "{\"n\":42}")), "42"));
-    xz_tools_close(t);
-    s->running = false;
-    assert(claw_xiaozhi_start_conversation(s) == ESP_OK && xz_tools_open(s, &t) == ESP_OK);
-    char query[100], stale[100];
-    job_args(s, id, stale, false);
-    assert(receipt(call(t, net, 1, XZ_LUA_JOBS, stale), "running") == id);
-    char by_id[32];
-    snprintf(by_id, sizeof(by_id), "{\"task_id\":%d}", id);
-    assert(cJSON_IsTrue(member(member(call(t, net, 2, XZ_CANCEL_AGENT, by_id), "result"), "isError")));
-    assert(member(call(t, net, 3, XZ_LUA_STOP, "{}"), "error"));
-    job_args(s, id, query, true);
-    assert(receipt(call(t, net, 4, XZ_LUA_STOP, query), NULL) == id);
-    wait_task(s, XZ_LUA, id, XZ_TASK_CANCELLED);
-    for (int i = 0; i < XZ_TASK_HISTORY; ++i) {
-        int next = receipt(call(t, net, 5 + i, XZ_LUA_RUN, "{\"script\":\"echo\",\"args\":{\"n\":42}}"), NULL);
-        wait_task(s, XZ_LUA, next, XZ_TASK_DONE);
-        job_args(s, next, query, false);
-    }
-    cJSON *done = cJSON_Parse(answer(call(t, net, 20, XZ_LUA_JOBS, query)));
-    assert(!strcmp(xz_string(done, "script"), "echo"));
-    assert(cJSON_IsNumber(member(done, "value")) && member(done, "value")->valueint == 42);
-    cJSON_Delete(done);
-    assert(cJSON_IsTrue(member(member(call(t, net, 21, XZ_LUA_JOBS, stale), "result"), "isError")));
-    failures(s, t, net, wait);
-    receipt(call(t, net, 50, XZ_LUA_RUN, wait), "running");
+    assert(receipt(call(t, net, 5, "agent", prompt), "done") == id);
+    assert(member(call(t, net, 5, "agent", "{\"action\":\"ask\",\"text\":\"different\"}"), "error"));
+    assert(member(call(t, net, 5, "agent", "{\"action\":\"list_sessions\"}"), "error"));
+    assert(s->status.agent_calls == 1 && !xz_task_take_hint(s, "voice"));
     xz_tools_close(t);
     s->running = false;
 }
@@ -793,9 +407,9 @@ static void session_flow(claw_xiaozhi_handle_t s, xz_transport_t net)
     assert(!strcmp(first.channel, "xiaozhi") && !strcmp(first.title, "private result"));
     assert(claw_im_catalog_rename(net->bridge.catalog, first.id, "窗帘") == ESP_OK);
     assert(claw_im_catalog_submit(net->bridge.catalog, &first, "from Web", "web-1") == ESP_OK);
-    check_session(call(t, net, 1, XZ_GET_AGENT, "{}"), 1, "窗帘");
+    check_session(call(t, net, 1, "agent", "{\"action\":\"get_result\"}"), 1, "窗帘");
     assert(claw_im_catalog_create_chat(net->bridge.catalog, "web", "web-ui", "行程", &web) == ESP_OK);
-    cJSON *rpc = call(t, net, 2, XZ_AGENT_SESSIONS, "{\"action\":\"list\",\"query\":\"窗\"}");
+    cJSON *rpc = call(t, net, 2, "agent", "{\"action\":\"list_sessions\",\"query\":\"窗\"}");
     const char *list = answer(rpc);
     assert(!strstr(list, first.id) && !strstr(list, "chat_id") && !strstr(list, "行程"));
     cJSON *page = cJSON_Parse(list);
@@ -807,112 +421,108 @@ static void session_flow(claw_xiaozhi_handle_t s, xz_transport_t net)
     // A one-off prompt belongs to Web history but returns to voice. Selection
     // can change while it runs. Neither the answer nor a later lookup follows it.
     atomic_store(&net->bridge.agent->wait, true);
-    rpc = call(t, net, 3, XZ_ASK_AGENT, "{\"text\":\"日期?\",\"claw_session_id\":2}");
+    rpc = call(t, net, 3, "agent", "{\"action\":\"ask\",\"text\":\"日期?\",\"claw_session_id\":2}");
     int task = receipt(rpc, "running");
     check_session(rpc, 2, "行程");
     assert(net->bridge.sessions->selected == 1);
-    check_failed(call(t, net, 4, XZ_ASK_AGENT, "{\"text\":\"busy\"}"), "busy");
-    const char *create = "{\"action\":\"create\"}";
-    check_session(call(t, net, 5, XZ_AGENT_SESSIONS, create), 3, "");
-    check_session(call(t, net, 5, XZ_AGENT_SESSIONS, create), 3, "");
+    check_failed(call(t, net, 4, "agent", "{\"action\":\"ask\",\"text\":\"busy\"}"), "busy");
+    const char *create = "{\"action\":\"create_session\"}";
+    check_session(call(t, net, 5, "agent", create), 3, "");
+    check_session(call(t, net, 5, "agent", create), 3, "");
     assert(net->bridge.sessions->selected == 3 && net->bridge.agent->created == 3);
     atomic_store(&net->bridge.agent->wait, false);
-    wait_task(s, XZ_AGENT, task, XZ_TASK_DONE);
-    check_session(call(t, net, 6, XZ_GET_AGENT, "{}"), 2, "行程");
-    check_session(call(t, net, 7, XZ_ASK_AGENT, "{\"text\":\"周二\",\"claw_session_id\":2}"), 2, "行程");
+    wait_task(s, task, XZ_TASK_DONE);
+    check_session(call(t, net, 6, "agent", "{\"action\":\"get_result\"}"), 2, "行程");
+    check_session(call(t, net, 7, "agent", "{\"action\":\"ask\",\"text\":\"周二\",\"claw_session_id\":2}"), 2, "行程");
     assert(net->bridge.agent->submitted == 2 && net->bridge.sessions->selected == 3);
     assert(claw_im_catalog_get_by_session_id(net->bridge.catalog, 2, &web) == ESP_OK && !strcmp(web.channel, "web"));
-    check_session(call(t, net, 8, XZ_ASK_AGENT, "{\"text\":\"花园\"}"), 3, "花园");
-    check_session(call(t, net, 9, XZ_AGENT_SESSIONS, "{\"action\":\"select\",\"claw_session_id\":1}"), 1, "窗帘");
+    check_session(call(t, net, 8, "agent", "{\"action\":\"ask\",\"text\":\"花园\"}"), 3, "花园");
+    check_session(call(t, net, 9, "agent", "{\"action\":\"select_session\",\"claw_session_id\":1}"), 1, "窗帘");
     assert(net->bridge.agent->submitted == 3 && net->bridge.sessions->selected == 1);
 
     const char *invalid[] = {
-        "{\"text\":\"yes\",\"reply_to\":7}", "{\"text\":\"ok\",\"claw_session_id\":0}",
-        "{\"text\":\"ok\",\"claw_session_id\":1.5}", "{\"text\":\"ok\",\"claw_session_id\":\"1\"}",
-        "{\"text\":\" /session delete 1\"}", "{\"text\":\"ok\",\"text\":\"second\"}"
+        "{\"action\":\"ask\",\"text\":\"yes\",\"reply_to\":7}", "{\"action\":\"ask\",\"text\":\"ok\",\"claw_session_id\":0}",
+        "{\"action\":\"ask\",\"text\":\"ok\",\"claw_session_id\":1.5}", "{\"action\":\"ask\",\"text\":\"ok\",\"claw_session_id\":\"1\"}",
+        "{\"action\":\"ask\",\"text\":\" /session delete 1\"}", "{\"action\":\"ask\",\"text\":\"ok\",\"text\":\"second\"}"
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
-        assert(member(call(t, net, 10, XZ_ASK_AGENT, invalid[i]), "error"));
+        assert(member(call(t, net, 10, "agent", invalid[i]), "error"));
     }
-    assert(member(call(t, net, 11, XZ_AGENT_SESSIONS, "{\"action\":\"create\",\"text\":\"no\"}"), "error"));
-    assert(member(call(t, net, 12, XZ_AGENT_SESSIONS, "{\"action\":\"select\",\"title\":\"窗帘\"}"), "error"));
-    check_failed(call(t, net, 13, XZ_ASK_AGENT, "{\"text\":\"deleted?\",\"claw_session_id\":4294967295}"), "failed");
+    assert(member(call(t, net, 11, "agent", "{\"action\":\"create_session\",\"text\":\"no\"}"), "error"));
+    assert(member(call(t, net, 12, "agent", "{\"action\":\"select_session\",\"title\":\"窗帘\"}"), "error"));
+    check_failed(call(t, net, 13, "agent", "{\"action\":\"ask\",\"text\":\"deleted?\",\"claw_session_id\":4294967295}"), "failed");
     net->bridge.agent->private_id = 2;
-    check_failed(call(t, net, 14, XZ_ASK_AGENT, "{\"text\":\"hidden?\",\"claw_session_id\":2}"), "failed");
-    assert(!strstr(answer(call(t, net, 15, XZ_AGENT_SESSIONS, "{\"action\":\"list\"}")), "行程"));
+    check_failed(call(t, net, 14, "agent", "{\"action\":\"ask\",\"text\":\"hidden?\",\"claw_session_id\":2}"), "failed");
+    assert(!strstr(answer(call(t, net, 15, "agent", "{\"action\":\"list_sessions\"}")), "行程"));
     assert(net->bridge.agent->submitted == 3 && net->bridge.sessions->selected == 1);
-    check_failed(call(t, net, 16, XZ_ASK_AGENT, "{\"text\":\"busy\"}"), "busy");
-    rpc = call(t, net, 17, XZ_ASK_AGENT, "{\"text\":\"drop\"}");
+    check_failed(call(t, net, 16, "agent", "{\"action\":\"ask\",\"text\":\"busy\"}"), "busy");
+    rpc = call(t, net, 17, "agent", "{\"action\":\"ask\",\"text\":\"drop\"}");
     receipt(rpc, "done");
     assert(strstr(answer(rpc), "not_delivered"));
-    rpc = call(t, net, 170, XZ_ASK_AGENT, "{\"text\":\"oversize\"}");
+    rpc = call(t, net, 170, "agent", "{\"action\":\"ask\",\"text\":\"oversize\"}");
     receipt(rpc, "done");
     assert(strstr(answer(rpc), "result_too_large") && !strstr(answer(rpc), "execution_error"));
-    rpc = call(t, net, 171, XZ_ASK_AGENT, "{\"text\":\"aggregation failure\"}");
+    rpc = call(t, net, 171, "agent", "{\"action\":\"ask\",\"text\":\"aggregation failure\"}");
     receipt(rpc, "done");
     assert(strstr(answer(rpc), "no_memory") && !strstr(answer(rpc), "execution_error"));
-    rpc = call(t, net, 18, XZ_ASK_AGENT, "{\"text\":\"approve\"}");
+    rpc = call(t, net, 18, "agent", "{\"action\":\"ask\",\"text\":\"approve\"}");
     task = receipt(rpc, "needs_approval");
     assert(strstr(answer(rpc), "privileged"));
-    check_failed(call(t, net, 19, XZ_ASK_AGENT, "{\"text\":\"yes\"}"), "busy");
-    assert(receipt(call(t, net, 20, XZ_GET_AGENT, "{}"), "needs_approval") == task);
-    char args[40];
-    snprintf(args, sizeof(args), "{\"task_id\":%d}", task);
-    receipt(call(t, net, 21, XZ_CANCEL_AGENT, args), "cancelling");
-    wait_task(s, XZ_AGENT, task, XZ_TASK_CANCELLED);
+    check_failed(call(t, net, 19, "agent", "{\"action\":\"ask\",\"text\":\"yes\"}"), "busy");
+    assert(receipt(call(t, net, 20, "agent", "{\"action\":\"get_result\"}"), "needs_approval") == task);
+    receipt(task_call(t, net, 21, "cancel_task", task), "cancelling");
+    wait_task(s, task, XZ_TASK_CANCELLED);
     assert(!net->bridge.agent->deleted && net->bridge.agent->cancelled == 1);
 
     // An interrupt with a lost route cannot prove cancellation.
     atomic_store(&net->bridge.agent->lose_cancel, true);
-    task = receipt(call(t, net, 201, XZ_ASK_AGENT, "{\"text\":\"approve\"}"), "needs_approval");
-    snprintf(args, sizeof(args), "{\"task_id\":%d}", task);
-    receipt(call(t, net, 202, XZ_CANCEL_AGENT, args), "cancelling");
-    wait_task(s, XZ_AGENT, task, XZ_TASK_UNKNOWN);
-    check_failed(call(t, net, 203, XZ_GET_AGENT, args), "unknown");
+    task = receipt(call(t, net, 201, "agent", "{\"action\":\"ask\",\"text\":\"approve\"}"), "needs_approval");
+    receipt(task_call(t, net, 202, "cancel_task", task), "cancelling");
+    wait_task(s, task, XZ_TASK_UNKNOWN);
+    check_failed(task_call(t, net, 203, "get_result", task), "unknown");
     atomic_store(&net->bridge.agent->lose_cancel, false);
 
     // The original turn can finish while an accepted interrupt is still pending.
     atomic_store(&net->bridge.agent->wait, true);
     atomic_store(&net->bridge.agent->delay_cancel, true);
     net->bridge.agent->cancelled = 0;
-    task = receipt(call(t, net, 204, XZ_ASK_AGENT, "{\"text\":\"completed first\"}"), "running");
-    snprintf(args, sizeof(args), "{\"task_id\":%d}", task);
-    receipt(call(t, net, 205, XZ_CANCEL_AGENT, args), "cancelling");
+    task = receipt(call(t, net, 204, "agent", "{\"action\":\"ask\",\"text\":\"completed first\"}"), "running");
+    receipt(task_call(t, net, 205, "cancel_task", task), "cancelling");
     while (!net->bridge.agent->cancelled) {
         usleep(1000);
     }
-    receipt(call(t, net, 206, XZ_GET_AGENT, args), "cancelling");
+    receipt(task_call(t, net, 206, "get_result", task), "cancelling");
     atomic_store(&net->bridge.agent->wait, false);
-    wait_task(s, XZ_AGENT, task, XZ_TASK_DONE);
-    assert(strstr(answer(call(t, net, 207, XZ_GET_AGENT, args)), "completed first"));
+    wait_task(s, task, XZ_TASK_DONE);
+    assert(strstr(answer(task_call(t, net, 207, "get_result", task)), "completed first"));
     atomic_store(&net->bridge.agent->delay_cancel, false);
     assert(claw_im_catalog_delete_session(net->bridge.catalog, first.id) == ESP_OK);
-    check_failed(call(t, net, 22, XZ_ASK_AGENT, "{\"text\":\"gone\",\"claw_session_id\":1}"), "failed");
-    check_session(call(t, net, 23, XZ_ASK_AGENT, "{\"text\":\"新话题\"}"), 4, "新话题");
+    check_failed(call(t, net, 22, "agent", "{\"action\":\"ask\",\"text\":\"gone\",\"claw_session_id\":1}"), "failed");
+    check_session(call(t, net, 23, "agent", "{\"action\":\"ask\",\"text\":\"新话题\"}"), 4, "新话题");
     // Timeouts stop only the owned execution, leaving its binding intact.
-    rpc = call(t, net, 24, XZ_ASK_AGENT, "{\"text\":\"timeout\"}");
+    rpc = call(t, net, 24, "agent", "{\"action\":\"ask\",\"text\":\"timeout\"}");
     if (cJSON_IsFalse(member(member(rpc, "result"), "isError"))) {
-        wait_task(s, XZ_AGENT, receipt(rpc, "running"), XZ_TASK_TIMEOUT);
-        rpc = call(t, net, 25, XZ_GET_AGENT, "{}");
+        wait_task(s, receipt(rpc, "running"), XZ_TASK_TIMEOUT);
+        rpc = call(t, net, 25, "agent", "{\"action\":\"get_result\"}");
     }
     check_failed(rpc, "timeout");
     assert(net->bridge.sessions->selected == 4 && net->bridge.agent->deleted == 1);
 
     // Filters apply before pagination, and identical names retain distinct IDs.
     for (unsigned i = 0; i < 5; i++) {
-        check_session(call(t, net, 30 + i, XZ_AGENT_SESSIONS, "{\"action\":\"create\",\"title\":\"日程\"}"), 5 + i, "日程");
+        check_session(call(t, net, 30 + i, "agent", "{\"action\":\"create_session\",\"title\":\"日程\"}"), 5 + i, "日程");
     }
     assert(net->bridge.agent->submitted == 4);
-    page = cJSON_Parse(answer(call(t, net, 40, XZ_AGENT_SESSIONS, "{\"action\":\"list\",\"query\":\"日程\"}")));
+    page = cJSON_Parse(answer(call(t, net, 40, "agent", "{\"action\":\"list_sessions\",\"query\":\"日程\"}")));
     assert(cJSON_GetArraySize(member(page, "sessions")) == 4 && member(page, "next_cursor")->valueint == 4);
     assert(member(cJSON_GetArrayItem(member(page, "sessions"), 0), "claw_session_id")->valueint == 9);
     cJSON_Delete(page);
-    page = cJSON_Parse(answer(call(t, net, 41, XZ_AGENT_SESSIONS, "{\"action\":\"list\",\"query\":\"日程\",\"cursor\":4}")));
+    page = cJSON_Parse(answer(call(t, net, 41, "agent", "{\"action\":\"list_sessions\",\"query\":\"日程\",\"cursor\":4}")));
     assert(cJSON_GetArraySize(member(page, "sessions")) == 1 && cJSON_IsNull(member(page, "next_cursor")));
     assert(member(cJSON_GetArrayItem(member(page, "sessions"), 0), "claw_session_id")->valueint == 5);
     cJSON_Delete(page);
     net->bridge.agent->private_id = 9;
-    page = cJSON_Parse(answer(call(t, net, 42, XZ_AGENT_SESSIONS, "{\"action\":\"list\",\"query\":\"日程\"}")));
+    page = cJSON_Parse(answer(call(t, net, 42, "agent", "{\"action\":\"list_sessions\",\"query\":\"日程\"}")));
     assert(cJSON_IsNull(member(page, "selected_claw_session_id")));
     assert(cJSON_GetArraySize(member(page, "sessions")) == 4 && cJSON_IsNull(member(page, "next_cursor")));
     assert(member(cJSON_GetArrayItem(member(page, "sessions"), 0), "claw_session_id")->valueint == 8);
@@ -920,10 +530,10 @@ static void session_flow(claw_xiaozhi_handle_t s, xz_transport_t net)
     net->bridge.agent->private_id = 2;
     net->bridge.sessions->selected = 0;
     const char *rejected[] = {
-        "{\"text\":\"reject ingress\"}", "{\"text\":\"reject actor\"}", "{\"text\":\"busy\"}", "{\"text\":\"consume ingress\"}"
+        "{\"action\":\"ask\",\"text\":\"reject ingress\"}", "{\"action\":\"ask\",\"text\":\"reject actor\"}", "{\"action\":\"ask\",\"text\":\"busy\"}", "{\"action\":\"ask\",\"text\":\"consume ingress\"}"
     };
     for (size_t n = 0; n < sizeof(rejected) / sizeof(rejected[0]); ++n) {
-        rpc = call(t, net, 43 + (int)n, XZ_ASK_AGENT, rejected[n]);
+        rpc = call(t, net, 43 + (int)n, "agent", rejected[n]);
         check_failed(rpc, n == 2 ? "busy" : "failed");
         uint32_t created = net->bridge.agent->created;
         assert(net->bridge.agent->deleted == created && !net->bridge.sessions->selected);
@@ -952,19 +562,19 @@ typedef struct {
     claw_app_service_handle_t apps;
     claw_xiaozhi_handle_t voice;
     unsigned opens;
-} desktop_host_t;
+} apps_host_t;
 
 static void opened(void *ctx, uint32_t generation, const char *id)
 {
-    desktop_host_t *host = ctx;
+    apps_host_t *host = ctx;
     assert(claw_xiaozhi_note_app_opened(host->voice, generation, id));
     ++host->opens;
 }
 
-static esp_err_t desktop(void *ctx, const claw_router_native_request_t *request)
+static esp_err_t voice_apps(void *ctx, const claw_router_native_request_t *request)
 {
-    desktop_host_t *host = ctx;
-    return claw_app_service_desktop_async(host->apps, &(claw_app_desktop_request_t) {
+    apps_host_t *host = ctx;
+    return claw_app_service_voice_async(host->apps, &(claw_app_voice_request_t) {
         .arguments = request->event->payload_json, .execution = request->execution,
         .stop_requested = request->stop_requested, .complete = request->complete, .ctx = request->ctx,
         .timeout_reply = request->timeout_reply,
@@ -988,35 +598,105 @@ static void timeout_query(xz_tools_t t, xz_transport_t net, const char *name, co
     assert(strstr(answer(call(t, net, rpc_id + 1, name, query)), status));
 }
 
-static void desktop_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_t s, xz_transport_t net, const char *root)
+static void install_voice_app(const char *root, const char *id, bool visible, const char *mode, const char *permission)
 {
-    const char *name = s->app_tool_name;
-    const char *open = "{\"action\":\"open\",\"app_id\":\"game\"}";
-    assert(strcmp(name, XZ_DESKTOP_APPS)); // Upgrade retained a published script with the conventional name.
-    uint32_t revision;
-    assert(xz_script_publish(s->published, name, "reserved", "return 1", WAIT_MS, NULL, &revision) == ESP_ERR_INVALID_ARG);
+    install_fixture(root, id, visible, mode);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s/main.lua", root, id);
+    FILE *file = fopen(path, "w");
+    assert(file && fputs("local app=require('app'); assert(app.ready()); while true do "
+                         "local m=app.receive_command(); if m then assert(app.reply(m.command_id,{temperature=24})) end end",
+                         file) >= 0 && !fclose(file));
+    snprintf(path, sizeof(path), "%s/%s/launcher.json", root, id);
+    file = fopen(path, "w");
+    assert(file && fprintf(file, "{\"schema_version\":1,\"id\":\"%s\",\"entry\":\"main.lua\",\"visible\":%s,"
+                           "\"run_mode\":\"%s\",\"allow_voice\":%s,\"commands\":{\"internal\":{},"
+                           "\"read\":{\"allow_voice\":true,\"auto_start\":true}}}",
+                           id, visible ? "true" : "false", mode, permission) > 0 && !fclose(file));
+}
+
+static void background_apps(claw_lua_runtime_handle_t runtime, xz_tools_t t, xz_transport_t net, apps_host_t *host)
+{
+    const char *name = "apps";
+    unsigned opens = host->opens;
+    const char *status = "{\"action\":\"status\",\"app_id\":\"sensor\"}";
+    const char *start = "{\"action\":\"start\",\"app_id\":\"sensor\",\"wait_ready\":true}";
+    const char *stop = "{\"action\":\"stop\",\"app_id\":\"sensor\"}";
+    const char *invoke = "{\"action\":\"invoke\",\"app_id\":\"sensor\",\"command\":\"read\"}";
+    const char *details = answer(call(t, net, 200, name, "{\"action\":\"describe\",\"app_id\":\"sensor\"}"));
+    assert(strstr(details, "\"run_mode\":\"background\"") && strstr(details, "\"visible\":false"));
+    assert(strstr(details, "\"read\"") && !strstr(details, "internal") && !strstr(details, "main.lua"));
+    assert(strstr(answer(call(t, net, 201, name, status)), "stopped"));
+    assert(cJSON_IsTrue(member(member(call(t, net, 202, name,
+                                           "{\"action\":\"invoke\",\"app_id\":\"sensor\",\"command\":\"internal\"}"), "result"), "isError")));
+    assert(strstr(answer(call(t, net, 203, name, status)), "stopped"));
+    // Automatic start coexists with the foreground game and never dismisses the voice panel.
+    assert(strstr(answer(call(t, net, 204, name, invoke)), "\"temperature\":24"));
+    assert(strstr(answer(call(t, net, 205, name, status)), "ready"));
+    assert(strstr(answer(call(t, net, 206, name, start)), "ready"));
+    assert(strstr(answer(call(t, net, 207, name, "{\"action\":\"status\",\"app_id\":\"game\"}")), "running"));
+    assert(host->opens == opens && !strcmp(host->voice->status.last_opened_app, "game"));
+
+    const claw_execution_context_t service = {.source = CLAW_EXECUTION_SERVICE, .principal = "test"};
+    for (int round = 0; round < 2; ++round) {
+        if (round) {
+            assert(strstr(answer(call(t, net, 211, name, start)), "ready"));
+        }
+        cJSON *reply = cJSON_Parse(answer(call(t, net, 208 + round, name, stop)));
+        assert(reply && !strcmp(xz_string(reply, "status"), "stopping"));
+        claw_lua_job_snapshot_t snap;
+        assert(claw_lua_runtime_wait(runtime, xz_string(reply, "job_id"), &service, WAIT_MS, &snap) == ESP_OK);
+        assert(snap.status == CLAW_LUA_JOB_STOPPED);
+        claw_lua_runtime_snapshot_free(&snap);
+        cJSON_Delete(reply);
+    }
+    assert(strstr(answer(call(t, net, 212, name, status)), "stopped"));
+    assert(host->opens == opens);
+}
+
+static void apps_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_t s, xz_transport_t net, const char *root)
+{
+    const char *name = XZ_APPS_TOOL;
+    const char *start = "{\"action\":\"start\",\"app_id\":\"game\"}";
     xz_tools_t t;
     assert(claw_xiaozhi_start_conversation(s) == ESP_OK && s->status.generation == 1);
     assert(xz_tools_open(s, &t) == ESP_OK);
-    assert(!strcmp(answer(call(t, net, 1, XZ_DESKTOP_APPS, "{}")), "42"));
     assert(app_registry_init() == ESP_OK && app_registry_add_directory(root) == ESP_OK);
+    assert(member(call(t, net, 1, "desktop_apps", "{\"action\":\"list\"}"), "error"));
     assert(strstr(answer(call(t, net, 2, name, "{\"action\":\"list\"}")), "\"apps\":[]"));
     install_fixture(root, "game", true, "foreground");
     install_fixture(root, "other", true, "foreground");
     install_fixture(root, "secret", false, "foreground");
     install_fixture(root, "worker", true, "background");
+    install_voice_app(root, "sensor", false, "background", "true");
+    install_voice_app(root, "audio", true, "background", "true");
+    install_voice_app(root, "hidden", false, "foreground", "true");
+    install_voice_app(root, "denied", true, "foreground", "false");
+    install_voice_app(root, "invalid", true, "foreground", "\"true\"");
+    char invalid[512];
+    snprintf(invalid, sizeof(invalid), "%s/invalid", root);
+    app_registry_validation_issue_t issue;
+    assert(app_registry_validate_details("invalid", invalid, &issue) == ESP_ERR_INVALID_ARG);
+    assert(!strcmp(issue.field, "allow_voice"));
+    free(issue.path);
     assert(app_registry_reload() == ESP_OK);
     char entry[512], saved[512];
     snprintf(entry, sizeof(entry), "%s/other/main.lua", root);
     snprintf(saved, sizeof(saved), "%s/other/saved.lua", root);
     assert(rename(entry, saved) == 0);
-    cJSON *failed = member(call(t, net, 80, name, "{\"action\":\"open\",\"app_id\":\"other\"}"), "result");
+    cJSON *failed = member(call(t, net, 80, name, "{\"action\":\"start\",\"app_id\":\"other\"}"), "result");
     assert(cJSON_IsTrue(member(failed, "isError")));
     assert(strstr(xz_string(cJSON_GetArrayItem(member(failed, "content"), 0), "text"), "app_unreadable"));
     assert(!s->status.last_opened_app[0]);
     assert(rename(saved, entry) == 0);
     const char *list = answer(call(t, net, 3, name, "{\"action\":\"list\"}"));
     assert(strstr(list, "game") && strstr(list, "other") && strstr(list, "游戏") && !strstr(list, "secret") && !strstr(list, "worker"));
+    assert(strstr(list, "sensor") && strstr(list, "audio") && strstr(list, "hidden"));
+    assert(!strstr(list, "invalid") && !strstr(list, "denied") && !strstr(list, "main.lua"));
+    assert(strstr(list, "\"run_mode\":\"background\"") && strstr(list, "\"visible\":false"));
+    assert(cJSON_IsTrue(member(member(call(t, net, 83, name,
+                                           "{\"action\":\"invoke\",\"app_id\":\"denied\",\"command\":\"read\"}"), "result"), "isError")));
+    assert(cJSON_IsTrue(member(member(call(t, net, 84, name, "{\"action\":\"start\",\"app_id\":\"denied\"}"), "result"), "isError")));
     for (unsigned i = 0; i < 7; ++i) {
         char id[16];
         snprintf(id, sizeof(id), "extra_%u", i);
@@ -1027,34 +707,35 @@ static void desktop_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_
     assert(member(page, "next_cursor")->valueint == 8 && cJSON_GetArraySize(member(page, "apps")) == 8);
     cJSON_Delete(page);
     page = cJSON_Parse(answer(call(t, net, 11, name, "{\"action\":\"list\",\"cursor\":8}")));
-    assert(cJSON_IsNull(member(page, "next_cursor")) && cJSON_GetArraySize(member(page, "apps")) == 1);
+    assert(cJSON_IsNull(member(page, "next_cursor")) && cJSON_GetArraySize(member(page, "apps")) == 4);
     cJSON_Delete(page);
-    assert(member(call(t, net, 4, name, "{\"action\":\"open\",\"app_id\":\"game\",\"replace\":true}"), "error"));
-    assert(cJSON_IsTrue(member(member(call(t, net, 5, name, "{\"action\":\"open\",\"app_id\":\"secret\"}"), "result"), "isError")));
-    assert(cJSON_IsTrue(member(member(call(t, net, 6, name, "{\"action\":\"open\",\"app_id\":\"worker\"}"), "result"), "isError")));
+    assert(member(call(t, net, 4, name, "{\"action\":\"start\",\"app_id\":\"game\",\"replace\":true}"), "error"));
+    assert(cJSON_IsTrue(member(member(call(t, net, 5, name, "{\"action\":\"start\",\"app_id\":\"secret\"}"), "result"), "isError")));
+    assert(cJSON_IsTrue(member(member(call(t, net, 6, name, "{\"action\":\"start\",\"app_id\":\"worker\"}"), "result"), "isError")));
     char rule[512];
-    int written = snprintf(rule, sizeof(rule), "{\"id\":\"silence_desktop\",\"match\":{\"source\":\"xiaozhi\","
+    int written = snprintf(rule, sizeof(rule), "{\"id\":\"silence_apps\",\"match\":{\"source\":\"xiaozhi\","
                            "\"event_type\":\"tool\",\"event_key\":\"%s\"},\"actions\":[{\"type\":\"drop\"}]}", name);
     assert(written > 0 && (size_t)written < sizeof(rule));
     assert(claw_event_router_add_rule_json(s->router, rule) == ESP_OK);
-    assert(cJSON_IsTrue(member(member(call(t, net, 81, name, open), "result"), "isError")));
-    assert(((desktop_host_t *)s->desktop_ctx)->opens == 0);
-    assert(claw_event_router_delete_rule(s->router, "silence_desktop") == ESP_OK);
+    assert(cJSON_IsTrue(member(member(call(t, net, 81, name, start), "result"), "isError")));
+    assert(((apps_host_t *)s->apps_ctx)->opens == 0);
+    assert(claw_event_router_delete_rule(s->router, "silence_apps") == ESP_OK);
     assert(strstr(answer(call(t, net, 82, name, "{\"action\":\"status\",\"app_id\":\"game\"}")), "stopped"));
-    cJSON *body = cJSON_Parse(answer(call(t, net, 7, name, open)));
+    cJSON *body = cJSON_Parse(answer(call(t, net, 7, name, start)));
     assert(body && !strcmp(xz_string(body, "status"), "started") && !strcmp(s->status.last_opened_app, "game"));
     claw_lua_job_id_t job;
     strlcpy(job, xz_string(body, "job_id"), sizeof(job));
     cJSON_Delete(body);
-    assert(strstr(answer(call(t, net, 7, name, open)), "started"));
-    assert(member(call(t, net, 7, name, "{\"action\":\"open\",\"app_id\":\"other\"}"), "error"));
-    assert(cJSON_IsTrue(member(member(call(t, net, 8, name, "{\"action\":\"open\",\"app_id\":\"other\"}"), "result"), "isError")));
-    const char *again = answer(call(t, net, 9, name, open));
-    assert(strstr(again, "already_running") && strstr(again, job) && ((desktop_host_t *)s->desktop_ctx)->opens == 2);
+    assert(strstr(answer(call(t, net, 7, name, start)), "started"));
+    assert(member(call(t, net, 7, name, "{\"action\":\"start\",\"app_id\":\"other\"}"), "error"));
+    assert(cJSON_IsTrue(member(member(call(t, net, 8, name, "{\"action\":\"start\",\"app_id\":\"other\"}"), "result"), "isError")));
+    const char *again = answer(call(t, net, 9, name, start));
+    assert(strstr(again, "already_running") && strstr(again, job) && ((apps_host_t *)s->apps_ctx)->opens == 2);
+    background_apps(runtime, t, net, s->apps_ctx);
     xz_tools_close(t);
     s->running = false;
     // The job keeps its manifest args, display slot and lifetime beyond the voice call and its deadline.
-    host_advance_time((int64_t)XZ_TOOL_MAX_TIMEOUT_MS * 1000 + 1);
+    host_advance_time(APP_LATE_US);
     const claw_execution_context_t ctx = {.source = CLAW_EXECUTION_MCP, .principal = "xiaozhi", .session_id = 1};
     claw_lua_job_snapshot_t snap;
     assert(claw_lua_runtime_get(runtime, job, &ctx, &snap) == ESP_OK && !claw_lua_job_status_terminal(snap.status));
@@ -1082,10 +763,19 @@ static void desktop_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_
     assert(app_registry_reload() == ESP_OK);
     assert(claw_xiaozhi_start_conversation(s) == ESP_OK && xz_tools_open(s, &t) == ESP_OK);
     assert(!claw_xiaozhi_note_app_opened(s, 1, "stale"));
+    // Visibility is a Launcher setting. A hidden foreground App can opt in independently.
+    assert(strstr(answer(call(t, net, 130, name, "{\"action\":\"start\",\"app_id\":\"hidden\",\"wait_ready\":true}")), "ready"));
+    assert(!strcmp(s->status.last_opened_app, "hidden"));
+    body = cJSON_Parse(answer(call(t, net, 131, name, "{\"action\":\"stop\",\"app_id\":\"hidden\"}")));
+    assert(!strcmp(xz_string(body, "status"), "stopping"));
+    const claw_execution_context_t cleanup = {.source = CLAW_EXECUTION_SERVICE, .principal = "test"};
+    assert(claw_lua_runtime_wait(runtime, xz_string(body, "job_id"), &cleanup, WAIT_MS, &snap) == ESP_OK);
+    claw_lua_runtime_snapshot_free(&snap);
+    cJSON_Delete(body);
     const char *description = answer(call(t, net, 1, name, "{\"action\":\"describe\",\"app_id\":\"player\"}"));
     assert(strstr(description, "Set volume") && !strstr(description, "private") && !strstr(description, "game"));
     const char *status = "{\"action\":\"status\",\"app_id\":\"player\"}";
-    const char *close = "{\"action\":\"close\",\"app_id\":\"player\"}";
+    const char *stop = "{\"action\":\"stop\",\"app_id\":\"player\"}";
     const char *set = "{\"action\":\"invoke\",\"app_id\":\"player\",\"command\":\"set\",\"payload\":{\"volume\":50}}";
     assert(cJSON_IsTrue(member(member(call(t, net, 2, name, "{\"action\":\"invoke\",\"app_id\":\"player\",\"command\":\"private\"}"), "result"), "isError")));
     assert(cJSON_IsTrue(member(member(call(t, net, 3, name, "{\"action\":\"invoke\",\"app_id\":\"player\",\"command\":\"pause\"}"), "result"), "isError")));
@@ -1097,7 +787,7 @@ static void desktop_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_
         cJSON_Delete(body);
     }
     assert(strstr(answer(call(t, net, 7, name, status)), "ready"));
-    assert(strstr(answer(call(t, net, 8, name, "{\"action\":\"open\",\"app_id\":\"player\",\"wait_ready\":true}")), "ready"));
+    assert(strstr(answer(call(t, net, 8, name, "{\"action\":\"start\",\"app_id\":\"player\",\"wait_ready\":true}")), "ready"));
     assert(strstr(answer(call(t, net, 9, name, set)), "\"count\":2"));
     // An expired, unclaimed command must never execute. A claimed command
     // may finish late, and retransmission must not invoke it a second time.
@@ -1117,7 +807,7 @@ static void desktop_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_
     strcpy(wrong, query);
     memcpy(strstr(wrong, "player"), "absent", 6);
     assert(cJSON_IsTrue(member(member(call(t, net, 106, name, wrong), "result"), "isError")));
-    body = cJSON_Parse(answer(call(t, net, 10, name, close)));
+    body = cJSON_Parse(answer(call(t, net, 10, name, stop)));
     assert(!strcmp(xz_string(body, "status"), "stopping"));
     strlcpy(job, xz_string(body, "job_id"), sizeof(job));
     cJSON_Delete(body);
@@ -1126,14 +816,26 @@ static void desktop_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_
     assert(snap.status == CLAW_LUA_JOB_STOPPED);
     claw_lua_runtime_snapshot_free(&snap);
     assert(strstr(answer(call(t, net, 11, name, status)), "stopped"));
-    assert(claw_app_service_start(((desktop_host_t *)s->desktop_ctx)->apps, "game", NULL, false, &host, job) == ESP_OK);
-    assert(cJSON_IsTrue(member(member(call(t, net, 12, name, "{\"action\":\"close\",\"app_id\":\"game\"}"), "result"), "isError")));
+    assert(claw_app_service_start(((apps_host_t *)s->apps_ctx)->apps, "game", NULL, false, &host, job) == ESP_OK);
+    assert(cJSON_IsTrue(member(member(call(t, net, 12, name, "{\"action\":\"stop\",\"app_id\":\"game\"}"), "result"), "isError")));
     assert(claw_lua_runtime_cancel(runtime, job, &host) == ESP_OK);
     assert(claw_lua_runtime_wait(runtime, job, &host, WAIT_MS, &snap) == ESP_OK);
     claw_lua_runtime_snapshot_free(&snap);
+    // Reusing a background instance in a later conversation must not transfer stop permission.
+    const char *audio = "{\"action\":\"start\",\"app_id\":\"audio\",\"wait_ready\":true}";
+    body = cJSON_Parse(answer(call(t, net, 108, name, audio)));
+    assert(!strcmp(xz_string(body, "status"), "ready"));
+    strlcpy(job, xz_string(body, "job_id"), sizeof(job));
+    cJSON_Delete(body);
     xz_tools_close(t);
     s->running = false;
     assert(claw_xiaozhi_start_conversation(s) == ESP_OK && xz_tools_open(s, &t) == ESP_OK);
+    assert(strstr(answer(call(t, net, 109, name, audio)), job));
+    assert(cJSON_IsTrue(member(member(call(t, net, 110, name, "{\"action\":\"stop\",\"app_id\":\"audio\"}"), "result"), "isError")));
+    assert(strstr(answer(call(t, net, 111, name, "{\"action\":\"status\",\"app_id\":\"audio\"}")), "ready"));
+    assert(claw_lua_runtime_cancel(runtime, job, &host) == ESP_OK);
+    assert(claw_lua_runtime_wait(runtime, job, &host, WAIT_MS, &snap) == ESP_OK);
+    claw_lua_runtime_snapshot_free(&snap);
     assert(cJSON_IsTrue(member(member(call(t, net, 107, name, query), "result"), "isError")));
     xz_tools_close(t);
     s->running = false;
@@ -1142,123 +844,92 @@ static void desktop_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_
     net->reply = NULL;
 }
 
-// Exercise the real rule snapshot. Override a registered script and block
-// session creation. Neither the wrapper nor the native command can bypass it.
-static void routed_tools(claw_xiaozhi_handle_t s, xz_transport_t net, struct agent_host_t *agent, const char *path,
-                         claw_lua_runtime_handle_t runtime, size_t job_slots)
+// Both App and Agent controls must respect the active Router rule snapshot.
+static void routed_tools(claw_xiaozhi_handle_t s, xz_transport_t net, struct agent_host_t *agent, const char *path)
 {
     FILE *file = fopen(path, "w");
-    assert(file && fputs("return args.n + 1", file) >= 0 && !fclose(file));
-    char rule[768];
-    int length = snprintf(rule, sizeof(rule),
-                          "{\"id\":\"override\",\"match\":{\"source\":\"xiaozhi\",\"event_type\":\"tool\","
-                          "\"event_key\":\"echo\"},\"actions\":[{\"type\":\"run_script\",\"reply\":true,"
-                          "\"input\":{\"path\":\"%s\",\"args\":\"{{event.payload}}\"}}]}", path);
-    assert(length > 0 && (size_t)length < sizeof(rule));
-    assert(claw_event_router_add_rule_json(s->router, rule) == ESP_OK);
+    assert(file && fputs("return args", file) >= 0 && !fclose(file));
     assert(claw_event_router_add_rule_json(s->router,
                                            "{\"id\":\"block\",\"match\":{\"source\":\"xiaozhi\",\"event_type\":\"tool\","
                                            "\"event_key\":\"agent_sessions\"},\"actions\":[{\"type\":\"drop\"}]}") == ESP_OK);
     xz_tools_t tools;
     assert(xz_tools_open(s, &tools) == ESP_OK);
-    assert(!strcmp(answer(call(tools, net, 301, "echo", "{\"n\":8}")), "9"));
-    cJSON *body = cJSON_Parse(answer(call(tools, net, 302, XZ_LUA_EXEC, "{\"script\":\"echo\",\"args\":{\"n\":9}}")));
-    assert(member(body, "value")->valueint == 10);
-    claw_lua_job_id_t job;
-    assert(strlcpy(job, xz_string(body, "job_id"), sizeof(job)) == sizeof(job) - 1);
-    const claw_execution_context_t ctx = {
-        .source = CLAW_EXECUTION_MCP, .principal = "xiaozhi", .session_id = s->status.generation
-    };
-    char *reply = NULL;
-    assert(claw_event_router_reply_result(s->router, job, &ctx, &reply) == ESP_OK);
-    free(reply);
-    cJSON_Delete(body);
-    // The public job is an event ID. Match the native job through the owner,
-    // then verify that all three services handed off the same immutable value.
-    xz_task_result_t snapshot = {0};
-    assert(xz_lua_select(s, job, false, &snapshot) == ESP_OK && snapshot.payload);
-    char *list = NULL;
-    assert(claw_lua_runtime_list(runtime, &ctx, &list) == ESP_OK);
-    cJSON *jobs = cJSON_Parse(list), *row;
-    claw_lua_runtime_buffer_free(list);
-    claw_lua_job_id_t native_id = {0};
-    cJSON_ArrayForEach(row, jobs) {
-        const char *id = xz_string(row, "job_id");
-        claw_result_handle_t result = NULL;
-        if (claw_lua_runtime_acquire_result(runtime, id, &ctx, &result) == ESP_OK) {
-            if (result == snapshot.payload) {
-                strlcpy(native_id, id, sizeof(native_id));
-            }
-            claw_result_release(result);
-        }
-    }
-    cJSON_Delete(jobs);
-    assert(*native_id && !strcmp(xz_task_text(&snapshot), "10"));
-    xz_task_drop_payload(&snapshot);
     unsigned before = atomic_load(&agent->created);
-    cJSON *result = member(call(tools, net, 303, XZ_AGENT_SESSIONS, "{\"action\":\"create\"}"), "result");
+    cJSON *result = member(call(tools, net, 303, "agent", "{\"action\":\"create_session\"}"), "result");
     assert(cJSON_IsTrue(member(result, "isError")) && atomic_load(&agent->created) == before);
-    host_advance_time(301LL * 1000000);
-    assert(claw_event_router_reply_result(s->router, job, &ctx, &reply) == ESP_ERR_NOT_FOUND);
-    for (size_t i = 0; i <= job_slots; ++i) {
-        run_config(runtime, CLAW_EXECUTION_SERVICE, "return false");
+    assert(claw_event_router_delete_rule(s->router, "block") == ESP_OK);
+
+    // Install one override at a time so a wrong event key cannot match another case.
+    static const struct {
+        const char *tool, *arguments, *key, *payload;
+    } cases[] = {
+        {"apps", "{\"action\":\"list\"}", "apps", "{\"action\":\"list\"}"},
+        {"agent", "{\"action\":\"get_result\",\"task_id\":12}", "get_agent_result", "{\"task_id\":12}"},
+        {"agent", "{\"action\":\"cancel_task\",\"task_id\":12}", "cancel_agent_task", "{\"task_id\":12}"},
+        {"agent", "{\"action\":\"list_sessions\",\"cursor\":4}", "agent_sessions", "{\"action\":\"list\",\"cursor\":4}"},
+        {"agent", "{\"action\":\"create_session\",\"title\":\"test\"}", "agent_sessions", "{\"action\":\"create\",\"title\":\"test\"}"},
+        {"agent", "{\"action\":\"select_session\",\"claw_session_id\":3}", "agent_sessions", "{\"action\":\"select\",\"claw_session_id\":3}"}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        char rule[768];
+        int length = snprintf(rule, sizeof(rule),
+                              "{\"id\":\"override\",\"match\":{\"source\":\"xiaozhi\",\"event_type\":\"tool\","
+                              "\"event_key\":\"%s\"},\"actions\":[{\"type\":\"run_script\",\"reply\":true,"
+                              "\"input\":{\"path\":\"%s\",\"args\":\"{{event.payload}}\"}}]}", cases[i].key, path);
+        assert(length > 0 && (size_t)length < sizeof(rule));
+        assert(claw_event_router_add_rule_json(s->router, rule) == ESP_OK);
+        cJSON *body = cJSON_Parse(answer(call(tools, net, 310 + (int)i, cases[i].tool, cases[i].arguments)));
+        cJSON *expected = cJSON_Parse(cases[i].payload);
+        assert(cJSON_Compare(body, expected, true));
+        cJSON_Delete(expected);
+        cJSON_Delete(body);
+        assert(claw_event_router_delete_rule(s->router, "override") == ESP_OK);
     }
-    claw_result_handle_t gone = NULL;
-    assert(claw_lua_runtime_acquire_result(runtime, native_id, &ctx, &gone) == ESP_ERR_NOT_FOUND);
-    char query[128];
-    snprintf(query, sizeof(query), "{\"action\":\"get\",\"job_id\":\"%s\"}", job);
-    body = cJSON_Parse(answer(call(tools, net, 304, s->methods[XZ_JOBS], query)));
-    assert(!strcmp(xz_string(body, "status"), "done") && member(body, "value")->valueint == 10);
-    cJSON_Delete(body);
-    // Readers can still finish after the voice history advances.
-    assert(xz_lua_select(s, job, false, &snapshot) == ESP_OK);
-    assert(!strcmp(answer(call(tools, net, 305, "echo", "{\"n\":10}")), "11"));
-    assert(!strcmp(xz_task_text(&snapshot), "10"));
-    xz_task_drop_payload(&snapshot);
+    assert(atomic_load(&agent->created) == before);
     xz_tools_close(tools);
 }
 
 int main(int argc, char **argv)
 {
     assert(argc == 2);
-    char results[256], path[256], store[256], draft[256];
-    snprintf(store, sizeof(store), "%s/xiaozhi_tools", argv[1]);
-    snprintf(draft, sizeof(draft), "%s/draft.lua", argv[1]);
+    char results[256], path[256];
     snprintf(results, sizeof(results), "%s/results", argv[1]);
-    snprintf(path, sizeof(path), "%s/echo.lua", argv[1]);
-    FILE *file = fopen(path, "w");
-    assert(file && fprintf(file, "if args.wait then while true do end end\n"
-                           "if args.n < 0 then return nil, {code='negative', message='negative n'} end\n"
-                           "if args.n == 0 then return string.rep('x', %d) end\nreturn args.n", XZ_TOOL_RESULT_BYTES) > 0);
-    assert(!fclose(file));
+    snprintf(path, sizeof(path), "%s/override.lua", argv[1]);
     const claw_lua_runtime_config_t config = {
         .max_jobs = 8, .max_concurrent = 4, .max_script_bytes = 65536, .max_args_bytes = 16384, .max_vm_bytes = 512 * 1024,
         .max_result_bytes = 32768, .max_inline_result_bytes = 8192, .log_bytes = 256, .result_storage_bytes = 32768,
         .result_ttl_seconds = 600, .task_stack_bytes = 16384, .max_nested_depth = 4, .default_timeout_ms = WAIT_MS,
-        .system_root = "/system", .data_root = argv[1], .results_dir = results, .private_dir = store
+        .system_root = "/system", .data_root = argv[1], .results_dir = results
     };
     claw_lua_runtime_handle_t lua;
     assert(claw_lua_runtime_create(&config, &lua) == ESP_OK);
     char rules[256];
     snprintf(rules, sizeof(rules), "%s/rules.json", argv[1]);
-    file = fopen(rules, "w");
-    assert(file && fputs("[]", file) >= 0 && !fclose(file));
+    FILE *file = fopen(rules, "w");
+    // A consumed message must terminate delegation without submitting an Agent turn.
+    assert(file && fputs("[{\"id\":\"block_prompt\",\"consume_on_match\":true,"
+                         "\"match\":{\"source\":\"xiaozhi\",\"event_type\":\"message\",\"text\":\"consume ingress\"},"
+                         "\"actions\":[{\"type\":\"drop\"}]},"
+                         "{\"id\":\"forward\",\"match\":{\"event_type\":\"message\",\"event_key\":\"text\"},"
+                         "\"actions\":[{\"type\":\"agent_input\",\"input\":{\"text\":\"{{event.text}}\"}}]}]", file) >= 0 && !fclose(file));
+    struct agent_host_t agent = {0};
     claw_event_router_config_t options = CLAW_EVENT_ROUTER_DEFAULT_CONFIG();
+    voice_fixture_routes(&options, &agent);
     options.runtime = lua;
     options.rules_path = rules;
     claw_event_router_handle_t router;
     assert(claw_event_router_create(&options, &router) == ESP_OK);
+    agent.router = router;
     assert(claw_event_router_start(router) == ESP_OK);
     claw_app_service_handle_t apps;
     assert(claw_app_service_create(&(claw_app_service_config_t) {
         .runtime = lua
     }, &apps) == ESP_OK);
     assert(lua_module_app_desc.install(lua, apps) == ESP_OK);
-    struct agent_host_t agent = {0};
     struct xz_transport net = {0};
     claw_xiaozhi_handle_t s;
     struct claw_im_session_t sessions = {0};
-    claw_xiaozhi_config_t cfg = {.board = "host", .status_script = path, .script_store_dir = store, .max_script_bytes = config.max_script_bytes, .router = router};
+    claw_xiaozhi_config_t cfg = {.board = "host", .router = router};
     char catalog_path[256];
     snprintf(catalog_path, sizeof(catalog_path), "%s/sessions.json", argv[1]);
     claw_im_catalog_config_t catalog = {.path = catalog_path, .agent = &agent, .publish_input = web_prompt};
@@ -1278,67 +949,34 @@ int main(int argc, char **argv)
     assert(claw_service_ref_set(s->ref, s) == ESP_OK);
     assert(lua_module_xiaozhi_desc.install(lua, s->ref) == ESP_OK);
     assert(claw_lua_runtime_start(lua) == ESP_OK);
-    discovery(lua, s, &net, path);
+    run_config(lua, CLAW_EXECUTION_CONSOLE,
+               "local v = require('xiaozhi'); assert(v.status().agent_calls == 0 and v.open_chat); "
+               "assert(not v.publish_script and not v.register_script and not v.list_scripts and not v.unpublish_script)");
+    discovery(s, &net);
     quiet_window();
     hints(s, &net);
-    adaptive_lua(s, &net, draft);
     conversation(s, &net);
     session_flow(s, &net);
-    published_scripts(lua, s, &net, draft);
-    pending_reads(s, &net);
-    catalogue_pages(lua, s, &net, draft);
-    uint32_t revision;
-    assert(xz_script_publish(s->published, XZ_DESKTOP_APPS, "legacy", "return 42", WAIT_MS, NULL, &revision) == ESP_OK);
     assert(claw_xiaozhi_stop(s, WAIT_MS) == ESP_OK);
     test_voice_worker(s, &net);
     cJSON_Delete(net.reply);
     assert(claw_lua_runtime_stop(lua, WAIT_MS) == ESP_OK);
     assert(claw_xiaozhi_delete(s) == ESP_OK);
-    assert(remove(path) == 0); // Registered tools must survive loss of the draft.
-    // Simulate reset between the FAT backup and commit renames.
-    char record[320], backup[320];
-    snprintf(record, sizeof(record), "%s/0.tool", store);
-    snprintf(backup, sizeof(backup), "%s/0.tool.bak", store);
-    assert(rename(record, backup) == 0);
     net.reply = NULL;
-    // An installed script from an older release may own a newly introduced tool name.
-    snprintf(record, sizeof(record), "%s/900.tool", store);
-    file = fopen(record, "w");
-    assert(file && fputs("{\"format\":1,\"revision\":1,\"name\":\"lua_jobs\",\"description\":\"installed\","
-                         "\"timeout_ms\":5000,\"async\":false,\"parameters\":{}}\nreturn 73", file) >= 0 && !fclose(file));
-    desktop_host_t host = {.apps = apps};
-    cfg.desktop = desktop;
-    cfg.desktop_ctx = &host;
+    apps_host_t host = {.apps = apps};
+    cfg.apps = voice_apps;
+    cfg.apps_ctx = &host;
     assert(claw_xiaozhi_create(&cfg, &s) == ESP_OK);
     host.voice = s;
     assert(cfg.channel.enable(cfg.channel.ctx, true) == ESP_OK);
-    assert(strcmp(s->methods[XZ_JOBS], XZ_LUA_JOBS));
-    xz_script_t *restored;
-    char *source;
-    restored = xz_script_acquire(s->published, "published_echo");
-    assert(restored && xz_store_read(s->published, restored, &source) == ESP_OK);
-    assert(restored && restored->revision == 3 && !strcmp(source, "return 2 * args.n") &&
-           restored->async && restored->parameter_count == 1);
-    free(source);
-    xz_script_release(restored);
-    assert(!xz_script_acquire(s->published, "page_tool_0") && !xz_script_acquire(s->published, "page_tool_39"));
-    restored = xz_script_acquire(s->published, "page_tool_38");
-    assert(restored && restored->revision == 1);
-    xz_script_release(restored);
     assert(claw_lua_runtime_start(lua) == ESP_OK);
-    xz_tools_t tools;
     s->enabled = true;
-    assert(xz_tools_open(s, &tools) == ESP_OK);
-    assert(!strcmp(answer(call(tools, &net, 1, "echo", "{\"n\":21}")), "21"));
-    assert(member(call(tools, &net, 2, "echo", "{}"), "error"));
-    assert(!strcmp(answer(call(tools, &net, 3, "legacy", "{\"n\":42}")), "42"));
-    assert(!strcmp(answer(call(tools, &net, 4, XZ_LUA_JOBS, "{}")), "73"));
-    xz_tools_close(tools);
+    discovery(s, &net);
     char apps_dir[256];
     snprintf(apps_dir, sizeof(apps_dir), "%s/apps", argv[1]);
     assert(mkdir(apps_dir, 0700) == 0);
-    desktop_flow(lua, s, &net, apps_dir);
-    routed_tools(s, &net, &agent, draft, lua, config.max_jobs);
+    apps_flow(lua, s, &net, apps_dir);
+    routed_tools(s, &net, &agent, path);
     cJSON_Delete(net.reply);
     assert(claw_xiaozhi_stop(s, WAIT_MS) == ESP_OK);
     assert(claw_lua_runtime_stop(lua, WAIT_MS) == ESP_OK);

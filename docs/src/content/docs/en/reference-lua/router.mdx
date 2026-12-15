@@ -62,4 +62,4 @@ Router checks reachable actions in a single rule snapshot. No match, a missing r
 
 Only the original host identity, Agent and session can read `reply_result`. An unfinished request returns `pending`. Unknown, unauthorized, expired or evicted IDs return `not_found`. By default eight requests share 32 KiB and completed records expire after 300 seconds. The default inline script limit is 4 KiB, also capped by Lua. `router.stats()` reports `reply_count` and `reply_bytes`. Reboot clears the records.
 
-When Xiaozhi consumes a query response, Router releases it once callbacks and waiting readers finish. The original script reply and routing receipt follow their own retention rules.
+When Xiaozhi consumes a query response, Router releases it once callbacks and waiting readers finish. The routing receipt follows its own retention rules.

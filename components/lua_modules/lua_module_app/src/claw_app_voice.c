@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-#include "app_desktop_internal.h"
+#include "app_voice_internal.h"
 #include <math.h>
 #include <stdlib.h>
 #include "esp_timer.h"
@@ -12,32 +12,54 @@
 #include <string.h>
 
 #define APP_PAGE_SIZE 8
+// Hidden Apps need not fit the Launcher's title limit. Bound the combined
+// encoded titles on a page while always allowing the next entry to advance.
+#define APP_PAGE_TITLE_BYTES 4096
 
 typedef struct {
     cJSON *apps;
     uint32_t seen, offset;
+    size_t title_bytes;
+    bool full;
 } app_page_t;
+
+// Use only voice-facing metadata, never package paths, default arguments or ACLs.
+static bool app_metadata(cJSON *item, const app_registry_entry_t *entry)
+{
+    return cJSON_AddStringToObject(item, "app_id", entry->app_id) &&
+           cJSON_AddStringToObject(item, "display_name", entry->display_name) &&
+           cJSON_AddStringToObject(item, "run_mode", entry->background ? "background" : "foreground") &&
+           cJSON_AddBoolToObject(item, "visible", entry->visible);
+}
 
 static esp_err_t append_app(const app_registry_entry_t *entry, void *ctx)
 {
     app_page_t *page = ctx;
     uint32_t index = page->seen++;
-    if (index < page->offset || index - page->offset >= APP_PAGE_SIZE) {
+    if (index < page->offset || index - page->offset >= APP_PAGE_SIZE || page->full) {
         return ESP_OK;
     }
+    size_t title_bytes = 0;
+    for (const unsigned char *p = (const unsigned char *)entry->display_name; *p; ++p) {
+        title_bytes += *p < ' ' ? 6 : (*p == '"' || *p == '\\') ? 2 : 1;
+    }
+    if (index > page->offset && page->title_bytes + title_bytes > APP_PAGE_TITLE_BYTES) {
+        page->full = true;
+        return ESP_OK;
+    }
+    page->title_bytes += title_bytes;
     cJSON *item = cJSON_CreateObject();
     if (!cJSON_AddItemToArray(page->apps, item)) {
         cJSON_Delete(item);
         return ESP_ERR_NO_MEM;
     }
-    return cJSON_AddStringToObject(item, "app_id", entry->app_id) &&
-           cJSON_AddStringToObject(item, "display_name", entry->display_name) ? ESP_OK : ESP_ERR_NO_MEM;
+    return app_metadata(item, entry) ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 static esp_err_t list_apps(claw_app_service_handle_t service, uint32_t offset, cJSON *body)
 {
     app_page_t page = {.offset = offset, .apps = cJSON_AddArrayToObject(body, "apps")};
-    esp_err_t err = page.apps ? claw_app_service_foreach_desktop(service, append_app, &page) : ESP_ERR_NO_MEM;
+    esp_err_t err = page.apps ? claw_app_service_foreach_voice(service, append_app, &page) : ESP_ERR_NO_MEM;
     if (err == ESP_OK) {
         uint32_t returned = (uint32_t)cJSON_GetArraySize(page.apps);
         bool more = page.seen > offset && page.seen - offset > returned;
@@ -48,7 +70,6 @@ static esp_err_t list_apps(claw_app_service_handle_t service, uint32_t offset, c
     return err;
 }
 
-// Desktop descriptions expose public command metadata only, never package paths or caller ACLs.
 #define APP_READY_WAIT_US (2LL * 1000000)
 #define APP_READY_CHECK_MS 20
 
@@ -73,7 +94,7 @@ static bool valid_value(const cJSON *value, const char *type)
     return (cJSON_IsString(value) && !strcmp(type, "string")) || (cJSON_IsBool(value) && !strcmp(type, "boolean"));
 }
 
-esp_err_t app_desktop_validate(const cJSON *commands, const app_desktop_launch_t *launch, bool *auto_start)
+esp_err_t app_voice_validate(const cJSON *commands, const app_voice_launch_t *launch, bool *auto_start)
 {
     const cJSON *spec = cJSON_GetObjectItemCaseSensitive(commands, launch->command);
     if (!flag(spec, "allow_voice")) {
@@ -101,11 +122,11 @@ typedef struct {
     const char *id;
     cJSON *description;
     bool found;
-} desktop_lookup_t;
+} voice_lookup_t;
 
 static esp_err_t describe(const app_registry_entry_t *entry, void *ctx)
 {
-    desktop_lookup_t *lookup = ctx;
+    voice_lookup_t *lookup = ctx;
     if (strcmp(entry->app_id, lookup->id)) {
         return ESP_OK;
     }
@@ -115,8 +136,7 @@ static esp_err_t describe(const app_registry_entry_t *entry, void *ctx)
         return ESP_OK;
     }
     cJSON *published = cJSON_AddObjectToObject(body, "commands");
-    if (!published || !cJSON_AddStringToObject(body, "app_id", entry->app_id) ||
-            !cJSON_AddStringToObject(body, "display_name", entry->display_name)) {
+    if (!published || !app_metadata(body, entry)) {
         return ESP_ERR_NO_MEM;
     }
     if (!entry->commands_json) {
@@ -152,7 +172,7 @@ static esp_err_t status_reply(cJSON *body, const char *id, const char *job, cons
            (!job[0] || cJSON_AddStringToObject(body, "job_id", job)) ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
-static esp_err_t launch(claw_app_service_handle_t h, const claw_app_desktop_request_t *request, const char *id,
+static esp_err_t launch(claw_app_service_handle_t h, const claw_app_voice_request_t *request, const char *id,
                         const cJSON *args, bool invoke, cJSON *body, claw_result_handle_t *result)
 {
     const cJSON *payload = cJSON_GetObjectItemCaseSensitive(args, "payload");
@@ -163,7 +183,7 @@ static esp_err_t launch(claw_app_service_handle_t h, const claw_app_desktop_requ
             ((wait && !cJSON_IsBool(wait)) || count != 2 + !!wait)) {
         return ESP_ERR_INVALID_ARG;
     }
-    app_desktop_launch_t spec = {.request = request, .command = command, .payload = payload};
+    app_voice_launch_t spec = {.request = request, .command = command, .payload = payload};
     char *json = invoke ? (payload ? cJSON_PrintUnformatted(payload) : strdup("{}")) : NULL;
     if (invoke && !json) {
         return ESP_ERR_NO_MEM;
@@ -175,22 +195,22 @@ static esp_err_t launch(claw_app_service_handle_t h, const claw_app_desktop_requ
         return ESP_ERR_INVALID_SIZE;
     }
     claw_lua_job_id_t job;
-    esp_err_t err = app_desktop_launch(h, id, &spec, job);
+    esp_err_t err = app_voice_launch(h, id, &spec, job);
     if (err == ESP_OK && !request->stop_requested(request->ctx)) {
-        if (request->opened && (!invoke || !spec.reused)) {
+        if (!spec.background && request->opened && (!invoke || !spec.reused)) {
             request->opened(request->opened_ctx, (uint32_t)request->execution->session_id, id);
         }
         if (invoke) {
-            err = app_desktop_invoke(h, id, job, &spec, json, result);
+            err = app_voice_invoke(h, id, job, &spec, json, result);
         } else {
             const char *status = spec.reused ? "already_running" : "started";
             if (cJSON_IsTrue(wait)) {
                 int64_t until = esp_timer_get_time() + APP_READY_WAIT_US;
                 do {
                     claw_lua_job_id_t current;
-                    err = app_desktop_state(h, id, request, false, current, &status);
+                    err = app_voice_state(h, id, request, false, current, &status);
                     if (err != ESP_OK || strcmp(current, job) || !strcmp(status, "stopping")) {
-                        err = APP_DESKTOP_EXITED;
+                        err = APP_VOICE_EXITED;
                         break;
                     }
                     if (!strcmp(status, "ready")) {
@@ -211,7 +231,7 @@ static esp_err_t launch(claw_app_service_handle_t h, const claw_app_desktop_requ
     return err;
 }
 
-static esp_err_t execute(claw_app_service_handle_t h, const claw_app_desktop_request_t *request, const cJSON *args,
+static esp_err_t execute(claw_app_service_handle_t h, const claw_app_voice_request_t *request, const cJSON *args,
                          cJSON *body, claw_result_handle_t *result)
 {
     const char *action = string(args, "action"), *id = string(args, "app_id");
@@ -236,24 +256,24 @@ static esp_err_t execute(claw_app_service_handle_t h, const claw_app_desktop_req
             return ESP_ERR_INVALID_ARG;
         }
         // The original instance may have stopped or been uninstalled.
-        return app_desktop_command_result(h, request, id, command_id, result);
+        return app_voice_command_result(h, request, id, command_id, result);
     }
-    if (!strcmp(action, "open") || !strcmp(action, "invoke")) {
+    if (!strcmp(action, "start") || !strcmp(action, "invoke")) {
         return launch(h, request, id, args, !strcmp(action, "invoke"), body, result);
     }
-    bool details = !strcmp(action, "describe"), close = !strcmp(action, "close");
-    if (count != 2 || (!details && !close && strcmp(action, "status"))) {
+    bool details = !strcmp(action, "describe"), stop = !strcmp(action, "stop");
+    if (count != 2 || (!details && !stop && strcmp(action, "status"))) {
         return ESP_ERR_INVALID_ARG;
     }
-    desktop_lookup_t lookup = {.id = id, .description = details ? body : NULL};
-    esp_err_t err = claw_app_service_foreach_desktop(h, describe, &lookup);
+    voice_lookup_t lookup = {.id = id, .description = details ? body : NULL};
+    esp_err_t err = claw_app_service_foreach_voice(h, describe, &lookup);
     if (err != ESP_OK || !lookup.found) {
         return err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
     }
     if (!details) {
         const char *state;
         claw_lua_job_id_t job;
-        err = app_desktop_state(h, id, request, close, job, &state);
+        err = app_voice_state(h, id, request, stop, job, &state);
         if (err == ESP_OK) {
             err = status_reply(body, id, job, state);
         }
@@ -271,17 +291,17 @@ static const char *error_code(esp_err_t err)
     case ESP_ERR_NO_MEM: return "no_memory";
     case CLAW_APP_ERR_ENTRY_UNREADABLE: return "app_unreadable";
     case CLAW_LUA_ERR_BUSY: return "busy";
-    case APP_DESKTOP_OFFLINE: return "not_running";
-    case APP_DESKTOP_EXITED: return "app_exited";
-    case APP_DESKTOP_NO_RECEIPT: return "command_not_found";
-    case APP_DESKTOP_UNKNOWN: return "unknown";
-    case APP_DESKTOP_UNDELIVERED: return "not_delivered";
+    case APP_VOICE_OFFLINE: return "not_running";
+    case APP_VOICE_EXITED: return "app_exited";
+    case APP_VOICE_NO_RECEIPT: return "command_not_found";
+    case APP_VOICE_UNKNOWN: return "unknown";
+    case APP_VOICE_UNDELIVERED: return "not_delivered";
     default: return esp_err_to_name(err);
     }
 }
 
-esp_err_t app_desktop_execute(claw_app_service_handle_t h, const claw_app_desktop_request_t *request,
-                              claw_result_handle_t *result)
+esp_err_t app_voice_execute(claw_app_service_handle_t h, const claw_app_voice_request_t *request,
+                            claw_result_handle_t *result)
 {
     if (request->stop_requested(request->ctx)) {
         return ESP_ERR_TIMEOUT;

@@ -485,7 +485,7 @@ static esp_err_t read_voice(void *ctx, uint32_t generation, system_ui_voice_snap
         ++out->revision;
         snprintf(out->user, sizeof(out->user), "Question %u", (unsigned)out->turn);
         strcpy(out->reply, "First line\nSecond line\nThird line.");
-        strcpy(out->tool, "read_device_status");
+        strcpy(out->tool, "apps");
         out->tool_phase = SYSTEM_UI_WORK_DONE;
         out->background_task = 1;
         out->task_phase = SYSTEM_UI_WORK_DONE;
@@ -570,11 +570,11 @@ static void test_history(lv_indev_t *indev, voice_t *voice)
     TEST_ASSERT_TRUE(after.y1 == before.y1);
     TEST_ASSERT_TRUE(!strcmp(lv_label_get_text(lv_obj_get_child(body, -1)), "Completed task result."));
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_ZH_CN));
-    TEST_ASSERT_EQUAL_STRING("读取设备状态  ·  已完成", lv_label_get_text(lv_obj_get_child(body, -3)));
+    TEST_ASSERT_EQUAL_STRING("应用  ·  已完成", lv_label_get_text(lv_obj_get_child(body, -3)));
     TEST_ASSERT_EQUAL_STRING("任务 #1  ·  已完成", lv_label_get_text(lv_obj_get_child(body, -2)));
     TEST_ASSERT_EQUAL_STRING("Completed task result.", lv_label_get_text(lv_obj_get_child(body, -1)));
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
-    TEST_ASSERT_EQUAL_STRING("Device status  ·  Done", lv_label_get_text(lv_obj_get_child(body, -3)));
+    TEST_ASSERT_EQUAL_STRING("Apps  ·  Done", lv_label_get_text(lv_obj_get_child(body, -3)));
     send_pointer(indev, 100, 440, LV_INDEV_STATE_PRESSED);
     send_pointer(indev, 100, 440, LV_INDEV_STATE_RELEASED);
     TEST_ASSERT_TRUE(lv_obj_get_scroll_bottom(body) == 0);

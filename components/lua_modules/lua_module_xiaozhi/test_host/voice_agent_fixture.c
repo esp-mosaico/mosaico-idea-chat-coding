@@ -101,35 +101,53 @@ esp_err_t agent_host_session_cancel_exclusive(agent_host_handle_t host, const cl
     return ESP_OK;
 }
 
-static void completed(esp_err_t err, void *ctx)
+static esp_err_t route_input(void *arg, const claw_event_router_input_t *input,
+                             const claw_event_router_action_context_t *action)
 {
-    (void)err;
-    (void)ctx;
+    struct agent_host_t *host = arg;
+    const agent_host_input_control_t control = {
+        .stop_requested = action->stop_requested, .stop_ctx = action->stop_ctx,
+        .deadline_us = action->execution->deadline_us,
+        .complete = action->complete, .complete_ctx = action->complete_ctx
+    };
+    return app_voice_input(host->voice, action->execution, input->text, &control);
+}
+
+static void route_finished(const claw_event_t *event, const claw_event_router_result_t *result,
+                           const claw_execution_context_t *execution, void *arg)
+{
+    struct agent_host_t *host = arg;
+    if (execution->source == CLAW_EXECUTION_ROUTER && !strcmp(event->event_type, "message")) {
+        app_voice_route_finished(host->voice, event, result->last_error);
+    }
+}
+
+void voice_fixture_routes(claw_event_router_config_t *config, agent_host_handle_t host)
+{
+    config->action_ctx = config->user_ctx = host;
+    config->agent_input = route_input;
+    config->on_result = route_finished;
 }
 
 esp_err_t voice_fixture_inbound(const claw_im_gateway_inbound_event_t *msg, void *arg)
 {
     struct agent_host_t *host = arg;
     assert(msg->session_id && !strcmp(msg->source, "xiaozhi"));
-    if (!strcmp(msg->text, "consume ingress")) {
-        claw_event_t event = {.source = "xiaozhi", .session_id = msg->session_id};
-        strlcpy(event.correlation_id, msg->message_id, sizeof(event.correlation_id));
-        app_voice_route_finished(host->voice, &event, ESP_OK);
-        return ESP_OK;
-    }
     if (!strcmp(msg->text, "reject ingress")) {
         return ESP_ERR_NO_MEM;
     }
-    const claw_execution_context_t ctx = {
-        .source = CLAW_EXECUTION_ROUTER, .session_id = msg->session_id, .channel = msg->channel,
-        .chat_id = msg->chat_id, .correlation_id = msg->message_id
+    claw_event_t event = {
+        .event_type = "message", .session_policy = CLAW_SESSION_POLICY_CHAT, .session_id = msg->session_id,
+        .text = (char *)msg->text, .payload_json = "{}"
     };
-    const agent_host_input_control_t control = {.complete = completed};
-    esp_err_t err;
-    do {
-        err = app_voice_input(host->voice, &ctx, msg->text, &control);
-    } while (err == ESP_ERR_NOT_FINISHED);
-    return err;
+    strlcpy(event.source, msg->source, sizeof(event.source));
+    strlcpy(event.source_channel, msg->channel, sizeof(event.source_channel));
+    strlcpy(event.chat_id, msg->chat_id, sizeof(event.chat_id));
+    strlcpy(event.content_type, msg->content_type, sizeof(event.content_type));
+    strlcpy(event.event_id, msg->message_id, sizeof(event.event_id));
+    strlcpy(event.message_id, msg->message_id, sizeof(event.message_id));
+    strlcpy(event.correlation_id, msg->message_id, sizeof(event.correlation_id));
+    return claw_event_router_publish_native(host->router, &event, "native-voice");
 }
 
 static esp_err_t emit_turn(agent_host_handle_t host, const claw_execution_context_t *ctx,

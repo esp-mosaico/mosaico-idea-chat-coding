@@ -62,22 +62,7 @@ static bool tool_marker(claw_xiaozhi_handle_t s, const char *text)
     if (len < 3 || strcmp(text + len - 3, "...")) {
         return false;
     }
-    if (xz_builtin_name(text, len - 3) || xz_lua_method(s, text, len - 3) ||
-            (s->desktop && strlen(s->app_tool_name) == len - 3 && !strncmp(text, s->app_tool_name, len - 3))) {
-        return true;
-    }
-    char name[XZ_TOOL_NAME];
-    if (len - 3 >= sizeof(name)) {
-        return false;
-    }
-    memcpy(name, text, len - 3);
-    name[len - 3] = 0;
-    xz_script_t *script = xz_script_acquire(s->published, name);
-    if (!script) {
-        return false;
-    }
-    xz_script_release(script);
-    return true;
+    return xz_tool_available(s, text, len - 3);
 }
 
 // A device prompt starts a separate reply without a user bubble.

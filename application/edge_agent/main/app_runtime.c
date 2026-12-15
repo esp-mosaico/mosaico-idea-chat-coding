@@ -215,6 +215,7 @@ static esp_err_t create_lua_runtime(app_runtime_handle_t rt)
     config.system_root = claw_paths_get(CLAW_PATH_SYSTEM);
     config.data_root = claw_paths_get(CLAW_PATH_DATA);
 #if CONFIG_APP_XIAOZHI
+    // Keep private script records from earlier firmware outside the Lua sandbox.
     config.private_dir = rt->paths.voice_scripts_dir;
 #endif
     config.temp_root = claw_paths_get(CLAW_PATH_TEMP);
@@ -486,7 +487,6 @@ static esp_err_t apply_startup_settings(app_runtime_handle_t rt, const app_start
 }
 
 #if CONFIG_APP_XIAOZHI
-#if CONFIG_APP_SYSTEM_UI_ENABLE
 static void voice_app_opened(void *ctx, uint32_t generation, const char *id)
 {
     app_runtime_handle_t rt = ctx;
@@ -495,27 +495,29 @@ static void voice_app_opened(void *ctx, uint32_t generation, const char *id)
             claw_lifecycle_release(rt->lifecycle);
             return;
         }
+#if CONFIG_APP_SYSTEM_UI_ENABLE
         esp_err_t err = system_ui_dismiss_voice(generation);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "Cannot dismiss voice overlay: %s", esp_err_to_name(err));
         }
+#endif
         claw_lifecycle_release(rt->lifecycle);
     }
 }
 
-static esp_err_t voice_desktop(void *ctx, const claw_router_native_request_t *request)
+static esp_err_t voice_apps(void *ctx, const claw_router_native_request_t *request)
 {
     app_runtime_handle_t rt = ctx;
     _Static_assert(CLAW_XIAOZHI_APP_ID_BYTES > APP_REGISTRY_ID_MAX_LEN, "Voice App ID is too short");
-    const claw_app_desktop_request_t desktop = {
+    const claw_app_voice_request_t operation = {
         .arguments = request->event->payload_json, .execution = request->execution,
         .stop_requested = request->stop_requested, .complete = request->complete, .ctx = request->ctx,
         .timeout_reply = request->timeout_reply,
         .opened = voice_app_opened, .opened_ctx = rt
     };
-    return claw_app_service_desktop_async(rt->apps, &desktop);
+    return claw_app_service_voice_async(rt->apps, &operation);
 }
-#endif
+
 #if CONFIG_APP_SYSTEM_UI_ENABLE && CONFIG_APP_XIAOZHI_WAKE_WORD
 static void voice_woken(void *ctx, uint32_t generation)
 {
@@ -552,7 +554,6 @@ static void voice_status_json(void *ctx, cJSON *json)
     cJSON_AddNumberToObject(json, "generation", status.generation);
     cJSON_AddNumberToObject(json, "sent_frames", status.sent_frames);
     cJSON_AddNumberToObject(json, "played_frames", status.played_frames);
-    cJSON_AddNumberToObject(json, "lua_calls", status.lua_calls);
     if (status.last_opened_app[0]) {
         cJSON_AddStringToObject(json, "last_opened_app", status.last_opened_app);
     }
@@ -595,25 +596,21 @@ static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings
     }
     ESP_RETURN_ON_ERROR(create_router_and_im(rt), TAG, "Create router and IM host");
 #if CONFIG_APP_XIAOZHI
-    char voice_script[APP_FILE_PATH_LEN];
-    ESP_RETURN_ON_ERROR(claw_paths_join(CLAW_PATH_SYSTEM, "router_scripts/xiaozhi_device_status.lua", voice_script, sizeof(voice_script)), TAG, "Voice script path");
     const app_voice_config_t channel = {
         .gateway = claw_im_host_get_gateway(rt->core.im), .sessions = claw_im_host_get_session(rt->core.im),
         .catalog = claw_im_host_get_catalog(rt->core.im), .agent = rt->core.agent
     };
     ESP_RETURN_ON_ERROR(app_voice_create(&channel, &rt->core.voice), TAG, "Create IM voice channel");
     const claw_xiaozhi_config_t voice = {
-        .router = rt->core.router, .channel = app_voice_channel(rt->core.voice),
-                          .board = CONFIG_ESP_BOARD_NAME, .status_script = voice_script,
-                          .script_store_dir = rt->paths.voice_scripts_dir, .max_script_bytes = CONFIG_CLAW_LUA_MAX_SCRIPT_BYTES,
-#if CONFIG_APP_SYSTEM_UI_ENABLE
-                          .desktop = voice_desktop, .desktop_ctx = rt,
-#endif
+        .router = rt->core.router,
+        .channel = app_voice_channel(rt->core.voice),
+        .board = CONFIG_ESP_BOARD_NAME,
+        .apps = voice_apps, .apps_ctx = rt,
 #if CONFIG_APP_SYSTEM_UI_ENABLE && CONFIG_APP_XIAOZHI_WAKE_WORD
-                          .on_wake = voice_woken, .wake_ctx = rt,
+        .on_wake = voice_woken, .wake_ctx = rt,
 #endif
 #ifdef CONFIG_APP_XIAOZHI_STACK_PSRAM
-                          .worker_stack_in_psram = true,
+        .worker_stack_in_psram = true,
 #endif
     };
     ESP_RETURN_ON_ERROR(claw_xiaozhi_create(&voice, &rt->core.xiaozhi), TAG, "Create voice service");
