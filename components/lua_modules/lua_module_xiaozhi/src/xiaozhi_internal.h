@@ -7,10 +7,7 @@
 
 #include <stdatomic.h>
 #include "xiaozhi_json.h"
-#include "xz_script_registry.h"
 #include "claw_xiaozhi_service.h"
-
-_Static_assert(XZ_TOOL_NAME == CLAW_XIAOZHI_TOOL_NAME, "Tool names must fit voice receipts");
 #include "claw_result.h"
 #include "lua.h"
 #include "freertos/FreeRTOS.h"
@@ -24,28 +21,23 @@ _Static_assert(XZ_TOOL_NAME == CLAW_XIAOZHI_TOOL_NAME, "Tool names must fit voic
 #define XZ_IO_MS 3000
 #define XZ_NETWORK_TIMEOUT_MS 10000
 #define XZ_WIRE_LIMIT 16384
+#define XZ_TOOL_NAME CLAW_XIAOZHI_TOOL_NAME
 #define XZ_TOOL_RESULT_BYTES 4096
 #define XZ_CHAT_TURNS CLAW_XIAOZHI_CHAT_TURNS
 #define XZ_USER_BYTES 768
 #define XZ_REPLY_BYTES 2048
-#define XZ_ASK_AGENT "ask_agent"
-#define XZ_AGENT_SESSIONS "agent_sessions"
-#define XZ_DESKTOP_APPS "desktop_apps"
-#define XZ_GET_AGENT "get_agent_result"
-#define XZ_CANCEL_AGENT "cancel_agent_task"
-#define XZ_LUA_EXEC "lua_exec"
-#define XZ_LUA_RUN "lua_run"
-#define XZ_LUA_JOBS "lua_jobs"
-#define XZ_LUA_STOP "lua_stop"
+#define XZ_AGENT_TOOL "agent"
+#define XZ_APPS_TOOL "apps"
+#define XZ_AGENT_ASK "ask"
+#define XZ_AGENT_GET_RESULT "get_result"
+#define XZ_AGENT_CANCEL_TASK "cancel_task"
+#define XZ_AGENT_LIST_SESSIONS "list_sessions"
+#define XZ_AGENT_CREATE_SESSION "create_session"
+#define XZ_AGENT_SELECT_SESSION "select_session"
 #define XZ_TASK_HISTORY 4
 #define XZ_AGENT_INLINE_MS 3000
 #define XZ_TASK_HINT_MS 60000
-#define XZ_LUA_HINT "lua done"
 #define XZ_AGENT_HINT "agent done"
-
-typedef enum { XZ_EXEC, XZ_RUN, XZ_JOBS, XZ_STOP, XZ_METHOD_COUNT } xz_method_t;
-
-typedef enum { XZ_AGENT, XZ_LUA, XZ_DIRECT, XZ_TASK_KINDS } xz_task_kind_t;
 
 typedef enum {
     XZ_TASK_RUNNING, XZ_TASK_CANCELLING, XZ_TASK_DONE, XZ_TASK_FAILED, XZ_TASK_TIMEOUT, XZ_TASK_CANCELLED, XZ_TASK_BUSY, XZ_TASK_UNKNOWN
@@ -54,13 +46,10 @@ typedef enum {
 typedef struct {
     uint32_t id;
     xz_task_phase_t phase;
-    claw_lua_job_id_t job_id;
-    int64_t yield_at_us;
     bool detached;
     uint32_t claw_session_id, request_id;
     char approval_tool[XZ_TOOL_NAME];
     char title[CLAW_XIAOZHI_TITLE_BYTES];
-    char script[XZ_TOOL_NAME]; // Registered Lua name, empty for Agent tasks.
     claw_result_handle_t payload;
     const char *delivery_error, *session_error; // Static code, independent of the execution phase.
 } xz_task_result_t;
@@ -80,26 +69,16 @@ typedef struct {
     xz_turn_t turns[XZ_CHAT_TURNS];
 } xz_chat_t;
 
-typedef struct {
-    xz_script_t *script;
-    uint32_t timeout_ms;
-    const uint32_t *yield_time_ms;
-    bool background;
-} xz_lua_call_t;
-
 struct claw_xiaozhi_service {
     SemaphoreHandle_t mutex, done, wake;
     claw_service_ref_handle_t ref;
     bool enabled, draining, worker_live; // Protected by mutex. Only the worker owns network handles.
     bool running; // A conversation was admitted. Idle MQTT does not count.
-    bool refresh_tools; // Republish a changed catalogue on the next MQTT connection.
     bool worker_stack_in_psram; // Fixed at service creation.
     void (*on_wake)(void *ctx, uint32_t generation);
     void *wake_ctx;
-    claw_router_native_fn desktop;
-    void *desktop_ctx;
-    char methods[XZ_METHOD_COUNT][XZ_TOOL_NAME];
-    char app_tool_name[XZ_TOOL_NAME]; // Selected after restoring published scripts, immutable after creation.
+    claw_router_native_fn apps;
+    void *apps_ctx;
     uint32_t wake_revision; // Mutex-protected. Invalidates a pending detection on a settings change.
     atomic_bool ending;
     claw_xiaozhi_status_t status;
@@ -108,9 +87,8 @@ struct claw_xiaozhi_service {
     claw_event_router_handle_t router;
     claw_voice_channel_t channel;
     uint32_t last_task_id;
-    xz_task_t jobs[XZ_TASK_KINDS][XZ_TASK_HISTORY]; // Newest first, one active job per kind.
+    xz_task_t jobs[XZ_TASK_HISTORY]; // Newest first. Only jobs[0] can be active.
     char board[80];
-    xz_scripts_t published;
 };
 
 typedef struct {
@@ -179,32 +157,20 @@ esp_err_t xz_tools_poll(xz_tools_t t, xz_transport_t net);
 void xz_tools_on_listen(xz_tools_t t);
 void xz_tools_on_quiet(xz_tools_t t, xz_transport_t net, const char *session);
 bool xz_tools_hint_echo(xz_tools_t t, const char *text);
-esp_err_t xz_init_scripts(claw_xiaozhi_handle_t s, const claw_xiaozhi_config_t *cfg);
-esp_err_t xz_tools_notify(xz_tools_t t, xz_transport_t net, const char *session);
 esp_err_t xz_add_tool_list(claw_xiaozhi_handle_t s, const cJSON *cursor, cJSON *result);
-bool xz_builtin_name(const char *name, size_t length);
-bool xz_lua_method(claw_xiaozhi_handle_t s, const char *name, size_t length);
+bool xz_tool_available(claw_xiaozhi_handle_t s, const char *name, size_t length);
 // Snapshots must start zeroed. Refresh replaces the reference under the
 // service lock. Drop the last reference after use, including on transport errors.
 void xz_task_drop_payload(xz_task_result_t *result);
 const char *xz_task_text(const xz_task_result_t *result);
 esp_err_t xz_task_set_text(xz_task_result_t *result, const char *text);
 const char *xz_task_phase_name(xz_task_phase_t phase);
-const char *xz_lua_status_name(xz_task_phase_t phase);
-// A registered script takes JSON arguments. NULL selects the Agent and takes prompt text.
-esp_err_t xz_request_tool(claw_xiaozhi_handle_t s, const claw_execution_context_t *ctx, const char *id,
-                          const char *name, const char *args, const claw_router_responder_t *responder,
-                          claw_router_reply_fn callback, void *arg);
 esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session,
-                         const xz_lua_call_t *lua, const char *input, uint32_t target, uint32_t *id);
-esp_err_t xz_task_get(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id, bool cancel, xz_task_result_t *out);
-bool xz_lua_try_yield(claw_xiaozhi_handle_t s, uint32_t id);
-void xz_task_detach(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id, bool receipted);
-void xz_task_dismiss_hint(claw_xiaozhi_handle_t s, xz_task_kind_t kind, uint32_t id);
-uint32_t xz_task_take_hint(claw_xiaozhi_handle_t s, xz_task_kind_t kind, const char *session);
-esp_err_t xz_lua_list(claw_xiaozhi_handle_t s, cJSON *list);
-esp_err_t xz_lua_select(claw_xiaozhi_handle_t s, const char *job_id, bool cancel, xz_task_result_t *out);
-esp_err_t xz_lua_tail(claw_xiaozhi_handle_t s, const char *job_id, uint64_t since, uint32_t max_bytes, char **out);
+                         const char *input, uint32_t target, uint32_t *id);
+esp_err_t xz_task_get(claw_xiaozhi_handle_t s, uint32_t id, bool cancel, xz_task_result_t *out);
+void xz_task_detach(claw_xiaozhi_handle_t s, uint32_t id, bool receipted);
+void xz_task_dismiss_hint(claw_xiaozhi_handle_t s, uint32_t id);
+uint32_t xz_task_take_hint(claw_xiaozhi_handle_t s, const char *session);
 bool xz_task_view_locked(claw_xiaozhi_handle_t s, xz_task_result_t *view);
 const xz_task_result_t *xz_task_background_locked(claw_xiaozhi_handle_t s);
 void xz_tasks_cancel_locked(claw_xiaozhi_handle_t s);

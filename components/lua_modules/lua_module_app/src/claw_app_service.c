@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-#include "app_desktop_internal.h"
+#include "app_voice_internal.h"
 #include "claw_task.h"
 #include <stdatomic.h>
 #include <inttypes.h>
@@ -40,7 +40,7 @@ typedef struct app_instance_t {
     claw_lua_job_id_t job;
     claw_lua_ipc_handle_t endpoint;
     cJSON *commands;
-    bool background, ready, stopping, voice_owned;
+    bool background, ready, stopping, voice_owned, allow_voice;
     uint64_t voice_session;
 } app_instance_t;
 typedef struct command_reply_t {
@@ -49,7 +49,7 @@ typedef struct command_reply_t {
     claw_lua_job_id_t sender, target;
     char *principal, *voice_app;
     claw_result_handle_t result;
-    SemaphoreHandle_t waiter; // A desktop caller pins the record while awaiting the App.
+    SemaphoreHandle_t waiter; // A voice caller pins the record while awaiting the App.
     uint64_t session;
     int64_t expires, receive_until;
     bool received, closed, inline_reply;
@@ -60,7 +60,7 @@ struct claw_app_service_t {
     app_instance_t *instances;
     command_reply_t *replies;
     uint64_t next_id;
-    atomic_bool desktop_busy;
+    atomic_bool voice_busy;
     char outgoing[CLAW_APP_COMMAND_BYTES + 1]; // Owned by commands_lock, including the encoder's NUL.
 };
 static app_instance_t *find_instance(claw_app_service_handle_t h, const char *id, bool by_job);
@@ -68,7 +68,7 @@ typedef struct {
     const char *id;
     char *directory, *entry, *args;
     app_instance_t *instance;
-    bool desktop_only;
+    bool voice_only;
 } app_lookup_t;
 static void instance_free(app_instance_t *instance)
 {
@@ -126,11 +126,6 @@ static void prune(claw_app_service_handle_t h)
     }
 }
 
-static bool desktop_entry(const app_registry_entry_t *entry)
-{
-    return entry->visible && !entry->background;
-}
-
 // A mounted volume can still list a damaged package. Validate the entire
 // entry before acknowledging a new voice launch or dismissing its overlay.
 static esp_err_t check_entry_readable(const char *path)
@@ -159,24 +154,24 @@ static esp_err_t check_entry_readable(const char *path)
 typedef struct {
     app_registry_entry_cb_t visit;
     void *ctx;
-} desktop_visitor_t;
+} voice_visitor_t;
 
-static esp_err_t visit_desktop(const app_registry_entry_t *entry, void *ctx)
+static esp_err_t visit_voice(const app_registry_entry_t *entry, void *ctx)
 {
-    const desktop_visitor_t *visitor = ctx;
-    return desktop_entry(entry) ? visitor->visit(entry, visitor->ctx) : ESP_OK;
+    const voice_visitor_t *visitor = ctx;
+    return entry->allow_voice ? visitor->visit(entry, visitor->ctx) : ESP_OK;
 }
 
-esp_err_t claw_app_service_foreach_desktop(claw_app_service_handle_t h, app_registry_entry_cb_t visit, void *ctx)
+esp_err_t claw_app_service_foreach_voice(claw_app_service_handle_t h, app_registry_entry_cb_t visit, void *ctx)
 {
-    desktop_visitor_t visitor = {.visit = visit, .ctx = ctx};
-    return h && visit ? app_registry_foreach(visit_desktop, &visitor) : ESP_ERR_INVALID_ARG;
+    voice_visitor_t visitor = {.visit = visit, .ctx = ctx};
+    return h && visit ? app_registry_foreach(visit_voice, &visitor) : ESP_ERR_INVALID_ARG;
 }
 
 static esp_err_t lookup(const app_registry_entry_t *entry, void *ctx)
 {
     app_lookup_t *result = ctx;
-    if (strcmp(result->id, entry->app_id) || (result->desktop_only && !desktop_entry(entry))) {
+    if (strcmp(result->id, entry->app_id) || (result->voice_only && !entry->allow_voice)) {
         return ESP_OK;
     }
     result->directory = strdup(entry->app_dir);
@@ -185,6 +180,7 @@ static esp_err_t lookup(const app_registry_entry_t *entry, void *ctx)
     if (result->instance) {
         result->instance->id = strdup(entry->app_id);
         result->instance->background = entry->background;
+        result->instance->allow_voice = entry->allow_voice;
         if (entry->commands_json) {
             result->instance->commands = cJSON_Parse(entry->commands_json);
         }
@@ -228,7 +224,7 @@ esp_err_t claw_app_service_create(const claw_app_service_config_t *config, claw_
     if (!h) {
         return ESP_ERR_NO_MEM;
     }
-    atomic_init(&h->desktop_busy, false);
+    atomic_init(&h->voice_busy, false);
     h->runtime = config->runtime;
     h->lock = xSemaphoreCreateMutex();
     h->commands_lock = xSemaphoreCreateMutex();
@@ -243,7 +239,7 @@ esp_err_t claw_app_service_create(const claw_app_service_config_t *config, claw_
 esp_err_t claw_app_service_delete(claw_app_service_handle_t h)
 {
     if (h) {
-        if (atomic_load(&h->desktop_busy)) {
+        if (atomic_load(&h->voice_busy)) {
             return ESP_ERR_INVALID_STATE;
         }
         while (h->instances) {
@@ -275,11 +271,15 @@ static esp_err_t append(const app_registry_entry_t *entry, void *ctx)
             !cJSON_AddStringToObject(item, "display_name", entry->display_name) ||
             !cJSON_AddStringToObject(item, "run_mode", entry->background ? "background" : "foreground") ||
             !cJSON_AddStringToObject(item, "manage_mode", entry->manage_mode == APP_REGISTRY_MANAGE_MODE_RUNTIME ? "runtime" : "readonly") ||
-            !cJSON_AddBoolToObject(item, "visible", entry->visible)) {
+            !cJSON_AddBoolToObject(item, "visible", entry->visible) ||
+            !cJSON_AddBoolToObject(item, "allow_voice", entry->allow_voice)) {
         cJSON_Delete(item);
         return ESP_ERR_NO_MEM;
     }
-    cJSON_AddItemToArray(ctx, item);
+    if (!cJSON_AddItemToArray(ctx, item)) {
+        cJSON_Delete(item);
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }
 
@@ -321,7 +321,7 @@ esp_err_t claw_app_service_list(claw_app_service_handle_t h, char **out_json)
 }
 
 static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *args_json, bool replace,
-                       const claw_execution_context_t *context, claw_lua_job_id_t out_id, app_desktop_launch_t *desktop)
+                       const claw_execution_context_t *context, claw_lua_job_id_t out_id, app_voice_launch_t *voice)
 {
     if (!h || !app_registry_id_is_valid(id) || !context || !out_id) {
         return ESP_ERR_INVALID_ARG;
@@ -335,21 +335,24 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
         instance->session_id = context->session_id;
         instance->principal = context->principal ? strdup(context->principal) : NULL;
     }
-    app_lookup_t entry = {.id = id, .instance = instance, .desktop_only = desktop != NULL};
+    app_lookup_t entry = {.id = id, .instance = instance, .voice_only = voice != NULL};
     esp_err_t err = (instance && instance->principal) ? app_registry_foreach(lookup, &entry) : ESP_ERR_NO_MEM;
     if (err == ESP_OK && !entry.entry) {
         err = ESP_ERR_NOT_FOUND;
     }
     bool auto_start = true;
-    if (err == ESP_OK && desktop && desktop->command) {
-        err = app_desktop_validate(instance->commands, desktop, &auto_start);
+    if (err == ESP_OK && voice && voice->command) {
+        err = app_voice_validate(instance->commands, voice, &auto_start);
     }
     if (err == ESP_OK) {
         // The app inherits identity and causal depth, never the launcher's deadline.
         claw_execution_context_t launch = *context;
         launch.deadline_us = 0;
-        instance->voice_owned = desktop != NULL;
-        instance->voice_session = desktop ? context->session_id : 0;
+        if (voice) {
+            voice->background = instance->background;
+        }
+        instance->voice_owned = voice != NULL;
+        instance->voice_session = voice ? context->session_id : 0;
         char name[CLAW_LUA_JOB_NAME_SIZE];
         snprintf(name, sizeof(name), "app:%.*s", (int)sizeof(name) - 5, id);
         const claw_lua_request_t request = {.path = entry.entry, .args_json = args_json ? args_json : entry.args,
@@ -367,13 +370,18 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
             prune(h);
             err = ESP_OK;
             for (app_instance_t *i = h->instances; i; i = i->next) {
-                if (desktop && !strcmp(i->id, id)) {
-                    if (i->stopping) {
+                if (voice && !strcmp(i->id, id)) {
+                    // A registry reload cannot grant access to a previously private instance.
+                    if (!i->allow_voice) {
+                        err = ESP_ERR_NOT_ALLOWED;
+                        break;
+                    }
+                    if (i->stopping || i->background != instance->background) {
                         err = CLAW_LUA_ERR_BUSY;
                         break;
                     }
                     memcpy(out_id, i->job, sizeof(i->job));
-                    desktop->reused = true;
+                    voice->reused = true;
                     break;
                 }
                 if (strcmp(i->id, id) && (instance->background || i->background)) {
@@ -385,21 +393,21 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
                 err = CLAW_LUA_ERR_BUSY;
                 break;
             }
-            if (desktop && desktop->reused) {
+            if (voice && voice->reused) {
                 xSemaphoreGive(h->commands_lock);
                 break;
             }
             if (err == ESP_OK && !auto_start) {
-                err = APP_DESKTOP_OFFLINE;
+                err = APP_VOICE_OFFLINE;
             }
-            if (err == ESP_OK && desktop) {
+            if (err == ESP_OK && voice) {
                 // The lifecycle lock serializes starts and installations. Let
                 // running Apps exchange commands while the storage is read.
                 xSemaphoreGive(h->commands_lock);
                 err = check_entry_readable(entry.entry);
                 xSemaphoreTake(h->commands_lock, portMAX_DELAY);
             }
-            if (err == ESP_OK && desktop && desktop->request->stop_requested(desktop->request->ctx)) {
+            if (err == ESP_OK && voice && voice->request->stop_requested(voice->request->ctx)) {
                 err = ESP_ERR_TIMEOUT;
             }
             if (err == ESP_OK) {
@@ -477,10 +485,10 @@ esp_err_t claw_app_service_start(claw_app_service_handle_t h, const char *id, co
     return start(h, id, args_json, replace, context, out_id, NULL);
 }
 
-esp_err_t app_desktop_launch(claw_app_service_handle_t h, const char *id, app_desktop_launch_t *desktop,
-                             claw_lua_job_id_t job)
+esp_err_t app_voice_launch(claw_app_service_handle_t h, const char *id, app_voice_launch_t *voice,
+                           claw_lua_job_id_t job)
 {
-    return start(h, id, NULL, false, desktop->request->execution, job, desktop);
+    return start(h, id, NULL, false, voice->request->execution, job, voice);
 }
 
 esp_err_t claw_app_service_publish(claw_app_service_handle_t h, const char *id)
@@ -643,8 +651,8 @@ static esp_err_t send_command(claw_app_service_handle_t h, const claw_app_comman
     const cJSON *acl = target ? cJSON_GetObjectItemCaseSensitive(target->commands, command) : NULL;
     // Voice validation and admission must refer to the very same running instance.
     if (voice_job && (!target || strcmp(target->job, voice_job) || target->stopping)) {
-        err = APP_DESKTOP_OFFLINE;
-    } else if (target && !(voice_job ? cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(acl, "allow_voice")) :
+        err = APP_VOICE_OFFLINE;
+    } else if (target && !(voice_job ? target->allow_voice && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(acl, "allow_voice")) :
                            permitted(h, acl, source))) {
         err = ESP_ERR_NOT_ALLOWED;
     }
@@ -803,22 +811,22 @@ esp_err_t claw_app_service_ready(claw_app_service_handle_t h, const char *job)
     return err;
 }
 
-esp_err_t app_desktop_state(claw_app_service_handle_t h, const char *id, const claw_app_desktop_request_t *request,
-                            bool close, claw_lua_job_id_t job, const char **state)
+esp_err_t app_voice_state(claw_app_service_handle_t h, const char *id, const claw_app_voice_request_t *request,
+                          bool stop, claw_lua_job_id_t job, const char **state)
 {
     esp_err_t err = ESP_OK;
     xSemaphoreTake(h->commands_lock, portMAX_DELAY);
     prune(h);
     app_instance_t *i = find_instance(h, id, false);
-    if (!i || i->background) {
+    if (!i || !i->allow_voice) {
         *state = "stopped";
         job[0] = 0;
     } else {
-        if (close && (!i->voice_owned || i->voice_session != request->execution->session_id)) {
+        if (stop && (!i->voice_owned || i->voice_session != request->execution->session_id)) {
             err = ESP_ERR_NOT_ALLOWED;
-        } else if (close && request->stop_requested(request->ctx)) {
+        } else if (stop && request->stop_requested(request->ctx)) {
             err = ESP_ERR_TIMEOUT;
-        } else if (close && !i->stopping) {
+        } else if (stop && !i->stopping) {
             err = claw_lua_runtime_cancel(h->runtime, i->job, request->execution);
             i->stopping = err == ESP_OK;
         }
@@ -829,11 +837,11 @@ esp_err_t app_desktop_state(claw_app_service_handle_t h, const char *id, const c
     return err;
 }
 
-// A single desktop worker waits outside the voice and Router tasks. The semaphore
+// The App worker waits outside the voice and Router tasks. The semaphore
 // wakes on an actual reply. Also observe cancellation and target exit at bounded intervals.
-#define APP_DESKTOP_CHECK_MS 20
-#define APP_DESKTOP_STACK_BYTES (12 * 1024)
-#define APP_DESKTOP_PRIORITY 4
+#define APP_VOICE_CHECK_MS 20
+#define APP_VOICE_STACK_BYTES (12 * 1024)
+#define APP_VOICE_PRIORITY 4
 
 // Receipt fields are validated identifiers or internal constants. The App's
 // JSON is included only in a successful query by the originating conversation.
@@ -847,14 +855,14 @@ static claw_result_handle_t voice_receipt(const command_reply_t *r, const char *
     return n < 0 ? NULL : claw_result_take(error ? CLAW_RESULT_ERROR : CLAW_RESULT_VALUE, json);
 }
 
-esp_err_t app_desktop_command_result(claw_app_service_handle_t h, const claw_app_desktop_request_t *request,
-                                     const char *app_id, const char *id, claw_result_handle_t *result)
+esp_err_t app_voice_command_result(claw_app_service_handle_t h, const claw_app_voice_request_t *request,
+                                   const char *app_id, const char *id, claw_result_handle_t *result)
 {
     xSemaphoreTake(h->commands_lock, portMAX_DELAY);
     prune(h);
     const command_reply_t *r = find_reply(h, id);
     const claw_execution_context_t *caller = request->execution;
-    esp_err_t err = APP_DESKTOP_NO_RECEIPT;
+    esp_err_t err = APP_VOICE_NO_RECEIPT;
     if (r && r->voice_app && !r->waiter && !strcmp(r->voice_app, app_id) &&
             r->session == caller->session_id && !strcmp(r->principal, caller->principal)) {
         *result = voice_receipt(r, NULL);
@@ -864,10 +872,10 @@ esp_err_t app_desktop_command_result(claw_app_service_handle_t h, const claw_app
     return err;
 }
 
-esp_err_t app_desktop_invoke(claw_app_service_handle_t h, const char *id, const char *job,
-                             const app_desktop_launch_t *launch, const char *payload, claw_result_handle_t *result)
+esp_err_t app_voice_invoke(claw_app_service_handle_t h, const char *id, const char *job,
+                           const app_voice_launch_t *launch, const char *payload, claw_result_handle_t *result)
 {
-    const claw_app_desktop_request_t *request = launch->request;
+    const claw_app_voice_request_t *request = launch->request;
     const claw_app_command_source_t source = {.host = request->execution};
     claw_app_command_id_t command_id;
     SemaphoreHandle_t waiter = xSemaphoreCreateBinary();
@@ -878,7 +886,7 @@ esp_err_t app_desktop_invoke(claw_app_service_handle_t h, const char *id, const 
                     send_command(h, &source, id, launch->command, payload, command_id, job, waiter);
     if (err == ESP_OK) {
         for (;;) {
-            xSemaphoreTake(waiter, pdMS_TO_TICKS(APP_DESKTOP_CHECK_MS) + 1);
+            xSemaphoreTake(waiter, pdMS_TO_TICKS(APP_VOICE_CHECK_MS) + 1);
             bool stop = request->stop_requested(request->ctx);
             xSemaphoreTake(h->commands_lock, portMAX_DELAY);
             prune(h);
@@ -901,7 +909,7 @@ esp_err_t app_desktop_invoke(claw_app_service_handle_t h, const char *id, const 
                     r->inline_reply = true;
                     *result = claw_result_retain(r->result);
                 } else {
-                    err = r->received ? APP_DESKTOP_UNKNOWN : APP_DESKTOP_UNDELIVERED;
+                    err = r->received ? APP_VOICE_UNKNOWN : APP_VOICE_UNDELIVERED;
                     *result = voice_receipt(r, "app_exited");
                 }
             } else {
@@ -917,21 +925,21 @@ esp_err_t app_desktop_invoke(claw_app_service_handle_t h, const char *id, const 
 
 typedef struct {
     claw_app_service_handle_t service;
-    claw_app_desktop_request_t request;
-} desktop_work_t;
+    claw_app_voice_request_t request;
+} voice_work_t;
 
-static void desktop_worker(void *arg)
+static void voice_worker(void *arg)
 {
-    desktop_work_t *work = arg;
+    voice_work_t *work = arg;
     claw_result_handle_t result = NULL;
-    esp_err_t err = app_desktop_execute(work->service, &work->request, &result);
-    atomic_store(&work->service->desktop_busy, false);
+    esp_err_t err = app_voice_execute(work->service, &work->request, &result);
+    atomic_store(&work->service->voice_busy, false);
     work->request.complete(work->request.ctx, err, result);
     free(work);
     claw_task_delete(NULL);
 }
 
-esp_err_t claw_app_service_desktop_async(claw_app_service_handle_t h, const claw_app_desktop_request_t *request)
+esp_err_t claw_app_service_voice_async(claw_app_service_handle_t h, const claw_app_voice_request_t *request)
 {
     if (!h || !request || !request->execution || !request->stop_requested || !request->complete || !request->arguments) {
         return ESP_ERR_INVALID_ARG;
@@ -941,23 +949,23 @@ esp_err_t claw_app_service_desktop_async(claw_app_service_handle_t h, const claw
             !host->session_id || host->session_id > UINT32_MAX || host->event_hops) {
         return ESP_ERR_NOT_ALLOWED;
     }
-    if (atomic_exchange(&h->desktop_busy, true)) {
+    if (atomic_exchange(&h->voice_busy, true)) {
         return CLAW_LUA_ERR_BUSY;
     }
     const claw_task_config_t config = {
-        .name = "app_desktop", .priority = APP_DESKTOP_PRIORITY, .stack_size = APP_DESKTOP_STACK_BYTES,
+        .name = "app_voice", .priority = APP_VOICE_PRIORITY, .stack_size = APP_VOICE_STACK_BYTES,
         .core_id = tskNO_AFFINITY, .stack_policy = CLAW_TASK_STACK_PREFER_PSRAM
     };
-    desktop_work_t *work = malloc(sizeof(*work));
+    voice_work_t *work = malloc(sizeof(*work));
     if (work) {
-        *work = (desktop_work_t) {
+        *work = (voice_work_t) {
             .service = h, .request = *request
         };
-        if (claw_task_create(&config, desktop_worker, work, NULL) == pdPASS) {
+        if (claw_task_create(&config, voice_worker, work, NULL) == pdPASS) {
             return ESP_OK;
         }
         free(work);
     }
-    atomic_store(&h->desktop_busy, false);
+    atomic_store(&h->voice_busy, false);
     return ESP_ERR_NO_MEM;
 }

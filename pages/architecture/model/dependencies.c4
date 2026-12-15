@@ -42,7 +42,7 @@ model {
     metadata { source 'application/edge_agent/main/idf_component.yml' }
   }
 
-  esp.lua_modules.xiaozhi -[depends_on]-> esp.lua_modules.router '依赖请求、业务回复、日志和取消接口' {
+  esp.lua_modules.xiaozhi -[depends_on]-> esp.lua_modules.router '依赖桌面和 Agent 控制请求、回复与取消接口' {
     metadata { source 'components/lua_modules/lua_module_xiaozhi/CMakeLists.txt' }
   }
   esp.lua_modules.im -[depends_on]-> esp.runtime.agent_host '依赖 Session 接口' {

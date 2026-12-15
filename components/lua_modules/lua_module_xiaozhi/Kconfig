@@ -1,9 +1,0 @@
-menu "Xiaozhi voice tools"
-    config XIAOZHI_SCRIPT_INDEX_BYTES
-        int "Maximum bytes for the resident script index"
-        range 16384 1048576
-        default 131072
-        help
-            Bounds the in-memory metadata and pointer array for registered tools.
-            Source files and the temporary buffer for each MCP page are separate.
-endmenu

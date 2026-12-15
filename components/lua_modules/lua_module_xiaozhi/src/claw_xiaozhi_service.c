@@ -310,9 +310,6 @@ static esp_err_t run_conversation(conversation_t *c, const xz_endpoint_t *ep)
         }
         if (err == ESP_OK && !c->finished) {
             err = xz_tools_poll(c->tools, c->net);
-            if (err == ESP_OK && c->session[0]) {
-                err = xz_tools_notify(c->tools, c->net, c->session);
-            }
         }
         if (err == ESP_OK && c->listening && !c->finished && !atomic_load(&c->owner->ending)) {
             bool sent, quiet;
@@ -597,8 +594,6 @@ static void worker(void *ctx)
         xSemaphoreTake(s->mutex, portMAX_DELAY);
         bool enabled = s->enabled, requested = s->running;
         bool binding_only = requested && s->status.binding_session;
-        bool refresh = s->refresh_tools;
-        s->refresh_tools = false;
         xSemaphoreGive(s->mutex);
         if (!enabled) {
             break;
@@ -616,7 +611,7 @@ static void worker(void *ctx)
 #else
         online = xz_network_ready();
 #endif
-        bool disconnected = link.ep && (!online || (link.mqtt && (refresh || !xz_transport_connected(link.mqtt))));
+        bool disconnected = link.ep && (!online || (link.mqtt && !xz_transport_connected(link.mqtt)));
         bool by_voice = false;
 #if CONFIG_APP_XIAOZHI_WAKE_WORD
         // An endpoint exists only after discovery and any required pairing.
@@ -689,7 +684,7 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
 {
     if (!cfg || !cfg->router || !cfg->channel.publish || !cfg->channel.cancel || !cfg->channel.enable ||
             !cfg->channel.is_command || !cfg->channel.sessions ||
-            !cfg->status_script || !cfg->script_store_dir || !cfg->max_script_bytes || !cfg->board || strlen(cfg->board) >= sizeof(((claw_xiaozhi_handle_t)0)->board) || !out) {
+            !cfg->board || strlen(cfg->board) >= sizeof(((claw_xiaozhi_handle_t)0)->board) || !out) {
         return ESP_ERR_INVALID_ARG;
     }
     *out = NULL;
@@ -709,17 +704,15 @@ esp_err_t claw_xiaozhi_create(const claw_xiaozhi_config_t *cfg, claw_xiaozhi_han
     if (err == ESP_OK) {
         s->router = cfg->router;
         s->channel = cfg->channel;
-        s->desktop = cfg->desktop;
-        s->desktop_ctx = cfg->desktop_ctx;
+        s->apps = cfg->apps;
+        s->apps_ctx = cfg->apps_ctx;
         s->worker_stack_in_psram = cfg->worker_stack_in_psram;
         s->on_wake = cfg->on_wake;
         s->wake_ctx = cfg->wake_ctx;
         strcpy(s->board, cfg->board);
         strcpy(s->status.state, "disabled");
-        err = xz_init_scripts(s, cfg);
     }
     if (err != ESP_OK) {
-        xz_scripts_free(s->published);
         if (s->ref) {
             claw_service_ref_delete(s->ref);
         }
@@ -972,7 +965,6 @@ esp_err_t claw_xiaozhi_delete(claw_xiaozhi_handle_t s)
     if (err != ESP_OK) {
         return err;
     }
-    xz_scripts_free(s->published);
     vSemaphoreDelete(s->done);
     vSemaphoreDelete(s->wake);
     vSemaphoreDelete(s->mutex);

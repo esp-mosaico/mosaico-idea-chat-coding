@@ -53,15 +53,12 @@ typedef struct {
     claw_event_router_handle_t router;
     claw_voice_channel_t channel;
     const char *board;
-    const char *status_script;
-    const char *script_store_dir; /*!< DATA directory for durable script records. */
-    size_t max_script_bytes; /*!< Same source limit as the injected Lua runtime. */
     bool worker_stack_in_psram; /*!< Require an external voice stack and flash auto-suspend for NVS access. */
     /** Optional, nonblocking notification on the worker after local wake admission. */
     void (*on_wake)(void *ctx, uint32_t generation);
     void *wake_ctx;
-    claw_router_native_fn desktop; /*!< Optional trusted desktop responder, invoked only by the Router. */
-    void *desktop_ctx; /*!< Borrowed until the Router has drained. */
+    claw_router_native_fn apps; /*!< Optional trusted App responder, invoked only by the Router. */
+    void *apps_ctx; /*!< Borrowed until the Router has drained. */
 } claw_xiaozhi_config_t;
 
 typedef struct {
@@ -72,8 +69,8 @@ typedef struct {
     char activation_hint[256]; /*!< Console URL or binding instructions, valid while pairing. */
     char transport_error[128];
     esp_err_t error;
-    uint32_t generation, sent_frames, played_frames, lua_calls, agent_calls;
-    char last_opened_app[CLAW_XIAOZHI_APP_ID_BYTES]; /*!< Last accepted desktop App ID in this conversation. */
+    uint32_t generation, sent_frames, played_frames, agent_calls;
+    char last_opened_app[CLAW_XIAOZHI_APP_ID_BYTES]; /*!< Last accepted foreground App ID in this conversation. */
     uint32_t agent_hint_id; /*!< Last task number sent as a prompt in this conversation, or zero. */
     bool agent_hint_read;  /*!< A terminal MCP reply for that prompt was sent during its turn. */
     bool mqtt_connected; /*!< The service has an open MQTT control connection. */
@@ -118,9 +115,6 @@ esp_err_t claw_xiaozhi_try_end(claw_xiaozhi_handle_t service, uint32_t generatio
 /** Poll from revision zero, then pass back the last revision. Each buffer needs room for "…" and NUL. */
 esp_err_t claw_xiaozhi_try_read(claw_xiaozhi_handle_t service, uint32_t generation, uint32_t after,
                                 claw_xiaozhi_update_t *out, const claw_xiaozhi_text_t *text);
-/** Validate and persist a snapshot of the Lua file for direct calls, including after reboot. */
-esp_err_t claw_xiaozhi_register_script(claw_xiaozhi_handle_t service, const char *name, const char *description,
-                                       const char *path, uint32_t timeout_ms);
 /** Close admission and drain within the caller's timeout. A timeout retains the owner for retry. */
 esp_err_t claw_xiaozhi_stop(claw_xiaozhi_handle_t service, uint32_t timeout_ms);
 esp_err_t claw_xiaozhi_delete(claw_xiaozhi_handle_t service);

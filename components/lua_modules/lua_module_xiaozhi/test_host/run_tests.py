@@ -42,8 +42,8 @@ def main():
         sources += [COMPONENTS / 'foundation/claw_utils/src' / f'{name}.c' for name in
                     ('claw_event', 'claw_event_json', 'claw_result', 'claw_utils_time')]
         sources += [XZ / f'{name}.c' for name in ('claw_xiaozhi_service', 'lua_module_xiaozhi', 'xiaozhi_tasks', 'xiaozhi_settings',
-                                                   'xiaozhi_chat', 'xiaozhi_scripts', 'xz_script_registry', 'xiaozhi_script_store', 'xiaozhi_tools')]
-        sources += sorted((REGISTRY / 'src').glob('*.c')) + [APP / 'claw_app_service.c', APP / 'claw_app_desktop.c', APP / 'lua_module_app.c']
+                                                   'xiaozhi_chat', 'xiaozhi_catalog', 'xiaozhi_tools')]
+        sources += sorted((REGISTRY / 'src').glob('*.c')) + [APP / 'claw_app_service.c', APP / 'claw_app_voice.c', APP / 'lua_module_app.c']
         sources += [IM / name for name in ('claw_im_catalog.c', 'claw_im_gateway.c', 'claw_im_session_command.c', 'claw_im_public_sessions.c')]
         sources += [COMPONENTS / 'foundation/claw_utils/src/claw_service_ref.c',
                     COMPONENTS / 'foundation/settings/settings_schema.c',
@@ -53,12 +53,12 @@ def main():
                     HOST / 'host_platform.c', HOST / 'host_sync.c', CJSON / 'cJSON.c',
                     EDGE / 'app_voice.c', HERE / 'voice_agent_fixture.c', HERE / 'test_tools.c', HERE / 'test_worker.c']
         flags = ['-std=gnu11', '-D_GNU_SOURCE', '-DLUA_32BITS=1', '-g', '-Wall', '-Wextra', '-Werror',
-                 '-DCONFIG_APP_XIAOZHI=1', '-DCONFIG_APP_XIAOZHI_WAKE_WORD=1', '-DCONFIG_XIAOZHI_SCRIPT_INDEX_BYTES=131072',
+                 '-DCONFIG_APP_XIAOZHI=1', '-DCONFIG_APP_XIAOZHI_WAKE_WORD=1',
                  '-DCONFIG_CLAW_LUA_NATIVE_RESERVE_BYTES=65536',
                  '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-ffunction-sections',
                  '-include', str(HOST / 'host_compat.h'), '-include', str(HERE / 'host.h')]
         subprocess.run([os.environ.get('CC', 'cc'), *flags, *('-I' + str(p) for p in includes), *map(str, sources),
-                        '-Wl,--gc-sections', '-Wl,--wrap=write', '-Wl,--wrap=fopen', '-Wl,--wrap=claw_lua_ipc_send_typed',
+                        '-Wl,--gc-sections', '-Wl,--wrap=claw_lua_ipc_send_typed',
                         '-Wl,--wrap=claw_app_service_receive_command', '-pthread', '-lm', '-ldl', '-o', str(binary)], check=True)
         subprocess.run([str(binary), directory], timeout=30, check=True)
 

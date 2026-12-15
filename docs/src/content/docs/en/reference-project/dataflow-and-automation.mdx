@@ -94,6 +94,17 @@ Web history marks a successful outbound router workflow as `processed`. Custom s
 
 ## Xiaozhi tool routing
 
-Xiaozhi publishes `ask_agent` to Router through IM. Registered scripts and session, desktop and task commands use `source="xiaozhi"` and `event_type="tool"`. The `event_key` is the actual script or command name and `event.payload` contains the arguments. Calling the same script by name, `lua_exec` or `lua_run` matches the same key. The device keeps the selected version at admission. Existing tools work without individual rules.
+Xiaozhi uses the `agent` tool with `action="ask"` to send a complete task to Claw. The IM gateway publishes it to Event Router as a message with `source="xiaozhi"`, `event_type="message"` and `event_key="text"`. The default `im_any_message_agent` rule submits it with `agent_input`. The `agent_out_message` rule returns the result to the original voice conversation with `im_send`.
+
+Xiaozhi offers the `agent` and `apps` tools. Every call to `agent` requires an `action`. For example, use `{"action":"get_result","task_id":12}` to check task 12. The operations below have default handlers. Custom rules match `source="xiaozhi"`, `event_type="tool"` and the `event_key` shown here.
+
+| MCP tool and action | Router `event_key` | `event.payload` |
+| --- | --- | --- |
+| `agent` with `get_result` | `get_agent_result` | Optional `task_id`, omitted for the latest task |
+| `agent` with `cancel_task` | `cancel_agent_task` | Required `task_id` |
+| `agent` with `list_sessions`, `create_session`, `select_session` | `agent_sessions` | `action` is `list`, `create` or `select` respectively. Other arguments are unchanged. |
+| All `apps` actions | `apps` | Original arguments including `action` |
+
+If you have custom `desktop_apps` rules, change their `event_key` to `apps` and update scripts that handle `open` and `close` to use `start` and `stop` before upgrading. The old key cannot intercept the new requests.
 
 In the web rule editor, enable “Return the script result to the requester” on one run-script action to take over a tool call. Enable it only when you intend to replace the tool. Auxiliary actions run first. If matching can continue and no action explicitly replies, Router runs the original tool. Voice accepts inline results only. See [Wait for a script result](@lang/reference-lua/router).

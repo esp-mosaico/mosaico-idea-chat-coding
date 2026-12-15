@@ -94,6 +94,17 @@ Web 历史将成功执行的出站路由流程标为 `processed`。自定义脚�
 
 ## 小智工具路由
 
-小智将委派给 Claw 的 `ask_agent` 通过 IM 发布给 Router。已注册脚本、会话、桌面和任务控制使用 `source="xiaozhi"`、`event_type="tool"`，`event_key` 为实际脚本名或命令名，`event.payload` 包含参数。按名称、`lua_exec` 和 `lua_run` 调用同一脚本时，都匹配相同的键。设备在接纳时保留选定版本。现有工具无需逐个创建规则。
+小智通过 `agent` 工具的 `ask` 操作 将复杂任务的完整目标发给本机 Claw。IM Gateway 把请求作为 `source="xiaozhi"`、`event_type="message"`、`event_key="text"` 的消息交给 Event Router。默认规则 `im_any_message_agent` 通过 `agent_input` 提交任务，`agent_out_message` 通过 `im_send` 将结果送回原语音会话。
+
+小智提供 `agent` 和 `apps` 两个工具。`agent` 的每次调用都需要指定 `action`。例如，使用 `{"action":"get_result","task_id":12}` 查询编号为 12 的任务。下列操作都有默认处理程序。自定义规则匹配 `source="xiaozhi"`、`event_type="tool"` 和表中的 `event_key`。
+
+| MCP 工具和操作 | Router 的 `event_key` | `event.payload` |
+| --- | --- | --- |
+| `agent` 的 `get_result` | `get_agent_result` | 可选 `task_id`，省略时查询最近的任务 |
+| `agent` 的 `cancel_task` | `cancel_agent_task` | 必填 `task_id` |
+| `agent` 的 `list_sessions`、`create_session`、`select_session` | `agent_sessions` | `action` 依次为 `list`、`create`、`select`，其余参数不变 |
+| `apps` 的所有操作 | `apps` | 原始参数，包含 `action` |
+
+已配置 `desktop_apps` 自定义规则的设备，升级前请将应用规则的 `event_key` 改为 `apps`，并将脚本中的 `open` 和 `close` 操作改为 `start` 和 `stop`。旧键无法拦截新请求。
 
 在网页规则编辑器中为一个运行脚本动作开启“将脚本结果返回给请求方”即可接管工具调用。仅在确实需要替换工具时开启。普通辅助动作会先执行，若仍允许继续匹配且没有显式回复动作，Router 执行原工具。语音端仅接收可内联的结果。详见[等待脚本结果](@lang/reference-lua/router)。

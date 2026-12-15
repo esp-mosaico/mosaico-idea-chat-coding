@@ -19,7 +19,7 @@ extern "C" {
  * @brief Shared App lifecycle and command service handle
  *
  *        Coordinates App execution, package management, and inter-App/native command dispatch for
- *        Launcher, Lua package management, and MCP development.
+ *        Launcher, voice, Lua package management, and MCP development.
  */
 typedef struct claw_app_service_t *claw_app_service_handle_t;
 
@@ -57,7 +57,7 @@ esp_err_t claw_app_service_create(const claw_app_service_config_t *config, claw_
  *
  * @return
  *       - ESP_OK  On success, or handle is NULL
- *       - ESP_ERR_INVALID_STATE  Desktop request still active
+ *       - ESP_ERR_INVALID_STATE  Voice request still active
  */
 esp_err_t claw_app_service_delete(claw_app_service_handle_t handle);
 
@@ -126,7 +126,7 @@ esp_err_t claw_app_service_stop(claw_app_service_handle_t handle, const char *ap
                                 const claw_execution_context_t *context, char *stopped_id, size_t stopped_size);
 
 /**
- * @brief Visit visible foreground Apps eligible for desktop voice launch
+ * @brief Visit foreground and background Apps that allow voice access
  * @param[in] handle  App service
  * @param[in] visit   Visitor invoked under the registry lock with a borrowed entry
  * @param[in] ctx     Optional visitor context
@@ -135,10 +135,10 @@ esp_err_t claw_app_service_stop(claw_app_service_handle_t handle, const char *ap
  *       - ESP_ERR_INVALID_ARG  Missing handle or visitor
  *       - Others               Error from the registry or visitor
  */
-esp_err_t claw_app_service_foreach_desktop(claw_app_service_handle_t handle, app_registry_entry_cb_t visit, void *ctx);
+esp_err_t claw_app_service_foreach_voice(claw_app_service_handle_t handle, app_registry_entry_cb_t visit, void *ctx);
 
 /**
- * @brief Trusted desktop request. The host enables this endpoint only on voice-enabled desktop boards.
+ * @brief Trusted voice request to the App service. The caller may omit UI callbacks.
  *
  *        Inputs and callback contexts remain valid until complete, including on cancellation.
  *        The service copies the descriptor. The completion owns one immutable result reference.
@@ -150,12 +150,12 @@ typedef struct {
     claw_result_handle_t *timeout_reply; /*!< Optional owned error receipt returned to the transport on timeout */
     void (*complete)(void *ctx, esp_err_t error, claw_result_handle_t result); /*!< Called once after admission */
     void *ctx; /*!< Control and completion context */
-    void (*opened)(void *ctx, uint32_t generation, const char *app_id); /*!< Optional presentation notification */
+    void (*opened)(void *ctx, uint32_t generation, const char *app_id); /*!< Optional notification for foreground launches only */
     void *opened_ctx; /*!< Borrowed presentation context */
-} claw_app_desktop_request_t;
+} claw_app_voice_request_t;
 
 /**
- * @brief Admit a desktop operation without blocking the caller on storage or IPC.
+ * @brief Admit a voice operation without blocking the caller on storage or IPC.
  *
  * @param[in] handle App service
  * @param[in] request Trusted request descriptor
@@ -163,10 +163,10 @@ typedef struct {
  *       - ESP_OK  Accepted, completion may already have run
  *       - ESP_ERR_INVALID_ARG  Incomplete request
  *       - ESP_ERR_NOT_ALLOWED  Caller is not a voice MCP session
- *       - CLAW_LUA_ERR_BUSY  Another desktop request is active
+ *       - CLAW_LUA_ERR_BUSY  Another voice request is active
  *       - ESP_ERR_NO_MEM  Cannot allocate request or worker
  */
-esp_err_t claw_app_service_desktop_async(claw_app_service_handle_t handle, const claw_app_desktop_request_t *request);
+esp_err_t claw_app_service_voice_async(claw_app_service_handle_t handle, const claw_app_voice_request_t *request);
 
 /**
  * @brief Mark the calling App's root job ready for user interaction.

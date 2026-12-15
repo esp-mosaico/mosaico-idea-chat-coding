@@ -448,17 +448,11 @@ static const char *work_caption(system_ui_voice_work_t phase, bool task)
 
 static const char *tool_caption(const char *name)
 {
-    if (!strcmp(name, "ask_agent")) {
+    if (!strcmp(name, "agent")) {
         return "ESP-Claw Agent";
     }
-    if (!strcmp(name, "get_agent_result") || !strcmp(name, "lua_jobs")) {
-        return caption("查询任务", "Get result");
-    }
-    if (!strcmp(name, "cancel_agent_task") || !strcmp(name, "lua_stop")) {
-        return caption("取消任务", "Cancel task");
-    }
-    if (!strcmp(name, "read_device_status")) {
-        return caption("读取设备状态", "Device status");
+    if (!strcmp(name, "apps")) {
+        return caption("应用", "Apps");
     }
     return name;
 }

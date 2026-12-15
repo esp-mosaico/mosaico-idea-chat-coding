@@ -1,6 +1,6 @@
 # App Package Spec
 
-This document defines standalone Lua App packages shown by the System UI Launcher.
+This document defines standalone foreground and background Lua App packages.
 
 ## Package Layout
 
@@ -46,6 +46,7 @@ apps/
 - `args` must be an object when present.
 - `order` must be an integer when present and defaults to `0`.
 - `visible` must be a boolean when present and defaults to `true`.
+- Top-level `allow_voice` must be a boolean when present. If omitted, visible foreground Apps allow voice access. Hidden and background Apps require an explicit `true`. Setting it to `false` disables voice access even if individual commands opt in.
 - For visible packages, `display_name` must fit in 39 UTF-8 bytes and compact JSON `args` in 383 bytes to fit Launcher metadata. Supply a shorter display name when a long id is used.
 - The resolved absolute entry and icon paths must fit in 255 bytes for execution and Launcher compatibility.
 - Package-relative paths must not be absolute, contain `..`, or contain backslashes.
@@ -77,10 +78,13 @@ The target consumes each command from its inbox using the App module. A package 
 
 ### Voice commands and readiness
 
-Only visible foreground Apps are eligible on devices with the desktop voice tool. Set `allow_voice` on each command that a voice conversation may call. Both `allow_voice` and `auto_start` default to `false`. Set `auto_start=true` to let that command start an offline App with its manifest arguments. A busy foreground is never replaced. Native Router rules and other Apps still require their own explicit allowlists.
+The `apps` voice tool can list, describe, start, query and stop Apps that allow voice, even without a desktop. Set `allow_voice` on each command a voice conversation may invoke. Both command-level `allow_voice` and `auto_start` default to `false`. Set `auto_start=true` to let that command start an offline App with its manifest arguments. A busy foreground is never replaced. Native Router rules and other Apps still require their own explicit allowlists.
 
 ```json
 {
+  "visible": false,
+  "run_mode": "background",
+  "allow_voice": true,
   "commands": {
     "set_volume": {
       "description": "Set playback volume",
@@ -94,7 +98,7 @@ Only visible foreground Apps are eligible on devices with the desktop voice tool
 
 Voice payloads are objects. Each named field uses `string`, `integer`, `number` or `boolean`, an optional boolean `required` and an optional `description`. Command and parameter descriptions accept 1–160 UTF-8 bytes. Undeclared fields are rejected. An omitted `parameters` object declares no fields. Validate application-specific constraints in the App itself. Voice requests expect `app.reply` on the original instance.
 
-The root can call `app.ready()` after rendering its initial interface and initializing its handlers. Until then `status` reports `running`. Voice can close only a foreground instance started in the same conversation.
+The root can call `app.ready()` after initializing its handlers and any interface. Until then `status` reports `running`. Voice can stop only instances started in the same conversation. Background Apps leave the current screen and voice panel in place.
 
 ### Installing a package
 
