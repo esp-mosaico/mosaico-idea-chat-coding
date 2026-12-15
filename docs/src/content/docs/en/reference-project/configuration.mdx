@@ -42,6 +42,7 @@ Each component defines its fields, defaults, capacities, and validation; the app
 | `web_search`, `http_policy` | New settings on the next call; in-flight calls retain their snapshot |
 | `scheduler`, `time_sync`, `mcp_server` | Start or stop native services at runtime |
 | `time` | Update timezone and refresh schedule calculations |
+| `system_ui` | With System UI enabled, save `ui_language` as `zh-cn` (default) or `en` to update the home screen and voice panel immediately |
 | `skills_lab` | Skills Lab sign-in written by sign-in and sign-out; the access token is a secret, and clearing it signs the device out at once |
 
 Wi-Fi changes may disconnect the page briefly. Station testing waits up to 20 seconds; failure restores the prior settings, and reconnecting may take additional time. Reconnect and inspect configuration if the result remains unconfirmed.
@@ -81,6 +82,8 @@ System status reports total and free internal RAM and PSRAM, minimum free intern
 In addition to the runtime-editable NVS settings above, some behaviors are controlled by compile-time **Kconfig** (`menuconfig`) options. They are not editable at runtime and require rebuilding firmware after changes:
 
 - **`APP_SYSTEM_UI_ENABLE`**: enables the LVGL System UI (Launcher and status). Only available on boards with an LCD and enabled by default there.
+- **`SYSTEM_UI_HOME_LOBSTER`** shows the lobster on supported devices. It stays still during startup and animates once the Agent is ready. The animation pauses on the network screen, in the Launcher, on the voice panel and inside Apps. It resumes when you return home.
+- **`SYSTEM_UI_THEME_CHRISTMAS`** enables the wish theme. It defaults to off and requires `SYSTEM_UI_HOME_LOBSTER`. On screens at least 480 pixels wide and tall, the Agent and Wi-Fi status appear at the top. The **许个愿吧** (Make a wish) button at the bottom opens Xiaozhi voice when available. Tap the lobster to hide the clock and show network details with a QR code up to 300 × 300 pixels. Tap again to return. Smaller screens keep the compact layout.
 - **`APP_ENABLE_CLI`**, **`APP_EVENT_ROUTER`**, **`APP_SCHEDULER`**, **`APP_TIME_SYNC`**, **`APP_MCP_SERVER`**: build the console, event router, scheduler, time synchronization and MCP server into the firmware.
 - **`APP_LUA_MODULE_*`** / **`APP_LUA_DRIVER_*`**: select the Lua modules and drivers compiled into the firmware.
 - **`CLAW_IM_*`**: select the IM backends (QQ, Feishu, Telegram, WeChat, local/Web IM).

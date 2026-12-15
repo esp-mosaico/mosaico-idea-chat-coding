@@ -77,6 +77,7 @@ async function setup(width, page = 'basic', approval, config = {}) {
   Object.assign(values, {
     ap_behavior: 'keep',
     time_timezone: 'UTC0',
+    ui_language: 'zh-cn',
     scheduler_enabled: 'true',
     time_sync_enabled: 'true',
     mcp_server_enabled: 'true',
@@ -426,6 +427,27 @@ test('LLM settings and wizard use only the credential providers offered by firmw
     } finally {
       await app.close();
     }
+  }
+});
+
+test('Basic settings saves the device language independently of the web language', async () => {
+  const app = await setup(390);
+  try {
+    const doc = app.w.document;
+    const select = [...doc.querySelectorAll('select')].find((el) => el.querySelector('option[value="zh-cn"]'));
+    assert.equal(select.value, 'zh-cn');
+    select.value = 'en';
+    select.dispatchEvent(new app.w.Event('input', { bubbles: true }));
+    const save = () => [...doc.querySelectorAll('button')].find((item) => item.textContent === 'Save Tab');
+    await until(() => save() && !save().disabled, 'language selection changed');
+    save().click();
+    await until(() => app.values.ui_language === 'en', 'device language saved');
+    const write = app.requests.find((r) => r.path === '/api/config' && r.method === 'POST');
+    assert.deepEqual(JSON.parse(write.body), { ui_language: 'en', _revisions: { system_ui: 0 } });
+    assert.ok(doc.body.textContent.includes('Device interface language'));
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.close();
   }
 });
 

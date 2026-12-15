@@ -14,6 +14,7 @@ idf_component_register(
         app_registry
         claw_utils
         display_service
+        settings
         esp_board_manager
         esp_lcd
         esp_timer

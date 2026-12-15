@@ -148,6 +148,14 @@ void system_ui_create_font_locked(const char *font_path, uint32_t font_size)
         return;
     }
     uint32_t clock_font_size = (uint32_t)system_ui_clamp_i32(system_ui_short_side_from(s_ui.width, s_ui.height) * 22 / 100, 48, SYSTEM_UI_CLOCK_FONT_SIZE);
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_christmas_full()) {
+        clock_font_size = CHRISTMAS_CLOCK_SIZE;
+        // Share the existing TTF bytes. The header falls back to the normal UI font.
+        s_ui.date_font = lv_tiny_ttf_create_data_ex(font_data, font_data_size, CHRISTMAS_DATE_SIZE,
+                                                    LV_FONT_KERNING_NORMAL, LV_TINY_TTF_CACHE_GLYPH_CNT);
+    }
+#endif
     s_ui.clock_font = lv_tiny_ttf_create_data_ex(font_data,
                                                  font_data_size,
                                                  clock_font_size,
@@ -171,6 +179,12 @@ void system_ui_create_font_locked(const char *font_path, uint32_t font_size)
 void system_ui_destroy_font_locked(void)
 {
 #if LV_USE_TINY_TTF
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (s_ui.date_font) {
+        lv_tiny_ttf_destroy(s_ui.date_font);
+        s_ui.date_font = NULL;
+    }
+#endif
     if (s_ui.clock_font) {
         lv_tiny_ttf_destroy(s_ui.clock_font);
         s_ui.clock_font = NULL;

@@ -21,6 +21,7 @@ static uint32_t s_now_ms;
 static uint32_t s_random_number;
 static unsigned s_activity_reads;
 static bool s_framebuffer_oom;
+static bool s_native_buffer_only;
 static bool s_display_exclusive;
 static bool s_snapshot_busy;
 static bool s_modal;
@@ -60,7 +61,11 @@ void *__wrap_heap_caps_malloc(size_t bytes, uint32_t caps)
     if (!s_home_test_active) {
         return __real_heap_caps_malloc(bytes, caps);
     }
-    if (caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) && bytes == LOBSTER_SURFACE_PIXELS * sizeof(uint16_t)) {
+    size_t native_bytes = LOBSTER_SURFACE_PIXELS * sizeof(uint16_t);
+    if (caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) && (bytes == native_bytes || bytes == 4 * native_bytes)) {
+        if (s_native_buffer_only && bytes > native_bytes) {
+            return NULL;
+        }
         return s_framebuffer_oom ? NULL : malloc(bytes);
     }
     return __real_heap_caps_malloc(bytes, caps);
@@ -224,12 +229,62 @@ static void test_network_view(lv_display_t *display)
 
     tap_and_check_refresh(indev, content, 240);
     TEST_ASSERT_TRUE(lv_obj_has_flag(image, LV_OBJ_FLAG_HIDDEN));
+    // A hidden image can still consume CPU without causing a display flush.
+    // A pose change on the network page must leave its pixels untouched.
+    const lv_image_dsc_t *source = lv_image_get_src(image);
+    uint8_t *saved = malloc(source->data_size);
+    TEST_ASSERT_NOT_NULL(saved);
+    memcpy(saved, source->data, source->data_size);
+    s_agent.phase = SYSTEM_UI_AGENT_WORKING;
+    advance(500);
+    bool unchanged = memcmp(saved, source->data, source->data_size) == 0;
+    free(saved);
+    TEST_ASSERT_TRUE(unchanged);
+    s_agent.phase = SYSTEM_UI_AGENT_IDLE;
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    TEST_ASSERT_TRUE(lv_obj_is_visible(caption));
+    TEST_ASSERT_FALSE(lv_obj_is_visible(s_ui.time_label));
+    TEST_ASSERT_FALSE(lv_obj_is_visible(s_ui.date_label));
+    lv_obj_t *qr = lv_obj_get_child(content, 0);
+    lv_obj_t *labels = lv_obj_get_child(content, 1);
+    lv_obj_t *address = lv_obj_get_child(labels, 1);
+    TEST_ASSERT_TRUE(lv_obj_is_visible(qr));
+    TEST_ASSERT_EQUAL_INT(CHRISTMAS_QR_SIDE, lv_obj_get_width(qr));
+    TEST_ASSERT_EQUAL_STRING("Office", lv_label_get_text(lv_obj_get_child(labels, 0)));
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(address), s_ui.network.sta_ip));
+    lv_area_t code_area, labels_area;
+    lv_obj_get_coords(qr, &code_area);
+    lv_obj_get_coords(labels, &labels_area);
+    TEST_ASSERT_TRUE(code_area.y2 < labels_area.y1 && labels_area.y2 < (int32_t)s_ui.height - CHRISTMAS_FOOTER);
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Working on it" : "Agent working", lv_label_get_text(caption));
+    s_ui.network = (system_ui_network_snapshot_t) {
+        0
+    };
+    system_ui_home_lobster_update_network_locked();
+    advance(50);
+    TEST_ASSERT_FALSE(lv_obj_is_visible(qr));
+    TEST_ASSERT_FALSE(lv_obj_is_visible(address));
+    s_ui.network = (system_ui_network_snapshot_t) {
+        .ap_ssid = "An access point with a long name", .ap_ip = "192.168.4.1", .ap_credentials_available = true,
+    };
+    system_ui_home_lobster_update_network_locked();
+    advance(50);
+    TEST_ASSERT_TRUE(lv_obj_is_visible(qr));
+    TEST_ASSERT_TRUE(lv_obj_is_visible(address));
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(address), s_ui.network.ap_ip));
+    lv_area_t name_bounds, ip_bounds;
+    lv_obj_get_coords(lv_obj_get_child(labels, 0), &name_bounds);
+    lv_obj_get_coords(address, &ip_bounds);
+    TEST_ASSERT_TRUE(name_bounds.x1 >= labels_area.x1 && name_bounds.x2 < ip_bounds.x1);
+    TEST_ASSERT_TRUE(ip_bounds.x2 <= labels_area.x2);
+#else
     TEST_ASSERT_TRUE(lv_obj_has_flag(caption, LV_OBJ_FLAG_HIDDEN));
     TEST_ASSERT_EQUAL_UINT(3, lv_obj_get_child_count(content));
     TEST_ASSERT_FALSE(lv_obj_has_flag(lv_obj_get_child(content, 0), LV_OBJ_FLAG_HIDDEN));
     TEST_ASSERT_EQUAL_STRING("Wi-Fi: Office", lv_label_get_text(lv_obj_get_child(content, 1)));
     lv_obj_t *address = lv_obj_get_child(content, 2);
     TEST_ASSERT_EQUAL_STRING("IP: 192.168.1.42", lv_label_get_text(address));
+#endif
 
     lv_area_t address_area;
     lv_obj_get_coords(address, &address_area);
@@ -245,10 +300,12 @@ static void test_network_view(lv_display_t *display)
 
     lv_tileview_set_tile(s_ui.tileview, s_ui.home_tile, LV_ANIM_OFF);
     advance(50);
-    TEST_ASSERT_EQUAL_UINT(3, lv_obj_get_child_count(content));
+    TEST_ASSERT_TRUE(lv_obj_is_visible(address));
     tap_and_check_refresh(indev, content, y);
     TEST_ASSERT_FALSE(lv_obj_has_flag(image, LV_OBJ_FLAG_HIDDEN));
     TEST_ASSERT_FALSE(lv_obj_has_flag(caption, LV_OBJ_FLAG_HIDDEN));
+    TEST_ASSERT_TRUE(lv_obj_is_visible(s_ui.time_label));
+    TEST_ASSERT_TRUE(lv_obj_is_visible(s_ui.date_label));
     TEST_ASSERT_EQUAL_UINT(0, lv_obj_get_child_count(content));
     lv_indev_delete(indev);
 }
@@ -284,6 +341,39 @@ static void check_composition(void)
     lv_draw_buf_destroy(snapshot);
 }
 
+// Compare full renders to the actual partial flushes. Every pixel that changes
+// must be repainted, including the trailing edge when the character jumps.
+static void check_motion_damage(lv_display_t *display, uint32_t elapsed_ms)
+{
+    lv_refr_now(display);
+    lv_draw_buf_t *before = lv_snapshot_take(s_ui.home_screen, LV_COLOR_FORMAT_RGB565);
+    TEST_ASSERT_NOT_NULL(before);
+    memset(s_refreshed_pixels, 0, sizeof(s_refreshed_pixels));
+    s_track_refresh = true;
+    advance(elapsed_ms);
+    lv_refr_now(display);
+    s_track_refresh = false;
+    lv_draw_buf_t *after = lv_snapshot_take(s_ui.home_screen, LV_COLOR_FORMAT_RGB565);
+    TEST_ASSERT_NOT_NULL(after);
+    unsigned changed = 0, missed = 0, flushed = 0;
+    for (unsigned y = 0; y < before->header.h; ++y) {
+        const uint16_t *a = (const uint16_t *)(before->data + y * before->header.stride);
+        const uint16_t *b = (const uint16_t *)(after->data + y * after->header.stride);
+        for (unsigned x = 0; x < before->header.w; ++x) {
+            flushed += s_refreshed_pixels[y][x];
+            if (a[x] != b[x]) {
+                ++changed;
+                missed += !s_refreshed_pixels[y][x];
+            }
+        }
+    }
+    lv_draw_buf_destroy(before);
+    lv_draw_buf_destroy(after);
+    TEST_ASSERT_GREATER_THAN(0U, changed);
+    TEST_ASSERT_EQUAL_UINT(0, missed);
+    TEST_ASSERT_LESS_THAN(LOBSTER_SURFACE_PIXELS * 4, flushed);
+}
+
 static void test_home_layout(int32_t width, int32_t height, bool animated)
 {
     lv_display_t *display = lv_display_create(width, height);
@@ -303,7 +393,7 @@ static void test_home_layout(int32_t width, int32_t height, bool animated)
 
     if (animated) {
         lv_obj_t *caption = lv_obj_get_child(s_ui.home_tile, 1);
-        TEST_ASSERT_EQUAL_STRING("Agent idle", lv_label_get_text(caption));
+        TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Ready for a wish" : "Agent idle", lv_label_get_text(caption));
         lv_area_t status_area;
         lv_area_t time_area;
         lv_area_t caption_area;
@@ -313,6 +403,13 @@ static void test_home_layout(int32_t width, int32_t height, bool animated)
         TEST_ASSERT_TRUE(caption_area.y2 < height && caption_area.x1 >= 0 && caption_area.x2 < width);
         TEST_ASSERT_TRUE(status_area.x2 < time_area.x1 || status_area.y2 < time_area.y1);
         int32_t header_bottom = system_ui_max_i32(status_area.y2, time_area.y2);
+        int32_t image_bottom = caption_area.y1;
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+        if (system_ui_christmas_full()) {
+            TEST_ASSERT_TRUE(caption_area.x2 < status_area.x1);
+            image_bottom = height - CHRISTMAS_FOOTER;
+        }
+#endif
 
         lv_draw_buf_t *snapshot = lv_snapshot_take(s_ui.home_screen, LV_COLOR_FORMAT_RGB565);
         TEST_ASSERT_NOT_NULL(snapshot);
@@ -324,7 +421,7 @@ static void test_home_layout(int32_t width, int32_t height, bool animated)
             for (int32_t x = 0; x < width; ++x) {
                 uint16_t pixel = row[x];
                 if ((pixel >> 11) > 18 && ((pixel >> 5) & 63) < 25 && (pixel & 31) < 13) {
-                    TEST_ASSERT_TRUE(y > header_bottom && y < caption_area.y1 && x > 0 && x < width - 1);
+                    TEST_ASSERT_TRUE(y > header_bottom && y < image_bottom && x > 0 && x < width - 1);
                     ++red_pixels;
                 }
             }
@@ -387,6 +484,8 @@ static esp_err_t read_voice(void *ctx, uint32_t generation, system_ui_voice_snap
         ++out->revision;
         snprintf(out->user, sizeof(out->user), "Question %u", (unsigned)out->turn);
         strcpy(out->reply, "First line\nSecond line\nThird line.");
+        strcpy(out->tool, "read_device_status");
+        out->tool_phase = SYSTEM_UI_WORK_DONE;
         out->background_task = 1;
         out->task_phase = SYSTEM_UI_WORK_DONE;
         strcpy(out->result, "Completed task result.");
@@ -427,6 +526,10 @@ static void test_history(lv_indev_t *indev, voice_t *voice)
     lv_obj_t *body = lv_obj_get_child(page, 0);
     TEST_ASSERT_TRUE(lv_obj_get_child_count(body) == 2 * SYSTEM_UI_VOICE_TURNS);
     TEST_ASSERT_TRUE(lv_obj_get_scroll_bottom(body) == 0);
+    lv_obj_t *nav = lv_obj_get_child(page, -2);
+    lv_obj_t *action = lv_obj_get_child(page, -1);
+    TEST_ASSERT_FALSE(lv_obj_is_visible(nav));
+    TEST_ASSERT_INT_WITHIN(1, s_ui.width, 2 * lv_obj_get_x(action) + lv_obj_get_width(action));
     for (int y = 106; y <= 350; y += 20) {
         send_pointer(indev, 180, y, LV_INDEV_STATE_PRESSED);
     }
@@ -435,9 +538,17 @@ static void test_history(lv_indev_t *indev, voice_t *voice)
         advance(30);
     }
     TEST_ASSERT_TRUE(lv_obj_get_scroll_bottom(body) > 100);
+    TEST_ASSERT_TRUE(lv_obj_is_visible(nav));
+    TEST_ASSERT_EQUAL_STRING("Latest", lv_label_get_text(lv_obj_get_child(nav, 0)));
     lv_obj_t *anchor = lv_obj_get_child(body, 2 * (SYSTEM_UI_VOICE_TURNS - 4));
     lv_area_t before, after;
     lv_obj_get_coords(anchor, &before);
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_ZH_CN));
+    TEST_ASSERT_EQUAL_STRING("回到最新", lv_label_get_text(lv_obj_get_child(nav, 0)));
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
+    TEST_ASSERT_TRUE(voice->running && lv_screen_active() != s_ui.home_screen);
+    lv_obj_get_coords(anchor, &after);
+    TEST_ASSERT_EQUAL(before.y1, after.y1);
     ++voice->turns; // Evict an old turn while reading.
     advance(200);
     TEST_ASSERT_TRUE(lv_obj_get_child_count(body) == 2 * SYSTEM_UI_VOICE_TURNS);
@@ -457,11 +568,19 @@ static void test_history(lv_indev_t *indev, voice_t *voice)
     lv_obj_get_coords(anchor, &after);
     TEST_ASSERT_TRUE(after.y1 == before.y1);
     TEST_ASSERT_TRUE(!strcmp(lv_label_get_text(lv_obj_get_child(body, -1)), "Completed task result."));
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_ZH_CN));
+    TEST_ASSERT_EQUAL_STRING("读取设备状态  ·  已完成", lv_label_get_text(lv_obj_get_child(body, -3)));
+    TEST_ASSERT_EQUAL_STRING("任务 #1  ·  已完成", lv_label_get_text(lv_obj_get_child(body, -2)));
+    TEST_ASSERT_EQUAL_STRING("Completed task result.", lv_label_get_text(lv_obj_get_child(body, -1)));
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
+    TEST_ASSERT_EQUAL_STRING("Device status  ·  Done", lv_label_get_text(lv_obj_get_child(body, -3)));
     send_pointer(indev, 100, 440, LV_INDEV_STATE_PRESSED);
     send_pointer(indev, 100, 440, LV_INDEV_STATE_RELEASED);
     TEST_ASSERT_TRUE(lv_obj_get_scroll_bottom(body) == 0);
-    send_pointer(indev, 100, 440, LV_INDEV_STATE_PRESSED);
-    send_pointer(indev, 100, 440, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_FALSE(lv_obj_is_visible(nav));
+    TEST_ASSERT_INT_WITHIN(1, s_ui.width, 2 * lv_obj_get_x(action) + lv_obj_get_width(action));
+    lv_obj_scroll_to_y(body, 0, LV_ANIM_OFF);
+    advance(320);
     TEST_ASSERT_TRUE(lv_obj_get_scroll_bottom(body) > 100);
     // A rejected restart retains the transcript. A new session replaces it.
     voice->disabled = true;
@@ -498,12 +617,27 @@ static void test_voice_panel(lv_display_t *display)
     lv_indev_set_display(indev, display);
     lv_indev_set_read_cb(indev, read_pointer);
     advance(50);
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    lv_obj_t *shortcut = lv_obj_get_child(s_ui.home_tile, -1);
+    lv_obj_t *name = lv_obj_get_child(shortcut, 0);
+    TEST_ASSERT_EQUAL_STRING("Make a wish", lv_label_get_text(name));
+    TEST_ASSERT_TRUE(lv_obj_get_x(name) >= 0 && lv_obj_get_x(name) + lv_obj_get_width(name) <= lv_obj_get_width(shortcut));
+    TEST_ASSERT_TRUE(lv_obj_get_height(name) <= lv_obj_get_height(shortcut));
+    send_pointer(indev, 240, 240, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 240, 240, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_FALSE(lv_obj_is_visible(s_ui.time_label));
+    send_pointer(indev, 240, 438, LV_INDEV_STATE_PRESSED);
+    send_pointer(indev, 240, 438, LV_INDEV_STATE_RELEASED);
+#else
     send_pointer(indev, 72, 38, LV_INDEV_STATE_PRESSED);
     send_pointer(indev, 72, 38, LV_INDEV_STATE_RELEASED);
+#endif
     TEST_ASSERT_TRUE(voice.running && s_modal && lv_screen_active() == s_ui.home_screen);
     lv_obj_t *page = lv_obj_get_child(lv_layer_sys(), -1);
     lv_obj_t *empty = lv_obj_get_child(page, 1);
-    advance(200);
+    unsigned hidden_reads = s_activity_reads;
+    advance(600);
+    TEST_ASSERT_EQUAL_UINT(hidden_reads, s_activity_reads);
     lv_obj_t *guide = lv_obj_get_child(page, -1);
     lv_obj_t *row = lv_obj_get_child(lv_obj_get_child(guide, 0), 1);
     lv_obj_t *qr = lv_obj_get_child(row, 0);
@@ -513,6 +647,17 @@ static void test_voice_panel(lv_display_t *display)
     TEST_ASSERT_TRUE(lv_obj_is_visible(code) && lv_obj_is_visible(url));
     TEST_ASSERT_EQUAL_STRING("012345", lv_label_get_text(code));
     TEST_ASSERT_EQUAL_STRING("https://voice.example/console", lv_label_get_text(url));
+    // Use a font handle to exercise both label selections in the headless fixture.
+    s_ui.font = (lv_font_t *)lv_font_get_default();
+    uint32_t generation = voice.generation;
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_ZH_CN));
+    TEST_ASSERT_EQUAL_STRING("绑定小智", lv_label_get_text(lv_obj_get_child(page, 4)));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "许个愿吧" : "小智", lv_label_get_text(s_ui.voice_shortcut_label));
+    TEST_ASSERT_EQUAL_STRING("012345", lv_label_get_text(code));
+    TEST_ASSERT_TRUE(voice.running && voice.generation == generation && lv_obj_is_visible(qr));
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
+    TEST_ASSERT_EQUAL_STRING("Link Xiaozhi", lv_label_get_text(lv_obj_get_child(page, 4)));
     voice.pairing_code = "098765";
     advance(200);
     TEST_ASSERT_EQUAL_STRING("098765", lv_label_get_text(code));
@@ -620,6 +765,7 @@ static void test_voice_panel(lv_display_t *display)
     TEST_ASSERT_TRUE(!s_modal && !voice.running && voice.ended == ended + 1);
     voice.pairing_code = NULL;
     test_history(indev, &voice);
+    s_ui.font = NULL;
     // External sessions are displayed by generation, including when the
     // previous transcript is still open. A late event cannot toggle voice.
     uint32_t previous = voice.generation;
@@ -668,6 +814,7 @@ void claw_test_case_setup(void)
     s_random_number = 0;
     s_activity_reads = 0;
     s_framebuffer_oom = false;
+    s_native_buffer_only = false;
     s_display_exclusive = false;
     s_raw_active = false;
     s_modal = false;
@@ -727,16 +874,20 @@ TEST_CASE("lobster playback and character render bounds stay in surface", "[syst
     TEST_ASSERT_NOT_NULL(scene);
     TEST_ASSERT_NOT_NULL(pixels);
     TEST_ASSERT_FALSE(lobster_scene_render(scene, pixels, LOBSTER_SURFACE_PIXELS - 1, LOBSTER_IDLE, 0));
+    uint16_t background = 0;
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    background = lv_color_to_u16(system_ui_color(SYSTEM_UI_COLOR_BG));
+#endif
     for (unsigned pose = 0; pose < LOBSTER_POSE_COUNT; ++pose) {
         for (unsigned frame = 0; frame < 200; ++frame) {
             TEST_ASSERT_TRUE(lobster_scene_render(scene, pixels, LOBSTER_SURFACE_PIXELS, pose, frame / 20.0f));
             for (unsigned x = 0; x < LOBSTER_SURFACE_WIDTH; ++x) {
-                TEST_ASSERT_EQUAL_UINT16(0, pixels[x]);
-                TEST_ASSERT_EQUAL_UINT16(0, pixels[LOBSTER_SURFACE_PIXELS - LOBSTER_SURFACE_WIDTH + x]);
+                TEST_ASSERT_EQUAL_UINT16(background, pixels[x]);
+                TEST_ASSERT_EQUAL_UINT16(background, pixels[LOBSTER_SURFACE_PIXELS - LOBSTER_SURFACE_WIDTH + x]);
             }
             for (unsigned y = 0; y < LOBSTER_SURFACE_HEIGHT; ++y) {
-                TEST_ASSERT_EQUAL_UINT16(0, pixels[y * LOBSTER_SURFACE_WIDTH]);
-                TEST_ASSERT_EQUAL_UINT16(0, pixels[(y + 1) * LOBSTER_SURFACE_WIDTH - 1]);
+                TEST_ASSERT_EQUAL_UINT16(background, pixels[y * LOBSTER_SURFACE_WIDTH]);
+                TEST_ASSERT_EQUAL_UINT16(background, pixels[(y + 1) * LOBSTER_SURFACE_WIDTH - 1]);
             }
         }
     }
@@ -757,41 +908,50 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     };
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_create_home_locked());
     TEST_ASSERT_NOT_NULL(s_ui.home_lobster);
+    TEST_ASSERT_EQUAL(LV_SCALE_NONE, lv_image_get_scale(lv_obj_get_child(s_ui.home_tile, 0)));
     lv_obj_t *caption = lv_obj_get_child(s_ui.home_tile, 1);
     advance(50);
     TEST_ASSERT_EQUAL_STRING("Agent not ready", lv_label_get_text(caption));
+    lv_refr_now(display);
+    memset(s_refreshed_pixels, 0, sizeof(s_refreshed_pixels));
+    s_track_refresh = true;
+    advance(300);
+    lv_refr_now(display);
+    s_track_refresh = false;
+    TEST_ASSERT_FALSE(s_refreshed_pixels[240][240]);
     s_agent.phase = SYSTEM_UI_AGENT_IDLE;
     advance(50);
-    TEST_ASSERT_EQUAL_STRING("Agent idle", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Ready for a wish" : "Agent idle", lv_label_get_text(caption));
     check_composition();
+    check_motion_damage(display, 150);
     advance(20000);
     advance(650);
     check_composition();
 
     s_agent.phase = SYSTEM_UI_AGENT_WORKING;
     advance(50);
-    TEST_ASSERT_EQUAL_STRING("Agent working", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Working on it" : "Agent working", lv_label_get_text(caption));
     advance(200);
     check_composition();
     s_snapshot_busy = true;
     s_agent.phase = SYSTEM_UI_AGENT_WAITING;
     advance(50);
-    TEST_ASSERT_EQUAL_STRING("Agent working", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Working on it" : "Agent working", lv_label_get_text(caption));
     s_snapshot_busy = false;
     advance(50);
     TEST_ASSERT_EQUAL_STRING("Approval needed", lv_label_get_text(caption));
     s_agent.phase = SYSTEM_UI_AGENT_WORKING;
     advance(50);
-    TEST_ASSERT_EQUAL_STRING("Agent working", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Working on it" : "Agent working", lv_label_get_text(caption));
     finish(SYSTEM_UI_AGENT_RESULT_SUCCEEDED);
     advance(50);
-    TEST_ASSERT_EQUAL_STRING("Agent finished", lv_label_get_text(caption));
-    advance(650);
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Wish granted" : "Agent finished", lv_label_get_text(caption));
+    check_motion_damage(display, 650);
     check_composition();
     advance(1100);
-    TEST_ASSERT_EQUAL_STRING("Agent idle", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Ready for a wish" : "Agent idle", lv_label_get_text(caption));
     advance(50);
-    TEST_ASSERT_EQUAL_STRING("Agent idle", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Ready for a wish" : "Agent idle", lv_label_get_text(caption));
     finish(SYSTEM_UI_AGENT_RESULT_FAILED);
     advance(50);
     TEST_ASSERT_EQUAL_STRING("Agent failed", lv_label_get_text(caption));
@@ -802,19 +962,31 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     lv_tileview_set_tile(s_ui.tileview, s_ui.launcher_first_tile, LV_ANIM_OFF);
     unsigned reads = s_activity_reads;
     finish(SYSTEM_UI_AGENT_RESULT_SUCCEEDED);
-    advance(50);
+    advance(1000);
     TEST_ASSERT_EQUAL_UINT(reads, s_activity_reads);
     lv_tileview_set_tile(s_ui.tileview, s_ui.home_tile, LV_ANIM_OFF);
     advance(50);
-    TEST_ASSERT_EQUAL_STRING("Agent idle", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Ready for a wish" : "Agent idle", lv_label_get_text(caption));
+    check_motion_damage(display, 150);
     s_display_exclusive = true;
+    system_ui_home_lobster_sync_locked();
     reads = s_activity_reads;
     advance(50);
     TEST_ASSERT_EQUAL_UINT(reads, s_activity_reads);
     s_display_exclusive = false;
+    system_ui_home_lobster_sync_locked();
     advance(50);
     TEST_ASSERT_GREATER_THAN(reads, s_activity_reads);
 
+    // The smaller buffer must still animate with the LVGL scale transform.
+    s_native_buffer_only = true;
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_reload_home());
+    TEST_ASSERT_NOT_NULL(s_ui.home_lobster);
+    TEST_ASSERT_GREATER_THAN(LV_SCALE_NONE, lv_image_get_scale(lv_obj_get_child(s_ui.home_tile, 0)));
+    advance(50);
+    check_composition();
+    check_motion_damage(display, 150);
+    s_native_buffer_only = false;
     s_framebuffer_oom = true;
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_reload_home());
     TEST_ASSERT_NULL(s_ui.home_lobster);
@@ -823,7 +995,7 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_reload_home());
     TEST_ASSERT_NOT_NULL(s_ui.home_lobster);
     advance(50);
-    TEST_ASSERT_EQUAL_STRING("Agent idle", lv_label_get_text(lv_obj_get_child(s_ui.home_tile, 1)));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Ready for a wish" : "Agent idle", lv_label_get_text(lv_obj_get_child(s_ui.home_tile, 1)));
     test_network_view(display);
     test_voice_panel(display);
     system_ui_delete_home_locked();

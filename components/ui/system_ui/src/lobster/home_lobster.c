@@ -18,8 +18,17 @@
 #include "src/misc/cache/instance/lv_image_cache.h"
 
 #define HOME_LOBSTER_FRAME_MS 50
+#define HOME_LOBSTER_IDLE_MS 100
+#define HOME_LOBSTER_STATUS_MS 500
+#define HOME_LOBSTER_MAX_FRAME_MS 250
+#define HOME_LOBSTER_IDLE_BUDGET_PCT 20
+#define HOME_LOBSTER_ACTIVE_BUDGET_PCT 40
+#define HOME_LOBSTER_US_PER_MS INT64_C(1000)
+#define HOME_LOBSTER_SCALE_PAD 2
 #define HOME_LOBSTER_MIN_PANEL_SIDE 240
-#define HOME_LOBSTER_MAX_SCALE (LV_SCALE_NONE * 2)
+#define HOME_LOBSTER_ZOOM 2
+#define HOME_LOBSTER_MAX_SCALE (LV_SCALE_NONE * HOME_LOBSTER_ZOOM)
+#define HOME_LOBSTER_BORDER 1
 #define HOME_LOBSTER_CAPTION_INSET_PCT 12
 #define HOME_LOBSTER_CAPTION_MAX_WIDTH 400
 #define HOME_LOBSTER_SAMPLE_US INT64_C(5000000)
@@ -37,15 +46,21 @@ struct system_ui_home_lobster_t {
     lv_obj_t *network_qr;
     lv_obj_t *network_name;
     lv_obj_t *network_address;
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    lv_obj_t *decor;
+    lv_obj_t *dot;
+#endif
     int32_t network_qr_side;
     char wifi_qr_payload[HOME_LOBSTER_WIFI_QR_CAPACITY];
     lv_timer_t *timer;
     lobster_playback_t playback;
-#if CONFIG_APP_AGENT_EVENT_LOG
+    // Updated only under the LVGL lock, from the timer and display refresh callbacks.
     lv_display_t *display;
+    int64_t frame_start_us, render_us, refresh_start_us, next_frame_us;
+    bool frame_pending;
+#if CONFIG_APP_AGENT_EVENT_LOG
     int64_t sample_start_us;
     uint32_t presented_frames;
-    bool frame_pending;
     bool sample_reported;
 #endif
 };
@@ -83,6 +98,54 @@ static bool has_ipv4_address(const char *ip)
     return ip[0] && strcmp(ip, "0.0.0.0") != 0;
 }
 
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+static void fit_network_row(system_ui_home_lobster_handle_t view)
+{
+    const lv_font_t *font = s_ui.font ? s_ui.font : lv_font_get_default();
+    lv_point_t name, address;
+    lv_text_get_size(&name, lv_label_get_text(view->network_name), font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&address, lv_label_get_text(view->network_address), font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    // Only the SSID scrolls. Keep the complete address still and readable.
+    int32_t available = (int32_t)s_ui.width - 2 * CHRISTMAS_MARGIN - address.x;
+    lv_obj_set_width(view->network_name, system_ui_clamp_i32(name.x, 1, system_ui_max_i32(1, available)));
+    lv_obj_set_width(view->network_address, address.x);
+}
+
+static void set_network_view(system_ui_home_lobster_handle_t view, bool network)
+{
+    lv_obj_set_flag(s_ui.time_label, LV_OBJ_FLAG_HIDDEN, network);
+    if (s_ui.date_label) {
+        lv_obj_set_flag(s_ui.date_label, LV_OBJ_FLAG_HIDDEN, network);
+    }
+    if (view->decor) {
+        lv_obj_set_flag(view->decor, LV_OBJ_FLAG_HIDDEN, network);
+    }
+    int32_t top = network ? CHRISTMAS_NETWORK_TOP : CHRISTMAS_IMAGE_TOP;
+    lv_obj_set_y(view->content, top);
+    lv_obj_set_height(view->content, (int32_t)s_ui.height - CHRISTMAS_CONTENT_INSET - top);
+}
+
+static void position_status(system_ui_home_lobster_handle_t view, int32_t line_height)
+{
+    lv_obj_align(view->caption, LV_ALIGN_TOP_LEFT, CHRISTMAS_MARGIN, CHRISTMAS_STATUS_Y - line_height / 2);
+    lv_obj_set_width(view->caption, (int32_t)s_ui.width / 2);
+    lv_obj_set_style_text_align(view->caption, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_text_color(view->caption, system_ui_color(SYSTEM_UI_COLOR_TEXT), 0);
+    view->dot = lv_obj_create(view->caption);
+    if (!view->dot) {
+        return;
+    }
+    lv_obj_set_style_pad_left(view->caption, CHRISTMAS_DOT_INSET, 0);
+    lv_obj_remove_style_all(view->dot);
+    lv_obj_remove_flag(view->dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(view->dot, CHRISTMAS_DOT_SIZE, CHRISTMAS_DOT_SIZE);
+    lv_obj_set_style_bg_opa(view->dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(view->dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(view->dot, system_ui_color(CHRISTMAS_GOLD), 0);
+    lv_obj_align(view->dot, LV_ALIGN_LEFT_MID, -CHRISTMAS_DOT_INSET, 0);
+}
+#endif
+
 void system_ui_home_lobster_update_network_locked(void)
 {
     system_ui_home_lobster_handle_t view = s_ui.home_lobster;
@@ -91,27 +154,36 @@ void system_ui_home_lobster_update_network_locked(void)
     }
 
     const system_ui_network_snapshot_t *network = &s_ui.network;
+    bool inline_address = false;
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    inline_address = system_ui_christmas_full();
+#endif
     lv_result_t result = LV_RESULT_INVALID;
     if (network->sta_connected && has_ipv4_address(network->sta_ip)) {
         char url[sizeof("http:///") + SYSTEM_UI_IPV4_CAPACITY - 1];
         snprintf(url, sizeof(url), "http://%s/", network->sta_ip);
         result = lv_qrcode_update(view->network_qr, url, strlen(url));
-        lv_label_set_text_fmt(view->network_name, "Wi-Fi: %s",
-                              network->sta_ssid[0] ? network->sta_ssid : "Connected");
-        lv_label_set_text_fmt(view->network_address, "IP: %s", network->sta_ip);
+        const char *name = network->sta_ssid[0] ? network->sta_ssid : system_ui_caption("已连接", "Connected");
+        lv_label_set_text_fmt(view->network_name, "%s%s", inline_address ? "" : "Wi-Fi: ", name);
+        lv_label_set_text_fmt(view->network_address, "%s%s", inline_address ? "  ·  " : "IP: ", network->sta_ip);
     } else if (network->ap_ssid[0] && has_ipv4_address(network->ap_ip)) {
         if (network->ap_credentials_available) {
             result = update_ap_qr(view, network);
         }
-        lv_label_set_text_fmt(view->network_name, "Hotspot: %s", network->ap_ssid);
-        lv_label_set_text_fmt(view->network_address, "http://%s/", network->ap_ip);
+        lv_label_set_text_fmt(view->network_name, "%s %s", system_ui_caption("热点", "Hotspot:"), network->ap_ssid);
+        lv_label_set_text_fmt(view->network_address, "%shttp://%s/", inline_address ? "  ·  " : "", network->ap_ip);
     } else {
-        lv_label_set_text(view->network_name, "Waiting for Wi-Fi");
+        lv_label_set_text(view->network_name, system_ui_caption("等待连接 Wi-Fi", "Waiting for Wi-Fi"));
         lv_label_set_text(view->network_address, "");
     }
 
     lv_obj_set_flag(view->network_qr, LV_OBJ_FLAG_HIDDEN, result != LV_RESULT_OK);
     lv_obj_set_flag(view->network_address, LV_OBJ_FLAG_HIDDEN, !lv_label_get_text(view->network_address)[0]);
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (inline_address) {
+        fit_network_row(view);
+    }
+#endif
 }
 
 static void show_lobster(system_ui_home_lobster_handle_t view)
@@ -120,9 +192,15 @@ static void show_lobster(system_ui_home_lobster_handle_t view)
     view->network_qr = NULL;
     view->network_name = NULL;
     view->network_address = NULL;
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_christmas_full()) {
+        set_network_view(view, false);
+    }
+#endif
     lv_obj_remove_flag(view->image, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(view->caption, LV_OBJ_FLAG_HIDDEN);
     lv_obj_invalidate(view->content);
+    system_ui_home_lobster_sync_locked();
 }
 
 static lv_obj_t *create_network_label(lv_obj_t *parent, lv_color_t color)
@@ -152,8 +230,23 @@ static void toggle_home_content(lv_event_t *event)
     }
 
     view->network_qr = lv_qrcode_create(view->content);
-    view->network_name = create_network_label(view->content, system_ui_color(SYSTEM_UI_COLOR_TEXT));
-    view->network_address = create_network_label(view->content, system_ui_color(SYSTEM_UI_COLOR_MUTED));
+    lv_obj_t *labels = view->content;
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_christmas_full()) {
+        labels = lv_obj_create(view->content);
+        if (!labels) {
+            show_lobster(view);
+            return;
+        }
+        lv_obj_remove_style_all(labels);
+        lv_obj_remove_flag(labels, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(labels, lv_pct(100), LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(labels, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(labels, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    }
+#endif
+    view->network_name = create_network_label(labels, system_ui_color(SYSTEM_UI_COLOR_TEXT));
+    view->network_address = create_network_label(labels, system_ui_color(SYSTEM_UI_COLOR_MUTED));
     if (!view->network_qr || !view->network_name || !view->network_address) {
         show_lobster(view);
         return;
@@ -164,36 +257,81 @@ static void toggle_home_content(lv_event_t *event)
     lv_qrcode_set_quiet_zone(view->network_qr, true);
     lv_obj_remove_flag(view->network_qr, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
-    system_ui_home_lobster_hide_locked();
     lv_obj_add_flag(view->image, LV_OBJ_FLAG_HIDDEN);
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_christmas_full()) {
+        set_network_view(view, true);
+    }
+    lv_obj_set_flag(view->caption, LV_OBJ_FLAG_HIDDEN, !system_ui_christmas_full());
+#else
     lv_obj_add_flag(view->caption, LV_OBJ_FLAG_HIDDEN);
+#endif
     system_ui_home_lobster_update_network_locked();
     lv_obj_invalidate(view->content);
+    system_ui_home_lobster_sync_locked();
 }
 
-static const char *const captions[] = {
-    [LOBSTER_CAPTION_NOT_READY] = "Agent not ready",
-    [LOBSTER_CAPTION_IDLE] = "Agent idle",
-    [LOBSTER_CAPTION_WORKING] = "Agent working",
-    [LOBSTER_CAPTION_WAITING] = "Approval needed",
-    [LOBSTER_CAPTION_SUCCEEDED] = "Agent finished",
-    [LOBSTER_CAPTION_FAILED] = "Agent failed",
-    [LOBSTER_CAPTION_CANCELLED] = "Agent cancelled",
-    [LOBSTER_CAPTION_INTERRUPTED] = "Agent interrupted",
-};
+static const char *activity_caption(lobster_caption_t state)
+{
+    bool wish = system_ui_wish_mode();
+    switch (state) {
+    case LOBSTER_CAPTION_IDLE:
+        return wish ? system_ui_caption("等你许愿", "Ready for a wish") : system_ui_caption("空闲中", "Agent idle");
+    case LOBSTER_CAPTION_WORKING:
+        return wish ? system_ui_caption("正在实现愿望", "Working on it") : system_ui_caption("处理中", "Agent working");
+    case LOBSTER_CAPTION_WAITING:
+        return system_ui_caption("等待确认", "Approval needed");
+    case LOBSTER_CAPTION_SUCCEEDED:
+        return wish ? system_ui_caption("愿望已实现", "Wish granted") : system_ui_caption("已完成", "Agent finished");
+    case LOBSTER_CAPTION_FAILED:
+        return system_ui_caption("执行失败", "Agent failed");
+    case LOBSTER_CAPTION_CANCELLED:
+        return system_ui_caption("已取消", "Agent cancelled");
+    case LOBSTER_CAPTION_INTERRUPTED:
+        return system_ui_caption("已中断", "Agent interrupted");
+    default:
+        return system_ui_caption("准备中", "Agent not ready");
+    }
+}
+
+void system_ui_home_lobster_language_locked(void)
+{
+    system_ui_home_lobster_handle_t view = s_ui.home_lobster;
+    if (view) {
+        lv_label_set_text(view->caption, activity_caption(view->playback.caption));
+        system_ui_home_lobster_update_network_locked();
+    }
+}
 
 #if CONFIG_APP_AGENT_EVENT_LOG
 static const char *const poses[] = {"IDLE", "HELLO", "WORK", "HAPPY"};
+#endif
 
 static void frame_presented(lv_event_t *event)
 {
     system_ui_home_lobster_handle_t view = lv_event_get_user_data(event);
-    if (!view->frame_pending || view->sample_reported) {
+    if (!view->frame_pending) {
+        return;
+    }
+    int64_t now_us = esp_timer_get_time();
+    if (lv_event_get_code(event) == LV_EVENT_REFR_START) {
+        view->refresh_start_us = now_us;
         return;
     }
     view->frame_pending = false;
-
-    int64_t now_us = esp_timer_get_time();
+    // Count rasterization and the LVGL refresh, excluding the wait between them.
+    // Slow panels get additional time between frames. Never catch up in a burst.
+    int64_t cost_us = view->render_us + (now_us - view->refresh_start_us);
+    bool idle = view->playback.pose == LOBSTER_IDLE;
+    int budget = idle ? HOME_LOBSTER_IDLE_BUDGET_PCT : HOME_LOBSTER_ACTIVE_BUDGET_PCT;
+    int64_t period_us = cost_us * 100 / budget;
+    int64_t min_us = (idle ? HOME_LOBSTER_IDLE_MS : HOME_LOBSTER_FRAME_MS) * HOME_LOBSTER_US_PER_MS;
+    int64_t max_us = HOME_LOBSTER_MAX_FRAME_MS * HOME_LOBSTER_US_PER_MS;
+    view->next_frame_us = view->frame_start_us + LV_CLAMP(min_us, period_us, max_us);
+#if CONFIG_APP_AGENT_EVENT_LOG
+    if (view->sample_reported) {
+        return;
+    }
     if (!view->sample_start_us) {
         view->sample_start_us = now_us;
         return;
@@ -206,40 +344,127 @@ static void frame_presented(lv_event_t *event)
                  fps_x10 / 10, fps_x10 % 10, view->source.data_size);
         view->sample_reported = true;
     }
-}
 #endif
+}
 
-void system_ui_home_lobster_hide_locked(void)
+static void pause_playback(system_ui_home_lobster_handle_t view)
 {
-    system_ui_home_lobster_handle_t view = s_ui.home_lobster;
-    if (!view) {
-        return;
-    }
+    lv_timer_pause(view->timer);
     view->playback.visible = false;
-#if CONFIG_APP_AGENT_EVENT_LOG
+    view->next_frame_us = 0;
     view->frame_pending = false;
+#if CONFIG_APP_AGENT_EVENT_LOG
     view->sample_start_us = 0;
     view->presented_frames = 0;
     view->sample_reported = false;
 #endif
 }
 
-static void home_unloaded(lv_event_t *event)
+static bool home_visible(void)
 {
-    (void)event;
-    system_ui_home_lobster_hide_locked();
+    return s_ui.started && !s_ui.voice_panel && !display_service_has_exclusive_session() &&
+           lv_screen_active() == s_ui.home_screen && lv_tileview_get_tile_active(s_ui.tileview) == s_ui.home_tile;
+}
+
+void system_ui_home_lobster_sync_locked(void)
+{
+    system_ui_home_lobster_handle_t view = s_ui.home_lobster;
+    if (!view) {
+        return;
+    }
+    pause_playback(view);
+    if (!home_visible() || (view->network_qr && lv_obj_has_flag(view->caption, LV_OBJ_FLAG_HIDDEN))) {
+        return;
+    }
+    // On large screens the network page still shows the Agent status.
+    lv_timer_set_period(view->timer, view->network_qr ? HOME_LOBSTER_STATUS_MS : HOME_LOBSTER_FRAME_MS);
+    lv_timer_resume(view->timer);
+    lv_timer_ready(view->timer);
+}
+
+static void home_visibility_changed(lv_event_t *event)
+{
+    lv_event_code_t code = lv_event_get_code(event);
+    if (lv_event_get_target(event) != lv_event_get_current_target(event)) {
+        return;
+    }
+    if (code == LV_EVENT_SCREEN_UNLOAD_START || code == LV_EVENT_SCROLL_BEGIN) {
+        pause_playback(lv_event_get_user_data(event));
+    } else {
+        system_ui_home_lobster_sync_locked();
+    }
+}
+
+static bool render_pose(system_ui_home_lobster_handle_t view, lobster_pose_t pose, float seconds)
+{
+    if (!lobster_scene_render(view->scene, view->pixels, LOBSTER_SURFACE_PIXELS, pose, seconds)) {
+        return false;
+    }
+    if (view->source.header.w == LOBSTER_SURFACE_WIDTH) {
+        return true;
+    }
+    // Expand backwards in the same buffer. LVGL can then copy opaque RGB565
+    // scanlines without sampling a transformed image for every display pixel.
+    const int width = LOBSTER_SURFACE_WIDTH * HOME_LOBSTER_ZOOM;
+    for (int y = LOBSTER_SURFACE_HEIGHT - 1; y >= 0; --y) {
+        uint16_t *src = view->pixels + y * LOBSTER_SURFACE_WIDTH;
+        uint16_t *dst = view->pixels + y * HOME_LOBSTER_ZOOM * width;
+        for (int x = LOBSTER_SURFACE_WIDTH - 1; x >= 0; --x) {
+            uint16_t pixel = src[x];
+            dst[2 * x] = pixel;
+            dst[2 * x + 1] = pixel;
+        }
+        memcpy(dst + width, dst, width * sizeof(*dst));
+    }
+    return true;
+}
+
+static bool invalidate_motion(system_ui_home_lobster_handle_t view, const lobster_footprint_t *previous)
+{
+    const lobster_footprint_t *current = lobster_scene_footprint(view->scene);
+    lv_area_t origin;
+    lv_obj_get_coords(view->image, &origin);
+    lv_point_t pivot = {0, 0};
+    int32_t scale = HOME_LOBSTER_MAX_SCALE;
+    if (view->source.header.w == LOBSTER_SURFACE_WIDTH) {
+        lv_image_get_pivot(view->image, &pivot);
+        scale = lv_image_get_scale(view->image);
+    }
+    bool pending = false;
+    for (int i = 0; i < LOBSTER_BAND_COUNT; ++i) {
+        lobster_bounds_t a = previous->bands[i], b = current->bands[i];
+        if (!a.right && !b.right) {
+            continue;
+        }
+        if (!a.right) {
+            a = b;
+        } else if (!b.right) {
+            b = a;
+        }
+        // Invalidate the old silhouette as well as the new one. The image scales
+        // about its pivot, so round outward in display pixels at both edges.
+        lv_point_t lo = {LV_MIN(a.left, b.left), LV_MIN(a.top, b.top)};
+        lv_point_t hi = {LV_MAX(a.right, b.right), LV_MAX(a.bottom, b.bottom)};
+        lv_point_transform(&lo, 0, scale, scale, &pivot, true);
+        lv_point_transform(&hi, 0, scale, scale, &pivot, true);
+        lv_area_t area = {
+            .x1 = origin.x1 + lo.x - HOME_LOBSTER_SCALE_PAD,
+            .y1 = origin.y1 + lo.y - HOME_LOBSTER_SCALE_PAD,
+            .x2 = origin.x1 + hi.x - 1 + HOME_LOBSTER_SCALE_PAD,
+            .y2 = origin.y1 + hi.y - 1 + HOME_LOBSTER_SCALE_PAD,
+        };
+        if (lv_obj_invalidate_area(view->image, &area) == LV_RESULT_OK) {
+            pending = true;
+        }
+    }
+    return pending;
 }
 
 static void render_frame(lv_timer_t *timer)
 {
     system_ui_home_lobster_handle_t view = lv_timer_get_user_data(timer);
-    if (!s_ui.started || lv_obj_get_screen(view->image) != lv_screen_active() ||
-            lv_tileview_get_tile_active(s_ui.tileview) != s_ui.home_tile ||
-            display_service_has_exclusive_session()) {
-        system_ui_home_lobster_hide_locked();
-        return;
-    }
-    if (view->network_qr || s_ui.voice_panel) {
+    if (!home_visible()) {
+        pause_playback(view);
         return;
     }
 
@@ -247,33 +472,48 @@ static void render_frame(lv_timer_t *timer)
     esp_err_t err = s_ui.get_agent_activity(&activity, s_ui.agent_activity_ctx);
     // The snapshot can contain a just-finished turn, so sample the clock after the read.
     int64_t now_us = esp_timer_get_time();
+    lobster_pose_t previous_pose = view->playback.pose;
     if (err == ESP_OK) {
         bool entering = !view->playback.visible;
         lobster_caption_t previous_caption = view->playback.caption;
 #if CONFIG_APP_AGENT_EVENT_LOG
-        lobster_pose_t previous_pose = view->playback.pose;
         int64_t previous_start = view->playback.started_at_us;
 #endif
         lobster_playback_update(&view->playback, &activity, now_us, esp_random);
         if (entering || previous_caption != view->playback.caption) {
-            lv_label_set_text(view->caption, captions[view->playback.caption]);
+            lv_label_set_text(view->caption, activity_caption(view->playback.caption));
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+            if (view->dot) {
+                lobster_caption_t caption = view->playback.caption;
+                uint32_t color = CHRISTMAS_MINT;
+                if (caption == LOBSTER_CAPTION_FAILED) {
+                    color = CHRISTMAS_ALERT;
+                } else if (caption != LOBSTER_CAPTION_IDLE && caption != LOBSTER_CAPTION_SUCCEEDED) {
+                    color = CHRISTMAS_GOLD;
+                }
+                lv_obj_set_style_bg_color(view->dot, system_ui_color(color), 0);
+            }
+#endif
         }
 #if CONFIG_APP_AGENT_EVENT_LOG
         if (entering || previous_pose != view->playback.pose || previous_start != view->playback.started_at_us) {
-            ESP_LOGI(SYSTEM_UI_TAG, "Home lobster %s (%s)", poses[view->playback.pose], captions[view->playback.caption]);
+            ESP_LOGI(SYSTEM_UI_TAG, "Home lobster %s (%s)", poses[view->playback.pose], activity_caption(view->playback.caption));
         }
 #endif
     }
-    if (!view->playback.visible) {
+    if (view->network_qr || !view->playback.visible || view->playback.caption == LOBSTER_CAPTION_NOT_READY ||
+            ((view->frame_pending || previous_pose == view->playback.pose) && now_us < view->next_frame_us)) {
         return;
     }
 
+    lobster_footprint_t previous = *lobster_scene_footprint(view->scene);
     float seconds = (float)(now_us - view->playback.started_at_us) / 1000000.0f;
-    if (lobster_scene_render(view->scene, view->pixels, LOBSTER_SURFACE_PIXELS, view->playback.pose, seconds)) {
-#if CONFIG_APP_AGENT_EVENT_LOG
-        view->frame_pending = !view->sample_reported;
-#endif
-        lv_obj_invalidate(view->image);
+    if (render_pose(view, view->playback.pose, seconds)) {
+        view->frame_start_us = now_us;
+        view->render_us = esp_timer_get_time() - now_us;
+        // Bound the wait even if the display suppresses an invalidation.
+        view->next_frame_us = now_us + HOME_LOBSTER_MAX_FRAME_MS * HOME_LOBSTER_US_PER_MS;
+        view->frame_pending = invalidate_motion(view, &previous);
     }
 }
 
@@ -287,14 +527,19 @@ void system_ui_home_lobster_delete_locked(void)
     if (view->timer) {
         lv_timer_delete(view->timer);
     }
-#if CONFIG_APP_AGENT_EVENT_LOG
     if (view->display) {
         lv_display_remove_event_cb_with_user_data(view->display, frame_presented, view);
+        lv_obj_remove_event_cb_with_user_data(s_ui.home_screen, home_visibility_changed, view);
+        lv_obj_remove_event_cb_with_user_data(s_ui.tileview, home_visibility_changed, view);
     }
-#endif
     if (view->caption) {
         lv_obj_delete(view->caption);
     }
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (view->decor) {
+        lv_obj_delete(view->decor);
+    }
+#endif
     if (view->content) {
         lv_obj_delete(view->content);
     }
@@ -320,6 +565,12 @@ esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad)
                         system_ui_max_i32(line_height + pad / 2,
                                           (int32_t)s_ui.height * HOME_LOBSTER_CAPTION_INSET_PCT / 100);
     int32_t bottom = caption_y - system_ui_clamp_i32(short_side / 30, 4, 16);
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_christmas_full()) {
+        top = CHRISTMAS_IMAGE_TOP;
+        bottom = (int32_t)s_ui.height - CHRISTMAS_FOOTER;
+    }
+#endif
     int32_t available_width = (int32_t)s_ui.width - pad * 2;
     int32_t available_height = bottom - top;
     int32_t scale = system_ui_min_i32(available_width * LV_SCALE_NONE / LOBSTER_SURFACE_WIDTH,
@@ -334,23 +585,38 @@ esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad)
     }
     s_ui.home_lobster = view;
     view->scene = lobster_scene_create();
-    view->pixels = heap_caps_malloc(LOBSTER_SURFACE_PIXELS * sizeof(*view->pixels), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    int zoom = 1;
+    size_t bytes = LOBSTER_SURFACE_PIXELS * sizeof(*view->pixels);
+    // The outer row on each side is always background, including during jumps.
+    if (available_width >= HOME_LOBSTER_ZOOM * LOBSTER_SURFACE_WIDTH &&
+            available_height >= HOME_LOBSTER_ZOOM * (LOBSTER_SURFACE_HEIGHT - 2 * HOME_LOBSTER_BORDER)) {
+        view->pixels = heap_caps_malloc(bytes * HOME_LOBSTER_ZOOM * HOME_LOBSTER_ZOOM, caps);
+        if (view->pixels) {
+            zoom = HOME_LOBSTER_ZOOM;
+            scale = LV_SCALE_NONE;
+        }
+    }
+    if (!view->pixels) {
+        view->pixels = heap_caps_malloc(bytes, caps);
+    }
     if (!view->scene || !view->pixels) {
         goto no_memory;
     }
-    (void)lobster_scene_render(view->scene, view->pixels, LOBSTER_SURFACE_PIXELS, LOBSTER_IDLE, 0);
-
     view->source = (lv_image_dsc_t) {
         .header = {
             .magic = LV_IMAGE_HEADER_MAGIC,
             .cf = LV_COLOR_FORMAT_RGB565,
-            .w = LOBSTER_SURFACE_WIDTH,
-            .h = LOBSTER_SURFACE_HEIGHT,
-            .stride = LOBSTER_SURFACE_WIDTH * sizeof(*view->pixels),
+            .w = LOBSTER_SURFACE_WIDTH * zoom,
+            .h = LOBSTER_SURFACE_HEIGHT * zoom,
+            .stride = LOBSTER_SURFACE_WIDTH * zoom * sizeof(*view->pixels),
         },
-        .data_size = LOBSTER_SURFACE_PIXELS * sizeof(*view->pixels),
+        .data_size = bytes * zoom * zoom,
         .data = (const uint8_t *)view->pixels,
     };
+    if (!render_pose(view, LOBSTER_IDLE, 0)) {
+        goto no_memory;
+    }
     view->image = lv_image_create(s_ui.home_tile);
     if (!view->image) {
         goto no_memory;
@@ -366,7 +632,7 @@ esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad)
     if (!view->caption) {
         goto no_memory;
     }
-    lv_label_set_text(view->caption, captions[LOBSTER_CAPTION_NOT_READY]);
+    lv_label_set_text(view->caption, activity_caption(LOBSTER_CAPTION_NOT_READY));
     lv_obj_set_size(view->caption, system_ui_min_i32(available_width, HOME_LOBSTER_CAPTION_MAX_WIDTH), line_height);
     lv_label_set_long_mode(view->caption, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(view->caption, LV_TEXT_ALIGN_CENTER, 0);
@@ -381,6 +647,17 @@ esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad)
     int32_t content_height = caption_y + line_height - top;
     int32_t row_gap = system_ui_max_i32(pad / 3, 4);
     view->network_qr_side = system_ui_min_i32(HOME_LOBSTER_NETWORK_MAX_QR_SIDE, content_height - 2 * (line_height + row_gap));
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_christmas_full()) {
+        int32_t edge = (int32_t)s_ui.height - CHRISTMAS_CONTENT_INSET;
+        content_height = edge - top;
+        row_gap = CHRISTMAS_QR_GAP;
+        view->network_qr_side = system_ui_min_i32(CHRISTMAS_QR_SIDE,
+                                                  edge - CHRISTMAS_NETWORK_TOP - row_gap - line_height);
+        position_status(view, line_height);
+        view->decor = system_ui_christmas_decorate(s_ui.home_tile, false, true);
+    }
+#endif
     lv_obj_remove_style_all(view->content);
     lv_obj_set_size(view->content, available_width, content_height);
     lv_obj_align(view->content, LV_ALIGN_TOP_MID, 0, top);
@@ -390,18 +667,27 @@ esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad)
     lv_obj_remove_flag(view->content, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     lv_obj_add_flag(view->content, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLL_CHAIN_HOR);
     system_ui_add_click_feedback(view->content);
-    lv_obj_add_event_cb(view->content, toggle_home_content, LV_EVENT_SHORT_CLICKED, view);
+    if (!lv_obj_add_event_cb(view->content, toggle_home_content, LV_EVENT_SHORT_CLICKED, view)) {
+        goto no_memory;
+    }
 
     view->timer = lv_timer_create(render_frame, HOME_LOBSTER_FRAME_MS, view);
     if (!view->timer) {
         goto no_memory;
     }
-#if CONFIG_APP_AGENT_EVENT_LOG
+    lv_timer_pause(view->timer);
     view->display = lv_obj_get_display(s_ui.home_screen);
+    lv_display_add_event_cb(view->display, frame_presented, LV_EVENT_REFR_START, view);
     lv_display_add_event_cb(view->display, frame_presented, LV_EVENT_REFR_READY, view);
-#endif
-    lv_obj_add_event_cb(s_ui.home_screen, home_unloaded, LV_EVENT_SCREEN_UNLOAD_START, NULL);
+    if (!lv_obj_add_event_cb(s_ui.home_screen, home_visibility_changed, LV_EVENT_SCREEN_UNLOAD_START, view) ||
+            !lv_obj_add_event_cb(s_ui.home_screen, home_visibility_changed, LV_EVENT_SCREEN_LOADED, view) ||
+            !lv_obj_add_event_cb(s_ui.tileview, home_visibility_changed, LV_EVENT_SCROLL_BEGIN, view) ||
+            !lv_obj_add_event_cb(s_ui.tileview, home_visibility_changed, LV_EVENT_SCROLL_END, view)) {
+        goto no_memory;
+    }
+#if !CONFIG_SYSTEM_UI_THEME_CHRISTMAS
     lv_obj_set_style_bg_color(s_ui.home_tile, lv_color_black(), 0);
+#endif
     return ESP_OK;
 
 no_memory:

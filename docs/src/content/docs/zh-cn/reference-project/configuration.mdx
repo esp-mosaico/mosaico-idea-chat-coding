@@ -42,6 +42,7 @@ ESP-Claw 不建议通过 menuconfig 修改配置，因为它们可能会被 NVS 
 | `web_search`、`http_policy` | 下一次调用使用新配置，进行中的调用保留原快照 |
 | `scheduler`、`time_sync`、`mcp_server` | 原生服务在运行中启停 |
 | `time` | 更新时区并刷新调度计算 |
+| `system_ui` | 启用系统界面时，`ui_language` 可选 `zh-cn`（默认）或 `en`，保存后立即切换设备主页和语音界面语言 |
 | `skills_lab` | Skills Lab 登录凭据，由登录和退出写入；访问令牌为敏感字段，清除后设备立即退出 |
 
 Wi-Fi 切换可能短暂断开网页。STA 测试最多等待 20 秒；失败后恢复原配置，重新连接本身可能需要额外时间。结果尚未确认时，请重新连接设备后查看配置。
@@ -81,6 +82,8 @@ curl 'http://esp-claw.local/api/config/operations?operation_id=12'
 除上述运行时可改的 NVS 配置外，部分行为由编译期 **Kconfig**（`menuconfig`）控制，未提供运行时修改方法，修改后需重新编译固件：
 
 - **`APP_SYSTEM_UI_ENABLE`**：启用 LVGL System UI（Launcher 与状态）。仅带 LCD 的板型可用，且默认开启。
+- **`SYSTEM_UI_HOME_LOBSTER`**：在支持的设备上显示小龙虾。启动准备期间显示静态画面，Agent 就绪后开始动画。打开网络页、应用列表、语音页或 App 时暂停动画，返回主页后恢复。
+- **`SYSTEM_UI_THEME_CHRISTMAS`**：启用许愿主题，默认关闭。需要启用 `SYSTEM_UI_HOME_LOBSTER`。在宽高均至少为 480 像素的屏幕上，Agent 状态和 Wi-Fi 位于顶部，底部的**许个愿吧**按钮（如有）可打开小智语音。点按小龙虾可隐藏时钟并查看网络信息，二维码最大为 300 × 300 像素，再次点按返回。较小的屏幕保留紧凑布局。
 - **`APP_ENABLE_CLI`**、**`APP_EVENT_ROUTER`**、**`APP_SCHEDULER`**、**`APP_TIME_SYNC`**、**`APP_MCP_SERVER`**：决定是否将控制台、事件路由、调度器、时间同步和 MCP 服务编入固件。
 - **`APP_LUA_MODULE_*`**／**`APP_LUA_DRIVER_*`**：选择编入固件的 Lua 模块与驱动。
 - **`CLAW_IM_*`**：选择 IM 后端（QQ、飞书、Telegram、微信、本地/Web IM）。

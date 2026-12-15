@@ -11,6 +11,7 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "system_ui.h"
+#include "system_ui_settings.h"
 
 static const char *TAG = "app_ui";
 
@@ -186,9 +187,16 @@ static esp_err_t voice_read(void *ctx, uint32_t generation, system_ui_voice_snap
 }
 #endif
 
-esp_err_t app_ui_start(app_runtime_handle_t runtime)
+esp_err_t app_ui_start(app_runtime_handle_t runtime, app_config_handle_t settings)
 {
     system_ui_config_t ui = {0};
+    system_ui_settings_t preferences;
+    esp_err_t err = app_config_read(settings, system_ui_settings_schema.id, &preferences, sizeof(preferences));
+    if (err == ESP_OK) {
+        ui.language = system_ui_settings_language(&preferences);
+    } else {
+        ESP_LOGW(TAG, "Using default display language: %s", esp_err_to_name(err));
+    }
 #if CONFIG_SYSTEM_UI_HOME_LOBSTER
     ui.get_agent_activity = get_agent_activity;
     ui.agent_activity_ctx = runtime;
@@ -237,9 +245,10 @@ void app_ui_reload_home(void)
 
 #else
 
-esp_err_t app_ui_start(app_runtime_handle_t runtime)
+esp_err_t app_ui_start(app_runtime_handle_t runtime, app_config_handle_t settings)
 {
     (void)runtime;
+    (void)settings;
     return ESP_OK;
 }
 

@@ -6,6 +6,7 @@
 #include "system_ui_private.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 #include "display_service.h"
@@ -66,16 +67,21 @@ static void system_ui_home_update_clock_locked(void)
 
     if (now > 0 && localtime_r(&now, &tm_now)) {
         strftime(time_text, sizeof(time_text), "%H:%M", &tm_now);
-        strftime(date_text, sizeof(date_text), "%a, %d %b", &tm_now);
+        if (system_ui_use_chinese()) {
+            static const char *const weekdays[] = {"日", "一", "二", "三", "四", "五", "六"};
+            snprintf(date_text, sizeof(date_text), "%d月%d日 周%s", tm_now.tm_mon + 1, tm_now.tm_mday, weekdays[tm_now.tm_wday]);
+        } else {
+            strftime(date_text, sizeof(date_text), "%a, %d %b", &tm_now);
+        }
     } else {
         snprintf(time_text, sizeof(time_text), "--:--");
         snprintf(date_text, sizeof(date_text), "---  --.--");
     }
 
-    if (s_ui.time_label) {
+    if (s_ui.time_label && strcmp(lv_label_get_text(s_ui.time_label), time_text)) {
         lv_label_set_text(s_ui.time_label, time_text);
     }
-    if (s_ui.date_label) {
+    if (s_ui.date_label && strcmp(lv_label_get_text(s_ui.date_label), date_text)) {
         lv_label_set_text(s_ui.date_label, date_text);
     }
 }
@@ -90,20 +96,46 @@ void system_ui_home_update_locked(void)
 {
     char status[96];
     bool narrow = s_ui.voice.open && s_ui.width < SYSTEM_UI_HOME_VOICE_NARROW_WIDTH;
-    if (s_ui.network.sta_connected && s_ui.network.ap_ssid[0]) {
-        snprintf(status, sizeof(status), "WIFI ON  |  AP %s", s_ui.network.ap_ssid);
+    if (s_ui.network.ap_ssid[0]) {
+        const char *wifi = s_ui.network.sta_connected ? system_ui_caption("已连接", "WIFI ON") : system_ui_caption("未连接", "WIFI OFF");
+        snprintf(status, sizeof(status), "%s  |  %s %s", wifi, system_ui_caption("热点", "AP"), s_ui.network.ap_ssid);
     } else if (s_ui.network.sta_connected) {
-        snprintf(status, sizeof(status), "%s", narrow ? "WiFi" : "WIFI ON");
-    } else if (s_ui.network.ap_ssid[0]) {
-        snprintf(status, sizeof(status), "WIFI OFF  |  AP %s", s_ui.network.ap_ssid);
+        snprintf(status, sizeof(status), "%s", system_ui_caption("已连接", narrow ? "WiFi" : "WIFI ON"));
     } else {
-        snprintf(status, sizeof(status), "%s", narrow ? "OFF" : "WIFI OFF");
+        snprintf(status, sizeof(status), "%s", system_ui_caption("未连接", narrow ? "OFF" : "WIFI OFF"));
     }
 
     if (s_ui.status_label) {
         lv_label_set_text(s_ui.status_label, status);
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+        if (system_ui_christmas_full() && s_ui.home_lobster) {
+            lv_obj_invalidate(lv_obj_get_parent(s_ui.status_label));
+        }
+#endif
     }
     system_ui_home_update_clock_locked();
+}
+
+esp_err_t system_ui_set_language(system_ui_language_t language)
+{
+    if ((unsigned)language > SYSTEM_UI_LANGUAGE_EN) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    ESP_RETURN_ON_ERROR(system_ui_lock(), SYSTEM_UI_TAG, "lock failed");
+    if (!s_ui.started) {
+        system_ui_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_ui.language != language) {
+        s_ui.language = language;
+        system_ui_home_update_locked();
+#if CONFIG_SYSTEM_UI_HOME_LOBSTER
+        system_ui_home_lobster_language_locked();
+#endif
+        system_ui_voice_language_locked();
+    }
+    system_ui_unlock();
+    return ESP_OK;
 }
 
 static esp_err_t system_ui_home_create_status_bar_locked(const system_ui_home_layout_t *layout, int32_t reserved_width)
@@ -140,6 +172,14 @@ static esp_err_t system_ui_home_create_status_bar_locked(const system_ui_home_la
     lv_obj_set_style_text_align(s_ui.status_label, LV_TEXT_ALIGN_CENTER, 0);
     system_ui_apply_font(s_ui.status_label);
 
+    return ESP_OK;
+}
+
+static esp_err_t start_home_clock(void)
+{
+    s_ui.home_clock_timer = lv_timer_create(system_ui_home_clock_timer_cb, 1000, NULL);
+    ESP_RETURN_ON_FALSE(s_ui.home_clock_timer, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create home clock timer failed");
+    system_ui_home_update_locked();
     return ESP_OK;
 }
 
@@ -180,6 +220,12 @@ static esp_err_t system_ui_create_home_tile_locked(void)
     }
 #endif
     if (compact_clock) {
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+        if (system_ui_christmas_full()) {
+            ESP_RETURN_ON_ERROR(system_ui_christmas_header_locked(), SYSTEM_UI_TAG, "create wish header failed");
+            return start_home_clock();
+        }
+#endif
         layout.status_h = compact_status_h;
     }
     inline_time = inline_time && compact_clock;
@@ -220,10 +266,7 @@ static esp_err_t system_ui_create_home_tile_locked(void)
                      compact_clock ? compact_clock_y : layout.date_y);
     }
 
-    s_ui.home_clock_timer = lv_timer_create(system_ui_home_clock_timer_cb, 1000, NULL);
-    ESP_RETURN_ON_FALSE(s_ui.home_clock_timer != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create home clock timer failed");
-    system_ui_home_update_locked();
-    return ESP_OK;
+    return start_home_clock();
 }
 
 esp_err_t system_ui_create_home_locked(void)
@@ -320,4 +363,5 @@ void system_ui_delete_home_locked(void)
     s_ui.status_label = NULL;
     s_ui.time_label = NULL;
     s_ui.date_label = NULL;
+    s_ui.voice_shortcut_label = NULL;
 }

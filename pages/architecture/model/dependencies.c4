@@ -10,6 +10,12 @@ model {
   esp.config -[depends_on]-> esp.foundation.settings '依赖版本化设置' {
     metadata { source 'application/edge_agent/components/app_config/CMakeLists.txt' }
   }
+  esp.config -[depends_on]-> esp.ui.system_ui '按显示配置注册界面语言设置' {
+    metadata { source 'application/edge_agent/components/app_config/CMakeLists.txt' }
+  }
+  esp.ui.system_ui -[depends_on]-> esp.foundation.settings '定义界面语言设置' {
+    metadata { source 'components/ui/system_ui/CMakeLists.txt' }
+  }
 
   esp.main -[depends_on]-> esp.http '引入配置 / Web IM 服务' {
     metadata { source 'application/edge_agent/main/idf_component.yml' }

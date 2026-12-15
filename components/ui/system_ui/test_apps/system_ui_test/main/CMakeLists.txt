@@ -1,5 +1,6 @@
 idf_component_register(
     SRCS "test_home.c"
+         "../../../src/christmas.c"
          "../../../src/home_screen.c"
          "../../../src/voice_panel.c"
          "../../../src/lobster/home_lobster.c"
@@ -13,6 +14,9 @@ idf_component_register(
 )
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -DCONFIG_SYSTEM_UI_HOME_LOBSTER=1)
+if(SYSTEM_UI_TEST_CHRISTMAS)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_SYSTEM_UI_THEME_CHRISTMAS=1)
+endif()
 
 set(wrapped_symbols
     esp_random

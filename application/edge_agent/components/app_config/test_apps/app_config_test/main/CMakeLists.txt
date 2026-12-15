@@ -22,6 +22,7 @@ idf_component_register(
          "${REPO_ROOT}/components/lua_modules/lua_module_xiaozhi/src/xiaozhi_settings.c"
          "${REPO_ROOT}/components/network/wifi_manager/wifi_settings.c"
          "${REPO_ROOT}/components/runtime/agent_host/src/llm_settings.c"
+         "${REPO_ROOT}/components/ui/system_ui/src/system_ui_settings.c"
     PRIV_INCLUDE_DIRS "../../../include"
                       "${REPO_ROOT}/application/edge_agent/main"
                       "${REPO_ROOT}/application/edge_agent/boards/espressif/esp_mosaico/components/mosaico_trial/include"
@@ -36,6 +37,7 @@ idf_component_register(
                       "${REPO_ROOT}/components/lua_modules/lua_module_xiaozhi/src"
                       "${REPO_ROOT}/components/network/wifi_manager/include"
                       "${REPO_ROOT}/components/runtime/agent_host/include"
+                      "${REPO_ROOT}/components/ui/system_ui/include"
     PRIV_REQUIRES claw_lua_runtime claw_test_runner claw_utils cjson nvs_flash settings unity
     WHOLE_ARCHIVE
 )
@@ -53,6 +55,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     CONFIG_APP_LUA_MODULE_HTTP=1
     CONFIG_APP_SCHEDULER=1
     CONFIG_APP_TIME_SYNC=1
+    CONFIG_APP_SYSTEM_UI_ENABLE=1
 )
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-parameter)

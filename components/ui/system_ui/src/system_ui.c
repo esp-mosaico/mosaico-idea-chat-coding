@@ -200,12 +200,6 @@ static void system_ui_state_observer_cb(display_service_state_event_t event, voi
         return;
     }
 
-#if CONFIG_SYSTEM_UI_HOME_LOBSTER
-    if (event == DISPLAY_SERVICE_STATE_EVENT_EXCLUSIVE_LVGL_ENTERED ||
-            event == DISPLAY_SERVICE_STATE_EVENT_EXCLUSIVE_RAW_ENTERED) {
-        system_ui_home_lobster_hide_locked();
-    }
-#endif
     system_ui_voice_scene_changed_locked(event == DISPLAY_SERVICE_STATE_EVENT_EXCLUSIVE_RAW_ENTERED);
     switch (event) {
     case DISPLAY_SERVICE_STATE_EVENT_EXCLUSIVE_LVGL_ENTERED:
@@ -222,6 +216,11 @@ static void system_ui_state_observer_cb(display_service_state_event_t event, voi
         break;
     }
 
+#if CONFIG_SYSTEM_UI_HOME_LOBSTER
+    if (!reload_home) {
+        system_ui_home_lobster_sync_locked();
+    }
+#endif
     system_ui_unlock();
     if (reload_home) {
         esp_err_t err = system_ui_reload_home();
@@ -282,7 +281,8 @@ esp_err_t system_ui_start(const system_ui_config_t *config)
     if (s_ui.started) {
         return ESP_OK;
     }
-    if (config && config->voice.open && (!config->voice.end || !config->voice.read)) {
+    if (config && ((unsigned)config->language > SYSTEM_UI_LANGUAGE_EN ||
+                   (config->voice.open && (!config->voice.end || !config->voice.read)))) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -304,6 +304,7 @@ esp_err_t system_ui_start(const system_ui_config_t *config)
     ESP_GOTO_ON_ERROR(system_ui_vibration_init(), fail, SYSTEM_UI_TAG, "init vibration failed");
 
     ESP_GOTO_ON_ERROR(system_ui_lock(), fail, SYSTEM_UI_TAG, "lock failed");
+    s_ui.language = config ? config->language : SYSTEM_UI_LANGUAGE_ZH_CN;
     if (config && config->voice.open) {
         s_ui.voice = config->voice;
         display_service_set_touch_filter_locked(system_ui_voice_filter_touch, &s_ui.voice_swipe);
@@ -319,6 +320,11 @@ esp_err_t system_ui_start(const system_ui_config_t *config)
         display_service_set_default_screen_locked(s_ui.home_screen);
     }
     s_ui.started = ret == ESP_OK;
+#if CONFIG_SYSTEM_UI_HOME_LOBSTER
+    if (s_ui.started) {
+        system_ui_home_lobster_sync_locked();
+    }
+#endif
     system_ui_unlock();
     ESP_GOTO_ON_ERROR(ret, fail, SYSTEM_UI_TAG, "create UI failed");
     if (s_ui.voice.open) {

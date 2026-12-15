@@ -128,6 +128,12 @@ typedef struct {
     void *user_ctx;                                    /*!< Borrowed provider context */
 } system_ui_voice_config_t;
 
+/** @brief Language of built-in labels, independent of speech and App content */
+typedef enum {
+    SYSTEM_UI_LANGUAGE_ZH_CN, /*!< Simplified Chinese, with English fallback if the UI font is unavailable */
+    SYSTEM_UI_LANGUAGE_EN,    /*!< English */
+} system_ui_language_t;
+
 /**
  * @brief Startup configuration for system_ui_start()
  */
@@ -140,6 +146,7 @@ typedef struct {
     system_ui_agent_activity_cb_t get_agent_activity; /*!< Optional agent activity polling callback */
     void *agent_activity_ctx;                       /*!< User context passed to get_agent_activity */
     system_ui_voice_config_t voice;                 /*!< Optional system voice panel and AI key */
+    system_ui_language_t language;                  /*!< Initial display language (defaults to Simplified Chinese) */
 } system_ui_config_t;
 
 /**

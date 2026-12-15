@@ -37,6 +37,7 @@ static void solid_pixels(uint16_t *pixels, size_t count, uint16_t color)
 
 void lobster_raster_clear(lobster_raster_t *r, uint16_t color)
 {
+    memset(&r->footprint, 0, sizeof(r->footprint));
     solid_pixels(r->pixels, (size_t)r->width * r->height, color);
 }
 
@@ -167,8 +168,20 @@ static void fill(lobster_raster_t *r, const lobster_point_t *points, size_t n,
     if (xmax > (int)r->width) {
         xmax = (int)r->width;
     }
-    if (xmax <= xmin) {
+    if (xmax <= xmin || y1 <= y0) {
         return;
+    }
+    // Reuse the clipped polygon bounds so a frame needs no second pixel buffer.
+    for (int i = y0 / LOBSTER_BAND_HEIGHT; i <= (y1 - 1) / LOBSTER_BAND_HEIGHT; ++i) {
+        lobster_bounds_t *b = &r->footprint.bands[i];
+        int top = i * LOBSTER_BAND_HEIGHT;
+        int bottom = top + LOBSTER_BAND_HEIGHT;
+        top = y0 > top ? y0 : top;
+        bottom = y1 < bottom ? y1 : bottom;
+        b->left = !b->right || xmin < b->left ? xmin : b->left;
+        b->top = !b->right || top < b->top ? top : b->top;
+        b->right = xmax > b->right ? xmax : b->right;
+        b->bottom = bottom > b->bottom ? bottom : b->bottom;
     }
     size_t edge_count = 0;
     for (size_t i = 0, j = n - 1; i < n; j = i++) {
@@ -254,9 +267,12 @@ static void offset(lobster_raster_t *r, size_t n, float distance)
     if (area < 0) {
         distance = -distance;
     }
+    // Both stroke contours use the same normal. Reuse the input array for the inset.
+    lobster_point_t first = r->points[0], previous = r->points[n - 1];
     for (size_t i = 0; i < n; ++i) {
-        lobster_point_t before = r->points[(i + n - 1) % n];
-        lobster_point_t here = r->points[i], after = r->points[(i + 1) % n];
+        lobster_point_t before = previous;
+        lobster_point_t here = r->points[i], after = i + 1 < n ? r->points[i + 1] : first;
+        previous = here;
         float ax = here.x - before.x, ay = here.y - before.y;
         float bx = after.x - here.x, by = after.y - here.y;
         float al = sqrtf(ax * ax + ay * ay), bl = sqrtf(bx * bx + by * by);
@@ -275,6 +291,9 @@ static void offset(lobster_raster_t *r, size_t n, float distance)
         r->expanded[i] = (lobster_point_t) {
             here.x + nx * factor, here.y + ny * factor
         };
+        r->points[i] = (lobster_point_t) {
+            here.x - nx * factor, here.y - ny * factor
+        };
     }
 }
 
@@ -284,8 +303,7 @@ static void shape(lobster_raster_t *r, size_t n, uint16_t color, uint16_t stroke
     if (line_width > 0) {
         offset(r, n, line_width * 0.5f);
         fill(r, r->expanded, n, stroke, opacity);
-        offset(r, n, -line_width * 0.5f);
-        fill(r, r->expanded, n, color, opacity);
+        fill(r, r->points, n, color, opacity);
     } else {
         fill(r, r->points, n, color, opacity);
     }
