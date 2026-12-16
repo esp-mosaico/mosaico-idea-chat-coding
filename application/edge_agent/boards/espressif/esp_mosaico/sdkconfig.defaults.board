@@ -16,8 +16,8 @@ CONFIG_SPIRAM_SPEED_250M=y
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 CONFIG_SPIRAM_MEMTEST=y
 
-# CPU0 PSRAM reads can time out while LVGL polls disp->flushing on CPU1.
-# Keep startup, UI events and LVGL refresh on CPU0 with the LCD SPI completion interrupt.
+# Keep UI work with the LCD SPI completion interrupt. The display service
+# blocks between flush checks so CPU0 does not spin on the shared cache.
 CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y
 CONFIG_DISPLAY_SERVICE_PIN_TASKS_TO_CPU0=y
 
@@ -27,15 +27,17 @@ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY=n
 
 CONFIG_SPI_FLASH_AUTO_SUSPEND=y
-# Auto-suspend allows the SDK to keep operation code and associated constants
-# in mapped memory instead of reserving internal SRAM for noflash sections.
-CONFIG_SPI_FLASH_PLACE_FUNCTIONS_IN_IRAM=n
+# The panic writer uses the no-OS flash driver, which suspends the cache
+# even when normal flash operations use auto-suspend.
+CONFIG_SPI_FLASH_PLACE_FUNCTIONS_IN_IRAM=y
 
-# Voice discovery accesses NVS with flash auto-suspend. MQTT callbacks queue
-# events for the voice or Lua worker. All ESP-MQTT clients share the stack policy.
-CONFIG_APP_XIAOZHI_STACK_PSRAM=y
+# The six CPU1 workers use PSRAM stacks. Keep unpinned MQTT and Agent event
+# workers and the task watchdog registration list in internal RAM.
+CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
+CONFIG_MOSAICO_CPU1_PSRAM_STACKS=y
 CONFIG_APP_XIAOZHI_WAKE_WORD=y
-CONFIG_MQTT_TASK_STACK_ON_EXTERNAL_MEMORY=y
+CONFIG_MQTT_TASK_STACK_ON_EXTERNAL_MEMORY=n
+CONFIG_AGENT_HOST_INTERNAL_WORKER=y
 
 # Keep capture, mixing, decoding and wake-word processing with the I2S DMA interrupts on CPU1.
 CONFIG_ESP_AUDIO_RENDER_MIXER_THREAD_CORE_ID=1

@@ -24,6 +24,8 @@
 
 #if CONFIG_ESP_BOARD_ESP_MOSAICO
 #include "display_service_co5300_te.h"
+#include "freertos/task.h"
+#include "src/display/lv_display_private.h"
 #endif
 
 static const char *TAG = "display_service";
@@ -49,6 +51,16 @@ static const char *TAG = "display_service";
 #define DISPLAY_SERVICE_CO5300_TE_GPIO 43
 #define DISPLAY_SERVICE_CO5300_COLUMN_MASK 3
 #define DISPLAY_SERVICE_CO5300_ROW_MASK 1
+
+/* LVGL's default wait spins on an external RAM flag shared with the SPI
+ * completion ISR. Only the adapter may release the DMA buffer. Recheck
+ * the same volatile flag after sleeping, including on synchronous errors. */
+static void display_service_wait_for_flush(lv_display_t *display)
+{
+    while (display->flushing) {
+        vTaskDelay(1);
+    }
+}
 
 static void display_service_round_co5300_area(lv_area_t *area, void *user_data)
 {
@@ -765,6 +777,7 @@ esp_err_t display_service_start(const display_service_config_t *config)
     s_display.display = display_service_register_adapter_display(lcd_cfg, lcd_handles, buffer_lines);
     ESP_GOTO_ON_FALSE(s_display.display != NULL, ESP_FAIL, fail, TAG, "register LVGL adapter display failed");
 #if CONFIG_ESP_BOARD_ESP_MOSAICO
+    lv_display_set_flush_wait_cb(s_display.display, display_service_wait_for_flush);
     ESP_GOTO_ON_ERROR(esp_lv_adapter_set_area_rounder_cb(s_display.display, display_service_round_co5300_area, NULL),
                       fail, TAG, "register CO5300 area rounder failed");
 #endif

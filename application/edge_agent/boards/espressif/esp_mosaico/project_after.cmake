@@ -5,6 +5,25 @@ endif()
 include("${CMAKE_CURRENT_LIST_DIR}/idf_source.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/lwip_tcp_psram.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/newlib_file_pool.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/cpu1_stacks.cmake")
+
+# Extend only the S31 reset tail. Normal Iris ownership checks stay unchanged.
+if(CONFIG_ESP_IRIS_ENABLE AND CONFIG_SPIRAM_XIP_FROM_PSRAM AND CONFIG_ESP_PANIC_HANDLER_IRAM)
+    idf_component_get_property(iris_lib esp_iris COMPONENT_LIB)
+    idf_component_get_property(iris_dir esp_iris COMPONENT_DIR)
+    set_property(SOURCE "${iris_dir}/src/esp_iris_restart_s31.c" TARGET_DIRECTORY ${iris_lib}
+        APPEND PROPERTY COMPILE_DEFINITIONS "iris_services_restart_claimed=mosaico_use_digital_reset")
+endif()
+
+# Both idle hooks traverse the task watchdog list under the TWDT spinlock.
+# With SPIRAM_MALLOC_ALWAYSINTERNAL=0 even these small control objects can use PSRAM.
+if(CONFIG_ESP_TASK_WDT_EN)
+    mosaico_replace_idf_source(esp_system task_wdt/task_wdt.c
+        "calloc(1, sizeof(twdt_entry_t))"
+        "heap_caps_calloc(1, sizeof(twdt_entry_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)"
+        "calloc(1, sizeof(twdt_obj_t))"
+        "heap_caps_calloc(1, sizeof(twdt_obj_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)")
+endif()
 
 # Backport ESP-IDF 83b6b87669e4 (clear stale I2C interrupts before a transaction).
 # A completion interrupt left by an earlier NACK can run the RX ISR during a probe.
