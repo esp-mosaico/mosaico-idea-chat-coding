@@ -406,7 +406,7 @@ static void session_flow(claw_xiaozhi_handle_t s, xz_transport_t net)
     assert(claw_im_catalog_get_by_session_id(net->bridge.catalog, 1, &first) == ESP_OK);
     assert(!strcmp(first.channel, "xiaozhi") && !strcmp(first.title, "private result"));
     assert(claw_im_catalog_rename(net->bridge.catalog, first.id, "窗帘") == ESP_OK);
-    assert(claw_im_catalog_submit(net->bridge.catalog, &first, "from Web", "web-1") == ESP_OK);
+    assert(claw_im_catalog_submit(net->bridge.catalog, &first, "from Web", "web-1", "browser", 0) == ESP_OK);
     check_session(call(t, net, 1, "agent", "{\"action\":\"get_result\"}"), 1, "窗帘");
     assert(claw_im_catalog_create_chat(net->bridge.catalog, "web", "web-ui", "行程", &web) == ESP_OK);
     cJSON *rpc = call(t, net, 2, "agent", "{\"action\":\"list_sessions\",\"query\":\"窗\"}");

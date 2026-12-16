@@ -402,6 +402,30 @@ esp_err_t claw_agent_session_read_history(uint32_t session_id, size_t before,
                                           size_t limit, char *buffer, size_t size);
 
 /**
+ * @brief Read one page of committed history without retrying a storage query to size a buffer
+ *
+ * @param[in]  session_id  Persistent session ID
+ * @param[in]  before      Exclusive message cursor, zero for the newest page
+ * @param[in]  limit       Maximum visible messages, 1..50
+ * @param[in]  max_size    Serialized page budget in bytes, including NUL
+ * @param[out] out_json    Owned NUL-terminated JSON on success, NULL on failure.
+ *                         Release the unmodified string with claw_agent_history_free().
+ * @return
+ *       - ESP_OK                 Page returned
+ *       - ESP_ERR_INVALID_SIZE   Encoded page exceeds max_size
+ *       - ESP_ERR_NO_MEM         Cannot allocate page storage
+ *       - Others                 Same errors as claw_agent_session_read_history()
+ */
+esp_err_t claw_agent_session_read_history_alloc(uint32_t session_id, size_t before, size_t limit,
+                                                size_t max_size, char **out_json);
+
+/**
+ * @brief Release a history page exactly once
+ * @param[in] page  Unmodified result of claw_agent_session_read_history_alloc(), or NULL
+ */
+void claw_agent_history_free(char *page);
+
+/**
  * @brief Submit input text to an open session's FIFO inbox
  *
  *        Messages are appended to the session's FIFO inbox, including while another turn is active.

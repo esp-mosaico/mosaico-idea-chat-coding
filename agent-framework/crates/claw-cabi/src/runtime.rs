@@ -700,10 +700,37 @@ fn session_list(
     Ok(())
 }
 
-/// Read committed user/assistant messages for the HTTP session view.
+fn history_page(
+    session_id: u32,
+    before: usize,
+    limit: usize,
+    size: usize,
+) -> Result<CString, CabiError> {
+    if session_id == 0 || size == 0 || !(1..=crate::history::MAX_MESSAGES).contains(&limit) {
+        return Err(CabiError::InvalidArgument);
+    }
+    // The reply owns no runtime pointers. Do not hold the device lock over storage I/O.
+    let request = {
+        let _guard = lock_runtime();
+        running_agent(runtime_mut()?)?.request_session_history(SessionId::new(session_id))?
+    };
+    let history = request.wait().map_err(|err| match err {
+        claw_agent::SessionHistoryError::SessionNotFound(_) => CabiError::NotFound,
+        claw_agent::SessionHistoryError::Ephemeral(_) => CabiError::InvalidArgument,
+        other => CabiError::History(other),
+    })?;
+    crate::history::render(&history.messages, history.active, before, limit, size).map_err(|err| {
+        match err {
+            std::io::ErrorKind::OutOfMemory => CabiError::Capacity,
+            _ => CabiError::InvalidSize,
+        }
+    })
+}
+
+/// Read committed user/assistant messages into a caller buffer.
 ///
 /// # Safety
-/// `buffer` must be writable for `size` bytes. The result is NUL-terminated JSON.
+/// `buffer` must be writable for `size` bytes, including the NUL.
 #[no_mangle]
 pub unsafe extern "C" fn claw_agent_session_read_history(
     session_id: u32,
@@ -713,65 +740,43 @@ pub unsafe extern "C" fn claw_agent_session_read_history(
     size: usize,
 ) -> EspErr {
     ffi_result(|| {
-        if session_id == 0 || buffer.is_null() || size == 0 || limit == 0 || limit > 50 {
+        if buffer.is_null() {
             return Err(CabiError::InvalidArgument);
         }
-        let history = {
-            let _guard = lock_runtime();
-            let runtime = runtime_mut()?;
-            running_agent(runtime)?
-                .session_history(SessionId::new(session_id))
-                .map_err(|error| match error {
-                    claw_agent::SessionHistoryError::SessionNotFound(_) => CabiError::NotFound,
-                    claw_agent::SessionHistoryError::Ephemeral(_) => CabiError::InvalidArgument,
-                    other => CabiError::History(other),
-                })?
-        };
-        let messages: Vec<_> = history
-            .messages
-            .iter()
-            .filter_map(|message| {
-                let role = message.get("role")?.as_str()?;
-                if role != "user" && role != "assistant" {
-                    return None;
-                }
-                let content = message.get("content")?;
-                let text = if let Some(text) = content.as_str() {
-                    text.to_owned()
-                } else {
-                    content
-                        .as_array()?
-                        .iter()
-                        .filter_map(|part| part.get("text").and_then(serde_json::Value::as_str))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                if text.is_empty() {
-                    return None;
-                }
-                Some((role, text))
-            })
-            .collect();
-        let end = if before == 0 {
-            messages.len()
-        } else {
-            before.saturating_sub(1).min(messages.len())
-        };
-        let start = end.saturating_sub(limit);
-        let items: Vec<_> = messages.iter().enumerate().take(end).skip(start)
-            .map(|(index, (role, text))| serde_json::json!({"seq": index.saturating_add(1), "role":role, "text":text})).collect();
-        let rendered = serde_json::json!({"messages":items, "total":messages.len(), "has_more":start > 0,
-            "next_before":start.saturating_add(1), "run_state":if history.active {"running"} else {"idle"}}).to_string();
-        if rendered.len() >= size {
-            return Err(CabiError::InvalidSize);
-        }
-        // SAFETY: the caller provides a writable buffer and the capacity was checked.
-        unsafe {
-            core::ptr::copy_nonoverlapping(rendered.as_ptr(), buffer.cast(), rendered.len());
-            *buffer.add(rendered.len()) = 0;
-        }
+        let page = history_page(session_id, before, limit, size)?;
+        let bytes = page.as_bytes_with_nul();
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer.cast(), bytes.len()) };
         Ok(())
     })
+}
+
+/// Read a single bounded page. Release the returned JSON with `claw_agent_history_free`.
+///
+/// # Safety
+/// `out_json` must be writable for one pointer.
+#[no_mangle]
+pub unsafe extern "C" fn claw_agent_session_read_history_alloc(
+    session_id: u32,
+    before: usize,
+    limit: usize,
+    max_size: usize,
+    out_json: *mut *mut c_char,
+) -> EspErr {
+    ffi_result(|| {
+        let out = unsafe { out_json.as_mut() }.ok_or(CabiError::InvalidArgument)?;
+        *out = ptr::null_mut();
+        *out = history_page(session_id, before, limit, max_size)?.into_raw();
+        Ok(())
+    })
+}
+
+/// # Safety
+/// Pass NULL or a still-owned, unmodified page from `claw_agent_session_read_history_alloc`.
+#[no_mangle]
+pub unsafe extern "C" fn claw_agent_history_free(page: *mut c_char) {
+    if !page.is_null() {
+        drop(unsafe { CString::from_raw(page) });
+    }
 }
 
 fn session_close(session_id: u32) -> Result<(), CabiError> {

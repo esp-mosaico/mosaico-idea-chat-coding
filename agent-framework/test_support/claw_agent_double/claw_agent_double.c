@@ -384,10 +384,14 @@ esp_err_t __wrap_claw_agent_session_receive(uint32_t id, claw_agent_event_t *out
 }
 
 // Every live Session has an empty, idle history.
-esp_err_t __wrap_claw_agent_session_read_history(uint32_t id, size_t before, size_t limit, char *buffer, size_t size)
+static const char *history_document(void)
 {
-    (void)before;
-    if (!id || !buffer || !size || !limit || limit > DOUBLE_HISTORY_LIMIT) {
+    return claw_agent_double.history_json ? claw_agent_double.history_json : DOUBLE_EMPTY_HISTORY;
+}
+
+static esp_err_t check_history(uint32_t id, size_t limit, size_t size)
+{
+    if (!id || !size || !limit || limit > DOUBLE_HISTORY_LIMIT) {
         return ESP_ERR_INVALID_ARG;
     }
     atomic_fetch_add(&claw_agent_double.history_reads, 1);
@@ -398,11 +402,37 @@ esp_err_t __wrap_claw_agent_session_read_history(uint32_t id, size_t before, siz
     if (!live) {
         return ESP_ERR_NOT_FOUND;
     }
-    if (size < atomic_load(&claw_agent_double.history_min_bytes)) {
+    if (size < atomic_load(&claw_agent_double.history_min_bytes) || size <= strlen(history_document())) {
         return ESP_ERR_INVALID_SIZE;
     }
-    const char *document = claw_agent_double.history_json ? claw_agent_double.history_json : DOUBLE_EMPTY_HISTORY;
-    return snprintf(buffer, size, "%s", document) < (int)size ? ESP_OK : ESP_ERR_INVALID_SIZE;
+    return ESP_OK;
+}
+
+esp_err_t __wrap_claw_agent_session_read_history(uint32_t id, size_t before, size_t limit, char *buffer, size_t size)
+{
+    (void)before;
+    esp_err_t err = buffer ? check_history(id, limit, size) : ESP_ERR_INVALID_ARG;
+    if (err == ESP_OK) {
+        strcpy(buffer, history_document());
+    }
+    return err;
+}
+
+esp_err_t __wrap_claw_agent_session_read_history_alloc(uint32_t id, size_t before, size_t limit, size_t max_size,
+                                                       char **out)
+{
+    (void)before;
+    if (!out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = check_history(id, limit, max_size);
+    *out = err == ESP_OK ? copy(history_document()) : NULL;
+    return err;
+}
+
+void __wrap_claw_agent_history_free(char *page)
+{
+    release(page);
 }
 
 void __wrap_claw_agent_event_free(claw_agent_event_t *event)

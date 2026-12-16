@@ -782,7 +782,8 @@ fn history_reads_committed_messages_without_taking_the_session_stream() {
             support::drain_until_turn_ended(&mut events);
             assert!(!system.session_history(session).unwrap().active);
         }
-        let history = system.session_history(session).unwrap();
+        let read = system.request_session_history(session).unwrap();
+        let history = read.wait().unwrap();
         let content: Vec<_> = history
             .messages
             .iter()

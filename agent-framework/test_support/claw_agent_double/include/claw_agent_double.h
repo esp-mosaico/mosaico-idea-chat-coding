@@ -36,7 +36,7 @@ typedef struct {
     _Atomic uint64_t input_token;    /*!< Operation returned by the latest input_begin */
     atomic_uint skill_changes;       /*!< claw_agent_skill_publish() and claw_agent_skill_remove() calls */
     atomic_int skill_result;         /*!< Result returned by publish and remove; ESP_OK after reset */
-    atomic_uint history_reads;       /*!< claw_agent_session_read_history() calls */
+    atomic_uint history_reads;       /*!< History queries across both read APIs */
     atomic_size_t history_min_bytes; /*!< Buffers below this size get ESP_ERR_INVALID_SIZE */
     atomic_size_t active_subagents;  /*!< Active background subagents reported to host */
     const char *history_json;        /*!< Borrowed history document; NULL returns an empty idle history */
