@@ -38,7 +38,7 @@ model {
           metadata { source 'agent-framework/crates/claw-persistence/; agent-framework/crates/claw-memory/' }
         }
         catalog = directory 'agent/ui_sessions.json' {
-          description 'IM Catalog 展示元数据；note / set_delivery 同步序列化、fsync 与替换文件。聊天绑定使用 NVS。'
+          description 'IM Catalog 展示元数据。入站记录、投递状态变化和待保存修改同步写盘并原子替换文件。聊天绑定使用 NVS。'
           metadata { source 'components/lua_modules/lua_module_im/src/claw_im_catalog.c; components/lua_modules/lua_module_im/src/claw_im_host.c' }
         }
         router_rules = directory 'router_rules/router_rules.json' {

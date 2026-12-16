@@ -157,7 +157,7 @@ model {
           metadata { source 'components/lua_modules/lua_module_im/src/claw_im_session.c; components/lua_modules/lua_module_im/src/claw_im_public_sessions.c' }
         }
         catalog = native_service 'IM Catalog' {
-          description 'Web IM 目录、展示元数据和通知；通过应用入口发布 Router 消息，历史通过 C ABI 读取。note / set_delivery 在调用任务中同步保存 DATA 文件。'
+          description 'Web IM 目录、展示元数据和通知，通过应用入口发布 Router 消息。入站记录和变更的投递状态同步保存。状态相同仍通知 Web IM，并重试待保存的修改。'
           metadata { source 'components/lua_modules/lua_module_im/src/claw_im_catalog.c' }
         }
       }

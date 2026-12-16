@@ -143,6 +143,34 @@ static void expect_quarantined(const char *json)
     TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_delete(catalog));
 }
 
+static void count_notifications(void *ctx)
+{
+    ++*(unsigned *)ctx;
+}
+
+TEST_CASE("unchanged delivery notifies readers and retries only outstanding writes", "[im][catalog]")
+{
+    begin();
+    claw_im_catalog_handle_t catalog = open_catalog();
+    claw_im_session_info_t *info = calloc(1, sizeof(*info));
+    TEST_ASSERT_NOT_NULL(info);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_create_session(catalog, info));
+    uint32_t id = info->session_id;
+    free(info);
+    unsigned notifications = 0;
+    claw_im_catalog_set_change_callback(catalog, count_notifications, &notifications);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_set_delivery(catalog, id, "processed"));
+    TEST_ASSERT_EQUAL(0, rename(s_catalog.dir, s_catalog.moved));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_set_delivery(catalog, id, "processed"));
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, claw_im_catalog_set_delivery(catalog, id, "failed"));
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, claw_im_catalog_set_delivery(catalog, id, "failed"));
+    TEST_ASSERT_EQUAL(2, notifications);
+    TEST_ASSERT_EQUAL(0, rename(s_catalog.moved, s_catalog.dir));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_set_delivery(catalog, id, "failed"));
+    TEST_ASSERT_EQUAL(3, notifications);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_delete(catalog));
+}
+
 TEST_CASE("catalog persists sessions, routes web input and holds failed writes until saved", "[im][catalog]")
 {
     begin();

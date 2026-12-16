@@ -588,14 +588,15 @@ esp_err_t claw_im_catalog_set_delivery(claw_im_catalog_handle_t handle, uint32_t
     cJSON *item = find_locked(handle, NULL, id);
     esp_err_t err = ESP_OK;
     if (item) {
-        if (!cJSON_ReplaceItemInObject(item, "delivery_state", cJSON_CreateString(state))) {
+        bool changed = strcmp(str(item, "delivery_state"), state) != 0;
+        if (changed && !cJSON_ReplaceItemInObject(item, "delivery_state", cJSON_CreateString(state))) {
             err = ESP_ERR_NO_MEM;
-        }
-        if (err == ESP_OK) {
+        } else if (changed || handle->dirty) {
             err = save_locked(handle);
         }
     }
     xSemaphoreGive(handle->lock);
+    // Consecutive replies can change Web IM history without changing delivery state.
     if (err == ESP_OK) {
         claw_im_catalog_notify(handle);
     }

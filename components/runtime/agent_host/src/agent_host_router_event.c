@@ -211,7 +211,9 @@ esp_err_t agent_host_router_event_create(const agent_host_event_t *view, agent_h
         return ESP_ERR_INVALID_ARG;
     }
     *out = NULL;
-    if (view->kind != AGENT_HOST_STREAM || !view->event) {
+    // Observers have already seen the preview. Only the aggregated output is routed.
+    if (view->kind != AGENT_HOST_STREAM || !view->event ||
+            view->event->kind == CLAW_AGENT_EVENT_KIND_OUTPUT_DELTA) {
         return ESP_ERR_NOT_SUPPORTED;
     }
     agent_host_router_event_t *routed = calloc(1, sizeof(*routed));

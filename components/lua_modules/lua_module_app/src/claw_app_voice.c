@@ -189,8 +189,7 @@ static esp_err_t launch(claw_app_service_handle_t h, const claw_app_voice_reques
         return ESP_ERR_NO_MEM;
     }
     // Refuse an oversized packet before any automatic start.
-    if (invoke && strlen(json) + strlen(command) + sizeof("{\"command\":\"\",\"payload\":,\"command_id\":\"\"}") +
-            CLAW_APP_COMMAND_ID_SIZE - 1 > CLAW_APP_COMMAND_BYTES) {
+    if (invoke && app_command_check_with_reply(command, json) != ESP_OK) {
         free(json);
         return ESP_ERR_INVALID_SIZE;
     }
