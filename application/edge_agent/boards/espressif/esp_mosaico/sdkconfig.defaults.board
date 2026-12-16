@@ -20,6 +20,7 @@ CONFIG_SPIRAM_MEMTEST=y
 # blocks between flush checks so CPU0 does not spin on the shared cache.
 CONFIG_ESP_MAIN_TASK_AFFINITY_CPU0=y
 CONFIG_DISPLAY_SERVICE_PIN_TASKS_TO_CPU0=y
+CONFIG_SYSTEM_UI_THEME_CHRISTMAS=y
 
 # Requires the SDK fix for XIP PSRAM / external BSS placement (c566ace1f66).
 # Keep task/ISR control objects internal; relocate supported network/application BSS.

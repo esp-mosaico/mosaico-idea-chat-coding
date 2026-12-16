@@ -473,9 +473,14 @@ static esp_err_t system_ui_launcher_create_app_card(lv_obj_t *tile,
     lv_obj_set_pos(card, cell_x, cell_y);
     lv_obj_set_size(card, grid->cell_w, grid->tile_h);
     lv_obj_set_style_bg_opa(card, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(card, system_ui_color(SYSTEM_UI_COLOR_TEXT), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(card, LV_OPA_20, LV_STATE_PRESSED);
     lv_obj_set_style_border_width(card, 0, 0);
     lv_obj_set_style_pad_all(card, 0, 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    ESP_RETURN_ON_FALSE(lv_obj_add_event_cb(card, system_ui_launcher_app_event_cb, LV_EVENT_CLICKED, app) != NULL,
+                        ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "register launcher card click failed");
+    system_ui_add_click_feedback(card);
 
     /* Decode lazily with the exact side selected by the current parent grid. */
     if (app->icon_path[0]) {
@@ -500,9 +505,6 @@ static esp_err_t system_ui_launcher_create_app_card(lv_obj_t *tile,
             }
         }
         lv_obj_align(image, LV_ALIGN_TOP_MID, 0, 0);
-        lv_obj_add_flag(image, LV_OBJ_FLAG_CLICKABLE);
-        system_ui_add_click_feedback(image);
-        lv_obj_add_event_cb(image, system_ui_launcher_app_event_cb, LV_EVENT_CLICKED, app);
     } else {
         lv_obj_t *fallback = lv_obj_create(card);
         ESP_RETURN_ON_FALSE(fallback != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create launcher fallback failed");
@@ -514,10 +516,7 @@ static esp_err_t system_ui_launcher_create_app_card(lv_obj_t *tile,
         lv_obj_set_style_border_color(fallback, system_ui_color(SYSTEM_UI_COLOR_LINE), 0);
         lv_obj_set_style_border_width(fallback, 1, 0);
         lv_obj_set_style_pad_all(fallback, 0, 0);
-        lv_obj_clear_flag(fallback, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(fallback, LV_OBJ_FLAG_CLICKABLE);
-        system_ui_add_click_feedback(fallback);
-        lv_obj_add_event_cb(fallback, system_ui_launcher_app_event_cb, LV_EVENT_CLICKED, app);
+        lv_obj_clear_flag(fallback, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
         lv_obj_t *icon_label = lv_label_create(fallback);
         ESP_RETURN_ON_FALSE(icon_label != NULL, ESP_ERR_NO_MEM,

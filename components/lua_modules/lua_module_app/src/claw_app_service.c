@@ -40,7 +40,7 @@ typedef struct app_instance_t {
     claw_lua_job_id_t job;
     claw_lua_ipc_handle_t endpoint;
     cJSON *commands;
-    bool background, ready, stopping, voice_owned, allow_voice;
+    bool background, ready, stopping, launcher_owned, voice_owned, allow_voice;
     uint64_t voice_session;
 } app_instance_t;
 typedef struct command_reply_t {
@@ -321,7 +321,8 @@ esp_err_t claw_app_service_list(claw_app_service_handle_t h, char **out_json)
 }
 
 static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *args_json, bool replace,
-                       const claw_execution_context_t *context, claw_lua_job_id_t out_id, app_voice_launch_t *voice)
+                       const claw_execution_context_t *context, claw_lua_job_id_t out_id, app_voice_launch_t *voice,
+                       bool from_launcher)
 {
     if (!h || !app_registry_id_is_valid(id) || !context || !out_id) {
         return ESP_ERR_INVALID_ARG;
@@ -351,6 +352,7 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
         if (voice) {
             voice->background = instance->background;
         }
+        instance->launcher_owned = from_launcher;
         instance->voice_owned = voice != NULL;
         instance->voice_session = voice ? context->session_id : 0;
         char name[CLAW_LUA_JOB_NAME_SIZE];
@@ -369,8 +371,10 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
             xSemaphoreTake(h->commands_lock, portMAX_DELAY);
             prune(h);
             err = ESP_OK;
+            bool reused = false;
             for (app_instance_t *i = h->instances; i; i = i->next) {
-                if (voice && !strcmp(i->id, id)) {
+                bool same_app = !strcmp(i->id, id);
+                if (voice && same_app) {
                     // A registry reload cannot grant access to a previously private instance.
                     if (!i->allow_voice) {
                         err = ESP_ERR_NOT_ALLOWED;
@@ -382,18 +386,26 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
                     }
                     memcpy(out_id, i->job, sizeof(i->job));
                     voice->reused = true;
+                    reused = true;
                     break;
                 }
-                if (strcmp(i->id, id) && (instance->background || i->background)) {
+                // A tap can arrive before the first frame. Keep the original launch in flight.
+                if (from_launcher && same_app && i->launcher_owned && !i->stopping && instance_owned(i, context) &&
+                        i->background == instance->background) {
+                    memcpy(out_id, i->job, sizeof(i->job));
+                    reused = true;
+                    break;
+                }
+                if (!same_app && (instance->background || i->background)) {
                     continue;
                 }
-                if (replace && !instance->background && instance_owned(i, context)) {
-                    claw_lua_runtime_cancel(h->runtime, i->job, context);
+                if (request.replace && !i->stopping && instance_owned(i, context)) {
+                    i->stopping = claw_lua_runtime_cancel(h->runtime, i->job, context) == ESP_OK;
                 }
                 err = CLAW_LUA_ERR_BUSY;
                 break;
             }
-            if (voice && voice->reused) {
+            if (reused) {
                 xSemaphoreGive(h->commands_lock);
                 break;
             }
@@ -482,13 +494,19 @@ esp_err_t claw_app_service_stop(claw_app_service_handle_t h, const char *id,
 esp_err_t claw_app_service_start(claw_app_service_handle_t h, const char *id, const char *args_json,
                                  bool replace, const claw_execution_context_t *context, claw_lua_job_id_t out_id)
 {
-    return start(h, id, args_json, replace, context, out_id, NULL);
+    return start(h, id, args_json, replace, context, out_id, NULL, false);
+}
+
+esp_err_t claw_app_service_open_from_launcher(claw_app_service_handle_t h, const char *id,
+                                              const claw_execution_context_t *context, claw_lua_job_id_t out_id)
+{
+    return start(h, id, NULL, true, context, out_id, NULL, true);
 }
 
 esp_err_t app_voice_launch(claw_app_service_handle_t h, const char *id, app_voice_launch_t *voice,
                            claw_lua_job_id_t job)
 {
-    return start(h, id, NULL, false, voice->request->execution, job, voice);
+    return start(h, id, NULL, false, voice->request->execution, job, voice, false);
 }
 
 esp_err_t claw_app_service_publish(claw_app_service_handle_t h, const char *id)
