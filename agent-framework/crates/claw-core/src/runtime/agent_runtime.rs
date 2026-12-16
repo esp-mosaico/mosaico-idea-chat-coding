@@ -3,7 +3,7 @@
 use std::io;
 use std::sync::{Arc, Condvar, Mutex};
 
-use async_channel::Sender;
+use async_channel::{Receiver, Sender};
 use claw_api::{ClawApiConfig, InitError};
 use claw_interface::http::StreamingHttp;
 use claw_interface::{
@@ -110,6 +110,18 @@ impl From<AgentManagerError> for AgentRuntimeBuildError {
                 Self::AgentReconciliation(source.to_string())
             }
         }
+    }
+}
+
+/// One queued history read. Waiting needs no borrow of the runtime owner.
+pub struct SessionHistoryRead(Receiver<Result<SessionHistory, SessionHistoryError>>);
+
+impl SessionHistoryRead {
+    /// Wait for committed messages or a terminal worker error.
+    pub fn wait(self) -> Result<SessionHistory, SessionHistoryError> {
+        self.0
+            .recv_blocking()
+            .map_err(|_| SessionHistoryError::WorkerStopped)?
     }
 }
 
@@ -317,13 +329,19 @@ impl AgentRuntime {
         &self,
         session: SessionId,
     ) -> Result<SessionHistory, SessionHistoryError> {
+        self.request_session_history(session)?.wait()
+    }
+
+    /// Enqueue a history read so an embedding host can release its lifecycle lock before waiting.
+    pub fn request_session_history(
+        &self,
+        session: SessionId,
+    ) -> Result<SessionHistoryRead, SessionHistoryError> {
         let (ack, result) = async_channel::bounded(1);
         self.commands
-            .send_blocking(RuntimeCommand::ReadHistory { session, ack })
+            .try_send(RuntimeCommand::ReadHistory { session, ack })
             .map_err(|_| SessionHistoryError::WorkerStopped)?;
-        result
-            .recv_blocking()
-            .map_err(|_| SessionHistoryError::WorkerStopped)?
+        Ok(SessionHistoryRead(result))
     }
 
     /// Delete a live Session and its associated runtime state.

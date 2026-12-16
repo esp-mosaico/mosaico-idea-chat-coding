@@ -743,27 +743,14 @@ static esp_err_t append_notice(cJSON *doc, const char *text, double after, doubl
 static esp_err_t read_agent_history(uint32_t id, size_t before, size_t limit, cJSON **out)
 {
     *out = NULL;
-    size_t size = 8192;
-    esp_err_t err;
-    do {
-        char *text = malloc(size);
-        if (!text) {
-            return ESP_ERR_NO_MEM;
-        }
-        err = claw_agent_session_read_history(id, before, limit, text, size);
-        if (err == ESP_OK) {
-            *out = cJSON_Parse(text);
-            if (!*out) {
-                err = ESP_ERR_INVALID_RESPONSE;
-            }
-        }
-        free(text);
-        if (err != ESP_ERR_INVALID_SIZE) {
-            return err;
-        }
-        size *= 2;
-    } while (size <= HISTORY_MAX_BYTES);
-    return ESP_ERR_INVALID_SIZE;
+    char *text = NULL;
+    esp_err_t err = claw_agent_session_read_history_alloc(id, before, limit, HISTORY_MAX_BYTES, &text);
+    if (err != ESP_OK) {
+        return err;
+    }
+    *out = cJSON_Parse(text);
+    claw_agent_history_free(text);
+    return *out ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
 }
 
 static bool same_assistant(const cJSON *history, const char *text)

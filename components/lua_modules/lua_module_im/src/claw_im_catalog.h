@@ -339,7 +339,7 @@ esp_err_t claw_im_catalog_submit(claw_im_catalog_handle_t handle, const claw_im_
  *       - ESP_ERR_NO_MEM            Out of memory
  *       - ESP_ERR_INVALID_SIZE      Serialized history exceeds the 1 MiB read buffer cap
  *       - ESP_ERR_INVALID_RESPONSE  Returned history text is not valid JSON
- *       - Others                    Error from claw_agent_session_read_history()
+ *       - Others                    Error from claw_agent_session_read_history_alloc()
  */
 esp_err_t claw_im_catalog_read_history(claw_im_catalog_handle_t handle, uint32_t session_id, size_t before, size_t limit, cJSON **out);
 

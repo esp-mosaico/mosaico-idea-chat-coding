@@ -285,7 +285,7 @@ model {
   esp.http -[calls]-> esp.lua_modules.im.catalog '目录、历史查询，统一提交聊天消息和审批回复'
   esp.lua_modules.im.catalog -[calls]-> esp.runtime.agent_host '打开所选 Session'
   esp.lua_modules.im.catalog -[event_flow]-> esp.lua_modules.im.host 'publish_input：与平台 IM 共用入口'
-  esp.lua_modules.im.catalog -[calls]-> esp.rust.cabi '读取 Session 历史'
+  esp.lua_modules.im.catalog -[calls]-> esp.rust.cabi '单次取得至多 1 MiB 的已提交消息页，解析后释放。读取不改写索引，也不占用 Session 流'
   esp.lua_modules.im.catalog -[event_flow]-> esp.http '注册的 change callback'
   esp.lua_modules.im.gateway -[calls]-> esp.lua_modules.im.local 'web / local：调用私有后端'
   esp.lua_modules.im.local -[event_flow]-> esp.http 'web 出站：outbound 回调经 Catalog 投递后向 HTTP 任务排队通知'

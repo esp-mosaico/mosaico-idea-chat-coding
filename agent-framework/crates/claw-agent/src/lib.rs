@@ -18,9 +18,9 @@ pub use claw_core::{
     IterationId, IterationLoopError, Message, OpenSessionError, PermissionLevel, ReasoningEffort,
     SessionCloseReason, SessionControl, SessionControlError, SessionCreateError,
     SessionDeleteError, SessionError, SessionEvent, SessionEventError, SessionHistory,
-    SessionHistoryError, SessionId, SessionInputError, SessionInputReceipt, SessionOperation,
-    SessionPersistence, SessionStream, SessionTurnError, ToolCall, ToolCallId, ToolOutput,
-    TurnEvent, TurnEventError, TurnId, TurnOrigin,
+    SessionHistoryError, SessionHistoryRead, SessionId, SessionInputError, SessionInputReceipt,
+    SessionOperation, SessionPersistence, SessionStream, SessionTurnError, ToolCall, ToolCallId,
+    ToolOutput, TurnEvent, TurnEventError, TurnId, TurnOrigin,
 };
 use claw_core::{AgentRuntime, AgentRuntimeBuildError};
 use claw_interface::http::StreamingHttp;
@@ -279,6 +279,14 @@ where
         session: SessionId,
     ) -> Result<SessionHistory, SessionHistoryError> {
         self.runtime.session_history(session)
+    }
+
+    /// Queue a committed history read without holding a borrow during the worker's I/O.
+    pub fn request_session_history(
+        &self,
+        session: SessionId,
+    ) -> Result<SessionHistoryRead, SessionHistoryError> {
+        self.runtime.request_session_history(session)
     }
 
     /// Delete a live conversation session.

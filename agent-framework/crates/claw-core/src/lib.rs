@@ -38,7 +38,7 @@ pub use claw_permission::PermissionLevel;
 pub use claw_tool::ToolOutput;
 pub use config::ApiPurpose;
 pub use message::Message;
-pub use runtime::{AgentRuntime, AgentRuntimeBuildError};
+pub use runtime::{AgentRuntime, AgentRuntimeBuildError, SessionHistoryRead};
 pub use session::{
     ApprovalResolverError, ContextProviderError, InputRequestId, InputRequestKind, IterationEvent,
     OpenSessionError, SessionCloseReason, SessionControl, SessionControlError, SessionCreateError,

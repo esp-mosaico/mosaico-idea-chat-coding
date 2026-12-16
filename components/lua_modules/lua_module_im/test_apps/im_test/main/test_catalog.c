@@ -206,10 +206,14 @@ TEST_CASE("catalog persists sessions, routes web input and holds failed writes u
     s_catalog.fail_submit = false;
     TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_submit(catalog, first, "hello", "client-id", "browser", UINT32_MAX));
     TEST_ASSERT_EQUAL(3, s_catalog.submits);
-    // The first history buffer is below the double's minimum, so the catalog must grow it once.
+    // A large page is fetched once. A page over budget is a terminal error.
     TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_read_history(catalog, first->session_id, 0, CATALOG_PAGE_LIMIT, &page));
-    TEST_ASSERT_EQUAL(2, atomic_load(&claw_agent_double.history_reads));
+    TEST_ASSERT_EQUAL(1, atomic_load(&claw_agent_double.history_reads));
     cJSON_Delete(page);
+    atomic_store(&claw_agent_double.history_min_bytes, SIZE_MAX);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_SIZE, claw_im_catalog_read_history(catalog, first->session_id, 0, CATALOG_PAGE_LIMIT, &page));
+    TEST_ASSERT_NULL(page);
+    TEST_ASSERT_EQUAL(2, atomic_load(&claw_agent_double.history_reads));
     // A failed durable update must keep failing reads until it is saved.
     TEST_ASSERT_EQUAL(0, rename(s_catalog.dir, s_catalog.moved));
     TEST_ASSERT_NOT_EQUAL(ESP_OK, claw_im_catalog_rename(catalog, first->id, "pending"));

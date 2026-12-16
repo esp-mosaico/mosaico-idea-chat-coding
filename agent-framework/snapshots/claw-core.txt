@@ -176,6 +176,7 @@ pub fn claw_core::AgentRuntime::link_api(&self, claw_api::types::ClawApiConfig, 
 pub fn claw_core::AgentRuntime::list_sessions(&self) -> alloc::vec::Vec<claw_core::SessionId>
 pub fn claw_core::AgentRuntime::new<Filesystem, Http, Timer, Thread, Executor>(alloc::rcs::arc::Arc<Filesystem>, alloc::rcs::arc::Arc<claw_tool::registry::ToolRegistry>, claw_persistence::SharedPersistence<Filesystem>, alloc::string::String, alloc::vec::Vec<alloc::string::String>, core::option::Option<alloc::string::String>) -> core::result::Result<Self, claw_core::AgentRuntimeBuildError> where Filesystem: claw_interface::fs::ClawFs + 'static, Http: claw_interface::http::ClawHttp + claw_interface::http::StreamingHttp + core::default::Default + 'static, Timer: claw_interface::timer::ClawTimer + core::default::Default + 'static, Thread: claw_interface::thread::ClawThread, Executor: claw_interface::executor::ClawExecutor + 'static
 pub fn claw_core::AgentRuntime::open_session(&self, claw_core::SessionId) -> core::result::Result<(claw_core::SessionControl, claw_core::SessionStream), claw_core::OpenSessionError>
+pub fn claw_core::AgentRuntime::request_session_history(&self, claw_core::SessionId) -> core::result::Result<claw_core::SessionHistoryRead, claw_core::SessionHistoryError>
 pub fn claw_core::AgentRuntime::session_history(&self, claw_core::SessionId) -> core::result::Result<claw_core::SessionHistory, claw_core::SessionHistoryError>
 pub fn claw_core::AgentRuntime::skill_registry(&self) -> alloc::rcs::arc::Arc<dyn claw_skill::registry::SkillRegistry>
 impl core::ops::drop::Drop for claw_core::AgentRuntime
@@ -231,6 +232,9 @@ pub fn claw_core::SessionControl::try_input(&self, claw_core::Message, core::opt
 pub struct claw_core::SessionHistory
 pub claw_core::SessionHistory::active: bool
 pub claw_core::SessionHistory::messages: alloc::vec::Vec<serde_json::value::Value>
+pub struct claw_core::SessionHistoryRead(_)
+impl claw_core::SessionHistoryRead
+pub fn claw_core::SessionHistoryRead::wait(self) -> core::result::Result<claw_core::SessionHistory, claw_core::SessionHistoryError>
 pub struct claw_core::SessionId(pub u32)
 impl claw_core::SessionId
 pub fn claw_core::SessionId::from_wire(&str) -> core::result::Result<Self, claw_utils::IdParseError>

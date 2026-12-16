@@ -552,6 +552,34 @@ impl<F: ClawFs> TranscriptStore<F> {
         Ok(ids.into_iter().collect())
     }
 
+    /// Read committed messages in order, without opening a writer or an active turn.
+    ///
+    /// The owner must serialize this read with commits. A stale or unreadable index
+    /// is recovered in memory from the log. Only the next writer repairs it on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TranscriptInitError::Unreadable`] on a data log read error.
+    pub fn read_committed_messages(
+        filesystem: &F,
+        transcript_id: u32,
+        dir: &str,
+    ) -> Result<Vec<Value>, TranscriptInitError> {
+        let data_path = transcript_path(dir, transcript_id, DATA_EXT);
+        let index_path = transcript_path(dir, transcript_id, INDEX_EXT);
+        let (state, _) = load_state(filesystem, &data_path, &index_path).map_err(|source| {
+            TranscriptInitError::Unreadable {
+                path: data_path,
+                source,
+            }
+        })?;
+        Ok(state
+            .groups
+            .into_iter()
+            .flat_map(|turn| turn.msgs)
+            .collect())
+    }
+
     /// Build the store for `transcript_id`, restoring its persisted contents if
     /// present (missing or unreadable files start empty).
     ///
@@ -1394,6 +1422,13 @@ mod tests {
         filesystem
             .write_atomic(&index_path, b"{not valid json")
             .unwrap();
+        // History recovers the same data but must leave repair to the writer.
+        let snapshot =
+            TranscriptStore::read_committed_messages(filesystem.as_ref(), 1, dir).unwrap();
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(snapshot[0]["content"], "persisted user");
+        assert_eq!(snapshot[1]["content"], "persisted reply");
+        assert_eq!(filesystem.read(&index_path).unwrap(), b"{not valid json");
         let rebuilt = TranscriptStore::<MemFs>::new(Arc::clone(&filesystem), 1, dir).unwrap();
         let messages: String = rebuilt
             .turns()
