@@ -14,9 +14,15 @@ import LinkToSource from '@/components/LinkToSource.astro';
 
 | 工具 | 参数 | 行为说明 |
 | --- | --- | --- |
-| `lua_exec` | `code` 或 `path`（二选一）；可选 `args`、`timeout_ms` | 同步等待返回值与 `print` 输出；异步等待期间不占用其他会话的执行器 |
+| `lua_exec` | `code` 或 `path` 恰好一个；可选 `args`、`yield_time_ms`、`timeout_ms` | 返回结果和打印输出。超过前台等待时间后返回 `running` 和 `job_id`，完成后通知原 Agent |
 | `lua_run` | `path`；可选 `args`、`timeout_ms`、`name`、`exclusive`、`replace` | 立即返回 accepted 与 `job_id`；结果与日志随后交付发起它的 Agent |
 | `lua_jobs` | `action`（`list` / `get` / `tail` / `stop`） | 查询状态、结果、日志或请求取消；`get`/`tail`/`stop` 需指定 `job_id` 或 `name`（`stop` 支持 `all=true` 按 `exclusive` 筛选，`wait_ms` 为 0–10000 ms） |
+
+`yield_time_ms` 只控制前台等待时间，固件默认 3000 毫秒，可通过 `CONFIG_CLAW_LUA_DEFAULT_YIELD_MS` 修改。设为 `0` 会一直等待脚本结束。收到 `running` 后，原任务继续执行，无需重新提交或轮询。依赖脚本结果的步骤应等实际结果到达后再执行。小智通过 `agent` 的 `ask` 操作委派时，外层负责转后台，内部 `lua_exec` 等待最终结果。
+
+`lua_jobs` 严格按传入的字段查找。`job_id` 只匹配该 ID，`name` 选择当前作用域内最近保留的同名任务。取消和等待固定使用首次选中的 ID，记录过期后不会转向同名的新任务。控制台和 `thread` 的单个字符串参数把 16 位十六进制串当作 ID。任务名称如果也符合这种格式，请使用启动时返回的实际 ID。
+
+交互式工具使用 `claw_lua_runtime_submit_tool` 提交一次并获取等待时间。调用方在自己的事件循环内等待，转后台时保留原回调及其上下文。
 
 - `name` 与 `exclusive` 最多 **31 个 UTF-8 字节**。`replace=true` 遇到活动冲突任务时会先请求取消并返回 `busy`，须等待旧任务释放后再重新提交。
 - 省略 `timeout_ms` 使用宿主默认时限，显式 `0` 表示持续运行直到取消。普通 Turn 结束不取消后台任务；会话硬取消或关闭会取消其拥有的后台任务。

@@ -27,6 +27,7 @@ CONFIG_DISPLAY_SERVICE_AREA_ROUND_X_ALIGN=4
 CONFIG_DISPLAY_SERVICE_AREA_ROUND_Y_ALIGN=2
 CONFIG_DISPLAY_SERVICE_RAW_TE_GPIO=43
 CONFIG_DISPLAY_SERVICE_YIELD_FLUSH_WAIT=y
+CONFIG_SYSTEM_UI_THEME_CHRISTMAS=y
 
 # Requires the SDK fix for XIP PSRAM / external BSS placement (c566ace1f66).
 # Keep task/ISR control objects internal; relocate supported network/application BSS.
@@ -45,9 +46,6 @@ CONFIG_MOSAICO_CPU1_PSRAM_STACKS=y
 CONFIG_APP_XIAOZHI_WAKE_WORD=y
 CONFIG_MQTT_TASK_STACK_ON_EXTERNAL_MEMORY=n
 CONFIG_AGENT_HOST_INTERNAL_WORKER=y
-
-# Keep capture, mixing, decoding and wake-word processing with the I2S DMA interrupts on CPU1.
-CONFIG_ESP_AUDIO_RENDER_MIXER_THREAD_CORE_ID=1
 
 # Keep I2S channel/controller state and its ISR dependencies in internal RAM.
 # Default-capability allocation otherwise sends these objects to PSRAM.

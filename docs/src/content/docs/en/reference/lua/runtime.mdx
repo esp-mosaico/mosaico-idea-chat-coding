@@ -14,9 +14,15 @@ Each Lua job runs in an isolated Lua 5.5 VM. The application registers modules a
 
 | Tool | Parameters | Behavior |
 | --- | --- | --- |
-| `lua_exec` | Exactly one of `code` or `path`; optional `args`, `timeout_ms` | Waits for return value and `print` output without blocking other sessions |
+| `lua_exec` | Exactly one of `code` or `path`; optional `args`, `yield_time_ms`, `timeout_ms` | Return the value and printed output or, after the foreground wait, `running` and a `job_id`. Completion goes to the originating Agent |
 | `lua_run` | `path`; optional `args`, `timeout_ms`, `name`, `exclusive`, `replace` | Returns accepted + `job_id` immediately; delivers completion back to the calling Agent |
 | `lua_jobs` | `action` (`list` / `get` / `tail` / `stop`) | Lists, inspects, tails logs, or cancels jobs; `get`/`tail`/`stop` require `job_id` or `name` (`stop` also accepts `all=true` with `exclusive` filter and `wait_ms` 0–10000 ms) |
+
+`yield_time_ms` controls the foreground wait. The firmware default is 3000 ms, configurable with `CONFIG_CLAW_LUA_DEFAULT_YIELD_MS`. Set it to `0` to wait for completion. A `running` receipt keeps the same job alive. Do not resubmit or poll. Wait for the actual result before taking dependent actions. When Xiaozhi calls `agent` with `action="ask"`, the outer call handles background execution and the inner `lua_exec` waits for completion.
+
+`lua_jobs` uses the field you supply. `job_id` matches only that ID. `name` selects the newest retained job with that name in your scope. Cancellation and waiting stay with the original ID even if a new job reuses the name. The console and `thread` treat a string of 16 hex digits as an ID. For a name in that format, use the actual job ID returned at startup.
+
+Interactive tools use `claw_lua_runtime_submit_tool` to submit once and resolve the wait interval. Callers wait in their event loop and retain the callback and its context when returning a background receipt.
 
 - `name` and `exclusive` are capped at **31 UTF-8 bytes**. With `replace=true`, conflicting active jobs are signalled to stop and the submission returns `busy` until old resources finish releasing.
 - Omitting `timeout_ms` uses the host default; `0` runs until cancelled. Normal turn completion leaves background jobs running; hard session cancellation or closure cancels owned background work.

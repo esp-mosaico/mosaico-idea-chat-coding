@@ -223,6 +223,19 @@ TEST_CASE("app commands follow manifest allowlists and reply to the sender", "[a
                                                                        "{}", NULL));
 }
 
+TEST_CASE("repeated Launcher selections reuse the App until it exits", "[app]")
+{
+    claw_lua_job_id_t initial, repeated, reopened;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(s_fixture.apps, APP_TEST_UI_APP, &s_launch, initial));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(s_fixture.apps, APP_TEST_UI_APP, &s_launch, repeated));
+    TEST_ASSERT_EQUAL_STRING(initial, repeated);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_cancel(s_fixture.runtime, initial, &s_launch));
+    assert_job_status(initial, CLAW_LUA_JOB_STOPPED);
+
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(s_fixture.apps, APP_TEST_UI_APP, &s_launch, reopened));
+    TEST_ASSERT_NOT_EQUAL(0, strcmp(initial, reopened));
+}
+
 TEST_CASE("app commands are bounded per instance and settle when it ends", "[app][ipc]")
 {
     const claw_app_command_source_t source = {.host = &s_native, .rule = APP_TEST_RULE};

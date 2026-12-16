@@ -62,7 +62,7 @@ The composition root in <LinkToSource relativePath="application/edge_agent/main/
 ## Filesystem Layout & Flash Partitions
 
 <FileTree>
-- DATA (Writable Flash storage or SD card root via claw_paths / storage.get_root_dir)
+- DATA (Writable board storage or SD card root via claw_paths / storage.get_root_dir)
   - agent/
     - sessions/ Persistent session state
     - transcript/ Conversation transcripts
@@ -82,3 +82,7 @@ The composition root in <LinkToSource relativePath="application/edge_agent/main/
 </FileTree>
 
 The standard 16 MiB Flash layout provides two **5184 KiB** OTA app slots, **2856 KiB** read-only `SYSTEM`, and **2944 KiB** writable `DATA`. For partition migrations and backups, see [Upgrade & Backup](@lang/guides/upgrade-and-backup).
+
+SYSTEM mounts at `/system` and contains built-in libraries, generated Skill documentation, baked Apps/Skills, board data overlays, and recovery seeds. On ESP-Mosaico, SYSTEM is read-only LittleFS and DATA is on external SPI NAND. Other boards use FATFS on flash or a selected SD card for DATA. Use `claw_paths` in C and `storage.get_root_dir()` in Lua.
+
+When the application supports formatting, `storage.format_data()` is available: **it erases every DATA file; Wi-Fi, LLM, IM credentials and other settings in NVS are kept**. It schedules a restart after 500 ms that cannot be cancelled and records a one-shot format request. On the next boot ESP-Mosaico replaces the Claw DATA directory on the shared NAND LittleFS volume. Other boards format their active SD card or the flash `storage` partition. The defaults from `/system/.recovery` are restored before services start. It returns `busy` without recording anything while a restart is pending, and `format_failed`, cancelling the restart, when the request cannot be stored. Agent calls need the user's approval; see [Lua runtime](@lang/reference/lua/runtime).

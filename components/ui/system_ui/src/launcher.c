@@ -584,9 +584,14 @@ static esp_err_t system_ui_launcher_create_app_card(lv_obj_t *tile,
     lv_obj_set_pos(card, cell_x, cell_y);
     lv_obj_set_size(card, grid->cell_w, grid->tile_h);
     lv_obj_set_style_bg_opa(card, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(card, system_ui_color(SYSTEM_UI_COLOR_TEXT), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(card, LV_OPA_20, LV_STATE_PRESSED);
     lv_obj_set_style_border_width(card, 0, 0);
     lv_obj_set_style_pad_all(card, 0, 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    ESP_RETURN_ON_FALSE(lv_obj_add_event_cb(card, system_ui_launcher_app_event_cb, LV_EVENT_CLICKED, app) != NULL,
+                        ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "register launcher card click failed");
+    system_ui_add_click_feedback(card);
 
     /* Decode lazily with the exact side selected by the current parent grid. */
     if (app->icon_path[0]) {
@@ -620,7 +625,8 @@ static esp_err_t system_ui_launcher_create_app_card(lv_obj_t *tile,
     lv_obj_clear_flag(icon_box, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(icon_box, LV_OBJ_FLAG_CLICKABLE);
     system_ui_add_click_feedback(icon_box);
-    lv_obj_add_event_cb(icon_box, system_ui_launcher_app_event_cb, LV_EVENT_CLICKED, app);
+    ESP_RETURN_ON_FALSE(lv_obj_add_event_cb(icon_box, system_ui_launcher_app_event_cb, LV_EVENT_CLICKED, app) != NULL,
+                        ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "register launcher icon click failed");
 
     if (icon) {
         lv_obj_t *image = lv_image_create(icon_box);

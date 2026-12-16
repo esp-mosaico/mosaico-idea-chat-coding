@@ -10,10 +10,11 @@
 | `app.remove(id)` | Remove a runtime package. Each removal through `lua_exec` requires user confirmation. |
 | `app.install_staged(id)` | Install the current job's staged package and return its revision. |
 | `app.staged_revision()` | Return the current job's staged package revision. |
-| `app.list()` | Return installed App registry entries (`app_id`, `display_name`, `manage_mode`, `directory`, `entry`, `run_mode`, `visible`, `running`). |
+| `app.list()` | Return installed App registry entries (`app_id`, `display_name`, `manage_mode`, `directory`, `entry`, `run_mode`, `allow_voice`, `visible`, `running`). |
 | `app.start(id, opts?)` | Launch an installed App with the desktop Launcher lifecycle; return `{app_id, job_id, status="accepted"}` or `nil, err`. |
 | `app.stop(id?)` | Stop a running desktop App (`id`, or the active foreground App when omitted); return `{app_id, status="stopping"}` or `nil, err`. |
 | `app.status(job_id)` | Return a desktop App job's status and terminal result/error snapshot (`job_id` from `app.start`), or `nil, err`. |
+| `app.ready()` | Signal that the App root is ready to receive commands. |
 | `app.revision(id)` | Return a package's published revision. |
 | `app.send_command(target_id, command, payload?, opts?)` | Send a command and return an admission receipt. |
 | `app.receive_command()` | Take the next command from the running App's inbox. |

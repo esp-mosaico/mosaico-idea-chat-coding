@@ -26,10 +26,10 @@ static void launcher_select(const system_ui_launcher_item_t *selection, void *ct
         return;
     }
     claw_lua_job_id_t id;
-    esp_err_t err = claw_app_service_start(apps, selection->id, NULL, true, claw_app_service_desktop_context(), id);
+    esp_err_t err = claw_app_service_open_from_launcher(apps, selection->id, claw_app_service_desktop_context(), id);
     app_runtime_release(ctx);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "launcher submission failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "launcher submission failed: app=%s err=%s", selection->id, esp_err_to_name(err));
     } else {
         ESP_LOGI(TAG, "launcher accepted job=%s app=%s", id, selection->id);
     }

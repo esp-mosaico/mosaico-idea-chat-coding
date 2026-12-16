@@ -143,6 +143,28 @@ esp_err_t claw_app_service_status(claw_app_service_handle_t handle, const char *
                                   const claw_execution_context_t *context, char **out_json);
 
 /**
+ * @brief Open an installed App from the Launcher using its manifest arguments
+ *        Repeated selections of the same Launcher-owned App return its existing job.
+ *        Another foreground App is replaced after its cleanup completes.
+ *
+ * @param[in]  handle   App service handle
+ * @param[in]  app_id   Valid App identifier
+ * @param[in]  context  Trusted Launcher identity. The App runs beyond the caller deadline
+ * @param[out] out_id   Existing or newly submitted Lua job identifier
+ *
+ * @return
+ *       - ESP_OK               On success
+ *       - ESP_ERR_INVALID_ARG  handle, app_id, context, or out_id is invalid
+ *       - ESP_ERR_NOT_FOUND    app_id is not registered
+ *       - ESP_ERR_TIMEOUT      Timed out acquiring the service lock
+ *       - ESP_ERR_NO_MEM       Out of memory
+ *       - CLAW_LUA_ERR_BUSY    App or foreground display slot is still occupied
+ *       - Others               Error from app_registry_foreach() or claw_lua_ipc_submit()
+ */
+esp_err_t claw_app_service_open_from_launcher(claw_app_service_handle_t handle, const char *app_id,
+                                              const claw_execution_context_t *context, claw_lua_job_id_t out_id);
+
+/**
  * @brief Visit foreground and background Apps that allow voice access
  * @param[in] handle  App service
  * @param[in] visit   Visitor invoked under the registry lock with a borrowed entry
