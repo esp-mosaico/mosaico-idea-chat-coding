@@ -5,7 +5,7 @@ views {
   dynamic view lifecycle {
     variant sequence
     title '细节 · 应用停止与释放'
-    description '展示消息子系统的关停阶段，UI、时间同步、MCP 与 CLI 入口也须先停或排空。任何阶段超时都保留 owner，不继续删除依赖；Rust 保持运行直到 host 回执与流排空。'
+    description '先关闭接纳，等待启动租约和借用租约归还，再停止 CLI、UI、时间同步、MCP 和消息服务。启动中收到关停请求时禁止重新开放接纳。超时保留依赖供重试。Rust 运行至 host 回执与流排空。'
     order 33
 
     esp.main.lifecycle -> esp.lua_modules.scheduler.service '停止到期发布'

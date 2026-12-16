@@ -15,9 +15,11 @@ typedef struct claw_xiaozhi_service *claw_xiaozhi_handle_t;
 
 #define CLAW_XIAOZHI_TITLE_BYTES 97
 
-/** A transport delivers ordered progress and exactly one terminal notification. */
+/** A transport may signal admission once, then delivers progress and one terminal notification.
+ *  The admission callback runs on the Agent worker and must not wait or perform I/O. */
 typedef enum {
-    CLAW_VOICE_PROGRESS, CLAW_VOICE_DONE, CLAW_VOICE_FAILED, CLAW_VOICE_BUSY, CLAW_VOICE_TIMEOUT, CLAW_VOICE_CANCELLED, CLAW_VOICE_UNKNOWN
+    CLAW_VOICE_PROGRESS, CLAW_VOICE_DONE, CLAW_VOICE_FAILED, CLAW_VOICE_BUSY, CLAW_VOICE_TIMEOUT, CLAW_VOICE_CANCELLED,
+    CLAW_VOICE_UNKNOWN, CLAW_VOICE_ADMITTED
 } claw_voice_outcome_t;
 
 typedef struct {

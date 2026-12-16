@@ -178,7 +178,7 @@ model {
           metadata { source 'components/lua_modules/lua_module_xiaozhi/src/lua_module_xiaozhi.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_chat.c' }
         }
         service = native_service 'Xiaozhi voice' {
-          description '负责语音交互、MCP 工具发现、重复请求识别和回执播报。MCP 提供 agent 和 apps，无需桌面。应用、会话和任务控制通过 Router 请求。agent 的 ask 操作由 IM 通道经 Router 委派给 Claw Agent。保留最近 20 轮字幕和 4 条 Agent 任务回执。后台任务完成后 60 秒内可在原对话中提示回查。'
+          description '负责语音交互、MCP 工具发现、重复请求识别和回执播报。MCP 提供 agent 和 apps，无需桌面。应用、会话和任务控制通过 Router 请求。agent 的 ask 操作由 IM 通道经 Router 委派给 Claw Agent。前台等待 3 秒，未确认接纳时返回 pending 和任务编号，接纳后 running 带会话编号。保留最近 20 轮字幕和 4 条 Agent 任务回执。后台任务完成后 60 秒内可在原对话中提示回查。'
           metadata { source 'components/lua_modules/lua_module_xiaozhi/src/claw_xiaozhi_service.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_wake.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_catalog.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tasks.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tools.c' }
         }
       }

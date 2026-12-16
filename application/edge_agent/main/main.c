@@ -422,8 +422,9 @@ void app_main(void)
     }
 
     esp_err_t runtime_err = app_runtime_start(s_runtime);
-    ESP_ERROR_CHECK(app_config_set_runtime_ready(s_settings, runtime_err == ESP_OK));
     if (runtime_err != ESP_OK) {
+        // Configuration and diagnostics must still work if even cleanup could not start.
+        ESP_ERROR_CHECK(app_config_set_runtime_ready(s_settings, false));
         ESP_LOGE(TAG, "Runtime unavailable (%s); retaining configuration/diagnostic server", esp_err_to_name(runtime_err));
     }
 #if CONFIG_CLAW_IM_LOCAL

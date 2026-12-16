@@ -24,12 +24,15 @@ struct xz_task {
     SemaphoreHandle_t stopped;
     int64_t completed_us;
     bool active, hint_pending;
+    // Published once by the Agent worker. The voice mutex protects all later updates.
+    atomic_uint admitted_session;
+    char admitted_title[CLAW_XIAOZHI_TITLE_BYTES];
     xz_task_result_t result;
 };
 
 const char *xz_task_phase_name(xz_task_phase_t phase)
 {
-    static const char *const names[] = {"running", "cancelling", "done", "failed", "timeout", "cancelled", "busy", "unknown"};
+    static const char *const names[] = {"pending", "running", "cancelling", "done", "failed", "timeout", "cancelled", "busy", "unknown"};
     return names[phase];
 }
 
@@ -70,13 +73,39 @@ static TickType_t remaining(int64_t deadline)
     return us > 0 ? pdMS_TO_TICKS((us + 999) / 1000) : 0;
 }
 
+// Caller holds the voice mutex. A late admission cannot undo cancellation or
+// overwrite the channel worker's final title, error or approval request.
+static void observe_admission_locked(xz_task_t job)
+{
+    xz_task_result_t *result = &job->result;
+    if (result->phase >= XZ_TASK_DONE || result->claw_session_id) {
+        return;
+    }
+    uint32_t id = atomic_load_explicit(&job->admitted_session, memory_order_acquire);
+    if (id) {
+        result->claw_session_id = id;
+        strlcpy(result->title, job->admitted_title, sizeof(result->title));
+        if (result->phase == XZ_TASK_PENDING) {
+            result->phase = XZ_TASK_RUNNING;
+        }
+    }
+}
+
 static void agent_update(void *ctx, const claw_voice_update_t *update)
 {
     xz_task_t job = ctx;
+    if (update->outcome == CLAW_VOICE_ADMITTED) {
+        strlcpy(job->admitted_title, update->title ? update->title : "", sizeof(job->admitted_title));
+        atomic_store_explicit(&job->admitted_session, update->session_id, memory_order_release);
+        return;
+    }
     claw_xiaozhi_handle_t s = job->owner;
     xSemaphoreTake(s->mutex, portMAX_DELAY);
     xz_task_result_t *result = &job->result;
     result->claw_session_id = update->session_id;
+    if (result->phase == XZ_TASK_PENDING && update->session_id) {
+        result->phase = XZ_TASK_RUNNING;
+    }
     result->request_id = update->request_id;
     if (update->session_error) {
         result->session_error = update->session_error;
@@ -134,6 +163,8 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, const char *session,
         return ESP_ERR_NO_MEM;
     }
     j->owner = s;
+    atomic_init(&j->admitted_session, 0);
+    j->result.phase = XZ_TASK_PENDING;
     j->result.id = s->last_task_id + 1;
     j->active = true;
     strlcpy(j->rpc_session, session, sizeof(j->rpc_session));
@@ -175,7 +206,7 @@ esp_err_t xz_task_submit(claw_xiaozhi_handle_t s, const char *session,
 void xz_tasks_cancel_locked(claw_xiaozhi_handle_t s)
 {
     xz_task_t job = s->jobs[0];
-    if (job && job->result.phase == XZ_TASK_RUNNING) {
+    if (job && (job->result.phase == XZ_TASK_PENDING || job->result.phase == XZ_TASK_RUNNING)) {
         s->channel.cancel(s->channel.ctx, job->result.id);
         job->result.phase = XZ_TASK_CANCELLING;
     }
@@ -207,6 +238,7 @@ esp_err_t xz_task_get(claw_xiaozhi_handle_t s, uint32_t id, bool cancel, xz_task
     for (size_t i = 0; i < XZ_TASK_HISTORY && s->jobs[i]; ++i) {
         xz_task_t j = s->jobs[i];
         if (!id || id == j->result.id) {
+            observe_admission_locked(j);
             if (cancel && j->active) {
                 xz_tasks_cancel_locked(s);
             }
@@ -265,6 +297,7 @@ const xz_task_result_t *xz_task_background_locked(claw_xiaozhi_handle_t s)
 {
     for (size_t i = 0; i < XZ_TASK_HISTORY && s->jobs[i]; ++i) {
         if (s->jobs[i]->result.detached) {
+            observe_admission_locked(s->jobs[i]);
             return &s->jobs[i]->result;
         }
     }
