@@ -112,6 +112,8 @@ esp_err_t claw_xiaozhi_status(claw_xiaozhi_handle_t service, claw_xiaozhi_status
 esp_err_t claw_xiaozhi_try_open(claw_xiaozhi_handle_t service, uint32_t *generation, bool *owned);
 /** Request shutdown of this generation only. ESP_ERR_INVALID_STATE means it was replaced. */
 esp_err_t claw_xiaozhi_try_end(claw_xiaozhi_handle_t service, uint32_t generation);
+/** Read current status and conversation flags without joining a session or reading any turns. */
+esp_err_t claw_xiaozhi_try_peek(claw_xiaozhi_handle_t service, claw_xiaozhi_update_t *out);
 /** Poll from revision zero, then pass back the last revision. Each buffer needs room for "…" and NUL. */
 esp_err_t claw_xiaozhi_try_read(claw_xiaozhi_handle_t service, uint32_t generation, uint32_t after,
                                 claw_xiaozhi_update_t *out, const claw_xiaozhi_text_t *text);

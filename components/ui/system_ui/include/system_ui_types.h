@@ -118,7 +118,7 @@ typedef struct {
 /**
  * @brief Optional service controls for the system voice panel
  *
- * @note All three callbacks run under the display lock. Never wait or call LVGL.
+ * @note All callbacks run under the display lock. Never wait or call LVGL.
  *       Return ESP_ERR_NOT_FINISHED to retry. Read and end must reject a replaced
  *       generation with ESP_ERR_INVALID_STATE. Keep user_ctx alive until UI quiescence.
  */
@@ -127,6 +127,7 @@ typedef struct {
     esp_err_t (*read)(void *ctx, uint32_t generation, system_ui_voice_snapshot_t *inout); /*!< Advance by at most one turn revision */
     esp_err_t (*end)(void *ctx, uint32_t generation); /*!< Request shutdown of only the displayed conversation */
     void *user_ctx;                                    /*!< Borrowed provider context */
+    esp_err_t (*peek)(void *ctx, system_ui_voice_phase_t *phase); /*!< Optional Home status without opening a session. Report ENDED when idle. */
 } system_ui_voice_config_t;
 
 /** @brief Language of built-in labels, independent of speech and App content */

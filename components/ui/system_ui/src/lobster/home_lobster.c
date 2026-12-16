@@ -20,6 +20,7 @@
 #define HOME_LOBSTER_FRAME_MS 50
 #define HOME_LOBSTER_IDLE_MS 100
 #define HOME_LOBSTER_STATUS_MS 500
+#define HOME_VOICE_STATUS_MS 150
 #define HOME_LOBSTER_MAX_FRAME_MS 250
 #define HOME_LOBSTER_IDLE_BUDGET_PCT 20
 #define HOME_LOBSTER_ACTIVE_BUDGET_PCT 40
@@ -50,6 +51,7 @@ struct system_ui_home_lobster_t {
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
     lv_obj_t *decor;
     lv_obj_t *dot;
+    uint32_t voice_poll_tick;
 #endif
     int32_t network_qr_side;
     char wifi_qr_payload[HOME_LOBSTER_WIFI_QR_CAPACITY];
@@ -278,21 +280,21 @@ static const char *activity_caption(lobster_caption_t state)
     bool wish = system_ui_wish_mode();
     switch (state) {
     case LOBSTER_CAPTION_IDLE:
-        return wish ? system_ui_caption("等你许愿", "Ready for a wish") : system_ui_caption("空闲中", "Agent idle");
+        return wish ? system_ui_caption("小虾就位", "Claw is ready") : system_ui_caption("空闲中", "Agent idle");
     case LOBSTER_CAPTION_WORKING:
-        return wish ? system_ui_caption("正在实现愿望", "Working on it") : system_ui_caption("处理中", "Agent working");
+        return wish ? system_ui_caption("努力中…", "Working on it") : system_ui_caption("处理中", "Agent working");
     case LOBSTER_CAPTION_WAITING:
-        return system_ui_caption("等待确认", "Approval needed");
+        return wish ? system_ui_caption("等你确认", "Your call") : system_ui_caption("等待确认", "Approval needed");
     case LOBSTER_CAPTION_SUCCEEDED:
-        return wish ? system_ui_caption("愿望已实现", "Wish granted") : system_ui_caption("已完成", "Agent finished");
+        return wish ? system_ui_caption("搞定啦！", "All done!") : system_ui_caption("已完成", "Agent finished");
     case LOBSTER_CAPTION_FAILED:
-        return system_ui_caption("执行失败", "Agent failed");
+        return wish ? system_ui_caption("没搞定…", "Couldn't do it") : system_ui_caption("执行失败", "Agent failed");
     case LOBSTER_CAPTION_CANCELLED:
         return system_ui_caption("已取消", "Agent cancelled");
     case LOBSTER_CAPTION_INTERRUPTED:
-        return system_ui_caption("已中断", "Agent interrupted");
+        return wish ? system_ui_caption("被打断啦", "Interrupted") : system_ui_caption("已中断", "Agent interrupted");
     default:
-        return system_ui_caption("准备中", "Agent not ready");
+        return wish ? system_ui_caption("准备中…", "Getting ready…") : system_ui_caption("准备中", "Agent not ready");
     }
 }
 
@@ -486,6 +488,12 @@ static void render_frame(lv_timer_t *timer)
         return;
     }
 
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (!view->playback.visible || lv_tick_elaps(view->voice_poll_tick) >= HOME_VOICE_STATUS_MS) {
+        view->voice_poll_tick = lv_tick_get();
+        system_ui_voice_refresh_shortcut_locked();
+    }
+#endif
     system_ui_agent_activity_t activity;
     esp_err_t err = s_ui.get_agent_activity(&activity, s_ui.agent_activity_ctx);
     // The snapshot can contain a just-finished turn, so sample the clock after the read.

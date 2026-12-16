@@ -237,10 +237,11 @@ static uint32_t wait_state(claw_xiaozhi_handle_t s, const char *state, bool arme
 {
     int64_t deadline = esp_timer_get_time() + 5 * 1000 * 1000;
     for (;;) {
-        claw_xiaozhi_status_t status;
-        assert(claw_xiaozhi_status(s, &status) == ESP_OK);
-        if (!strcmp(status.state, state) && status.wake_active == armed) {
-            return status.generation;
+        claw_xiaozhi_update_t view;
+        esp_err_t err = claw_xiaozhi_try_peek(s, &view);
+        assert(err == ESP_OK || err == ESP_ERR_NOT_FINISHED);
+        if (err == ESP_OK && !strcmp(view.status.state, state) && view.status.wake_active == armed) {
+            return view.status.generation;
         }
         assert(esp_timer_get_time() < deadline);
         vTaskDelay(pdMS_TO_TICKS(5));

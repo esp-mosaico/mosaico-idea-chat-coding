@@ -98,7 +98,26 @@ static const char *shortcut_caption(int32_t width)
 {
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
     if (width == CHRISTMAS_VOICE_WIDTH) {
-        return caption("许个愿吧", "Make a wish");
+        switch (s_ui.voice_shortcut_phase) {
+        case SYSTEM_UI_VOICE_CONNECTING:
+            return caption("正在连接…", "Connecting…");
+        case SYSTEM_UI_VOICE_PAIRING:
+            return caption("绑定小智", "Pair device");
+        case SYSTEM_UI_VOICE_LISTENING:
+            return caption("我在听", "Listening");
+        case SYSTEM_UI_VOICE_WAITING:
+        case SYSTEM_UI_VOICE_TOOL:
+            return caption("想一想…", "Thinking…");
+        case SYSTEM_UI_VOICE_SPEAKING:
+            return caption("正在说话", "Speaking");
+        case SYSTEM_UI_VOICE_STOPPING:
+            return caption("结束中…", "Ending…");
+        case SYSTEM_UI_VOICE_BINDING_FAILED:
+        case SYSTEM_UI_VOICE_FAILED:
+            return caption("重新连接", "Reconnect");
+        default:
+            return caption("许个愿吧", "Make a wish");
+        }
     }
 #endif
     return width >= 80 ? caption("小智", "AI") : "AI";
@@ -157,6 +176,29 @@ static bool update_text(lv_obj_t *obj, const char *value)
     return true;
 }
 
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+void system_ui_voice_refresh_shortcut_locked(void)
+{
+    lv_obj_t *name = s_ui.voice_shortcut_label;
+    if (!name || !s_ui.voice.peek || !system_ui_wish_mode()) {
+        return;
+    }
+    system_ui_voice_phase_t phase;
+    esp_err_t err = s_ui.voice.peek(s_ui.voice.user_ctx, &phase);
+    if (err == ESP_ERR_NOT_FINISHED) {
+        return;
+    }
+    if (err != ESP_OK) {
+        phase = SYSTEM_UI_VOICE_ENDED;
+    }
+    if (phase != s_ui.voice_shortcut_phase) {
+        s_ui.voice_shortcut_phase = phase;
+        update_text(name, shortcut_caption(CHRISTMAS_VOICE_WIDTH));
+        lv_obj_invalidate(lv_obj_get_parent(name));
+    }
+}
+#endif
+
 static void pressed(lv_event_t *event)
 {
     bool toggle = lv_event_get_user_data(event) != NULL;
@@ -181,10 +223,13 @@ esp_err_t system_ui_voice_shortcut_locked(int32_t x, int32_t y, int32_t w, int32
         return ESP_ERR_NO_MEM;
     }
     s_ui.voice_shortcut_label = name;
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    s_ui.voice_shortcut_phase = SYSTEM_UI_VOICE_ENDED;
+#endif
     lv_label_set_text(name, shortcut_caption(w));
     lv_obj_center(name);
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-    if (w == CHRISTMAS_VOICE_WIDTH && lv_obj_add_event_cb(button, system_ui_christmas_microphone,
+    if (w == CHRISTMAS_VOICE_WIDTH && lv_obj_add_event_cb(button, system_ui_christmas_voice_icon,
                                                           LV_EVENT_DRAW_MAIN, name)) {
         lv_obj_set_width(name, LV_SIZE_CONTENT);
         lv_obj_set_style_pad_left(name, CHRISTMAS_MIC_INSET, 0);
