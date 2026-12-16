@@ -631,6 +631,37 @@ static esp_err_t reserve_reply(claw_app_service_handle_t h, const claw_app_comma
     return ESP_OK;
 }
 
+// A NULL buffer measures the packet. The inbox uses the fixed prefix for receipt
+// lookup before decoding JSON. Only the encoder needs a trailing NUL for the JSON.
+static esp_err_t encode_command(char *packet, const char *command, const char *payload,
+                                const char *reply_id, size_t *packet_bytes)
+{
+    const size_t prefix = CLAW_APP_COMMAND_ID_SIZE;
+    const size_t capacity = CLAW_APP_COMMAND_BYTES - prefix + 1;
+    int bytes = snprintf(packet ? packet + prefix : NULL, packet ? capacity : 0,
+                         "{\"command\":\"%s\",\"payload\":%s%s%s%s}", command, payload,
+                         reply_id ? ",\"command_id\":\"" : "", reply_id ? reply_id : "", reply_id ? "\"" : "");
+    if (bytes < 0 || (size_t)bytes >= capacity) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (packet) {
+        memset(packet, 0, prefix);
+        if (reply_id) {
+            memcpy(packet, reply_id, prefix);
+        }
+        *packet_bytes = prefix + (size_t)bytes;
+    }
+    return ESP_OK;
+}
+
+esp_err_t app_command_check_with_reply(const char *command, const char *payload)
+{
+    claw_app_command_id_t id;
+    memset(id, '0', sizeof(id) - 1);
+    id[sizeof(id) - 1] = '\0';
+    return encode_command(NULL, command, payload, id, NULL);
+}
+
 static esp_err_t send_command(claw_app_service_handle_t h, const claw_app_command_source_t *source,
                               const char *id, const char *command, const char *payload, claw_app_command_id_t reply_id,
                               const char *voice_job, SemaphoreHandle_t waiter)
@@ -674,19 +705,10 @@ static esp_err_t send_command(claw_app_service_handle_t h, const claw_app_comman
     }
     if (err == ESP_OK) {
         // Identifiers are validated ASCII. Payload is one encoded value from a trusted binding.
-        memset(h->outgoing, 0, CLAW_APP_COMMAND_ID_SIZE);
-        if (r) {
-            memcpy(h->outgoing, r->id, sizeof(r->id));
-        }
-        size_t capacity = sizeof(h->outgoing) - CLAW_APP_COMMAND_ID_SIZE;
-        int bytes = snprintf(h->outgoing + CLAW_APP_COMMAND_ID_SIZE, capacity,
-                             "{\"command\":\"%s\",\"payload\":%s%s%s%s}", command, payload,
-                             r ? ",\"command_id\":\"" : "", r ? r->id : "", r ? "\"" : "");
-        if (bytes < 0 || (size_t)bytes >= capacity) {
-            err = ESP_ERR_INVALID_SIZE;
-        } else {
-            err = claw_lua_ipc_send_typed(target->endpoint, &command_type, h->outgoing,
-                                          CLAW_APP_COMMAND_ID_SIZE + (size_t)bytes);
+        size_t bytes;
+        err = encode_command(h->outgoing, command, payload, r ? r->id : NULL, &bytes);
+        if (err == ESP_OK) {
+            err = claw_lua_ipc_send_typed(target->endpoint, &command_type, h->outgoing, bytes);
         }
     }
     if (r) {

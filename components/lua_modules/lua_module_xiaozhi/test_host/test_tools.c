@@ -759,7 +759,8 @@ static void apps_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_t s
     assert(file && fputs("{\"schema_version\":1,\"id\":\"player\",\"entry\":\"main.lua\",\"commands\":{"
                          "\"private\":{\"apps\":[\"game\"]},\"pause\":{\"allow_voice\":true},"
                          "\"set\":{\"description\":\"Set volume\",\"allow_voice\":true,\"auto_start\":true,"
-                         "\"apps\":[\"game\"],\"parameters\":{\"volume\":{\"type\":\"integer\",\"required\":true}}}}}", file) >= 0 && !fclose(file));
+                         "\"apps\":[\"game\"],\"parameters\":{\"note\":{\"type\":\"string\"},"
+                         "\"volume\":{\"type\":\"integer\",\"required\":true}}}}}", file) >= 0 && !fclose(file));
     assert(app_registry_reload() == ESP_OK);
     assert(claw_xiaozhi_start_conversation(s) == ESP_OK && xz_tools_open(s, &t) == ESP_OK);
     assert(!claw_xiaozhi_note_app_opened(s, 1, "stale"));
@@ -781,8 +782,26 @@ static void apps_flow(claw_lua_runtime_handle_t runtime, claw_xiaozhi_handle_t s
     assert(cJSON_IsTrue(member(member(call(t, net, 3, name, "{\"action\":\"invoke\",\"app_id\":\"player\",\"command\":\"pause\"}"), "result"), "isError")));
     assert(member(call(t, net, 4, name, "{\"action\":\"invoke\",\"app_id\":\"player\",\"command\":\"set\"}"), "error"));
     assert(strstr(answer(call(t, net, 5, name, status)), "stopped"));
+    // A packet that is one byte over the inbox budget must not start the player.
+    // The largest valid packet should still produce exactly one business reply on replay.
+    const char envelope[] = "{\"command\":\"set\",\"payload\":{\"volume\":50,\"note\":\"\"},\"command_id\":\"\"}";
+    int padding = CLAW_APP_COMMAND_BYTES - CLAW_APP_COMMAND_ID_SIZE - (sizeof(envelope) - 1)
+                  - (CLAW_APP_COMMAND_ID_SIZE - 1);
+    char request[CLAW_APP_COMMAND_BYTES + 128];
+    const char *format = "{\"action\":\"invoke\",\"app_id\":\"player\",\"command\":\"set\","
+                         "\"payload\":{\"volume\":50,\"note\":\"%0*d\"}}";
+    int size = snprintf(request, sizeof(request), format, padding + 1, 0);
+    assert(size > 0 && (size_t)size < sizeof(request));
+    unsigned opens = ((apps_host_t *)s->apps_ctx)->opens;
+    const cJSON *rejected = member(call(t, net, 500, name, request), "result");
+    assert(cJSON_IsTrue(member(rejected, "isError")));
+    assert(strstr(xz_string(cJSON_GetArrayItem(member(rejected, "content"), 0), "text"), "payload_too_large"));
+    assert(((apps_host_t *)s->apps_ctx)->opens == opens);
+    assert(strstr(answer(call(t, net, 501, name, status)), "stopped"));
+    size = snprintf(request, sizeof(request), format, padding, 0);
+    assert(size > 0 && (size_t)size < sizeof(request));
     for (int retry = 0; retry < 2; ++retry) {
-        body = cJSON_Parse(answer(call(t, net, 6, name, set)));
+        body = cJSON_Parse(answer(call(t, net, 6, name, request)));
         assert(body && member(body, "volume")->valueint == 50 && member(body, "count")->valueint == 1);
         cJSON_Delete(body);
     }

@@ -21,6 +21,8 @@ typedef struct {
     bool reused, background;
 } app_voice_launch_t;
 
+// Preflight the same IPC packet that send_command will enqueue, before starting an App.
+esp_err_t app_command_check_with_reply(const char *command, const char *payload);
 esp_err_t app_voice_validate(const cJSON *commands, const app_voice_launch_t *launch, bool *auto_start);
 esp_err_t app_voice_launch(claw_app_service_handle_t service, const char *id, app_voice_launch_t *launch,
                            claw_lua_job_id_t job);
