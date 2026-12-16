@@ -538,6 +538,7 @@ static void runtime_job_task(void *arg)
     size_t inline_limit = job->request.max_inline_result_bytes ?
                           job->request.max_inline_result_bytes : handle->config.max_inline_result_bytes;
     esp_err_t err = claw_lua_result_sink_create(handle->results, inline_limit, &job->context, &sink);
+    claw_lua_approval_t approval = {.poll = job->request.on_approval, .ctx = job->request.completion_ctx};
     claw_lua_vm_call_t *call = err == ESP_OK ? calloc(1, sizeof(*call)) : NULL;
     if (call) {
         call->runtime = handle; call->request = &job->request; call->context = &job->context;
@@ -546,7 +547,6 @@ static void runtime_job_task(void *arg)
         call->app_id = job->app_id;
         call->app_instance = job->app_instance;
         call->background = job->background;
-        claw_lua_approval_t approval = {.poll = job->request.on_approval, .ctx = job->request.completion_ctx};
         call->approval = &approval;
         call->budget = job->budget; call->log = runtime_log; call->log_ctx = job;
         call->write = claw_lua_result_write; call->write_ctx = sink;
@@ -790,24 +790,47 @@ esp_err_t claw_lua_ipc_open(lua_State *L, const char *id, claw_lua_ipc_handle_t 
     return *out ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
-static lua_job_t *runtime_find_locked(claw_lua_runtime_handle_t handle, const char *selector,
-                                      const claw_execution_context_t *context)
+static lua_job_t *runtime_find_locked(claw_lua_runtime_handle_t handle, claw_lua_job_selector_t kind,
+                                      const char *selector, const claw_execution_context_t *context)
 {
+    if (kind == CLAW_LUA_JOB_AUTO) {
+        const size_t digits = CLAW_LUA_JOB_ID_SIZE - 1;
+        bool id = strlen(selector) == digits && strspn(selector, "0123456789abcdefABCDEF") == digits;
+        kind = id ? CLAW_LUA_JOB_BY_ID : CLAW_LUA_JOB_BY_NAME;
+    }
     lua_job_t *newest = NULL;
     for (size_t i = 0; i < handle->config.max_jobs; ++i) {
         lua_job_t *job = handle->jobs[i];
         if (!job || !runtime_owned(job, context)) {
             continue;
         }
-        if (!strcmp(job->id, selector)) {
-            return job;
-        }
-        if (job->request.name && !strcmp(job->request.name, selector) &&
+        if (kind == CLAW_LUA_JOB_BY_ID) {
+            if (!strcasecmp(job->id, selector)) {
+                return job;
+            }
+        } else if (job->request.name && !strcmp(job->request.name, selector) &&
                 (!newest || job->created_us > newest->created_us)) {
             newest = job;
         }
     }
     return newest;
+}
+
+esp_err_t claw_lua_runtime_job_state(claw_lua_runtime_handle_t h, claw_lua_job_selector_t kind, const char *key,
+                                     const claw_execution_context_t *context, claw_lua_job_state_t *out)
+{
+    if (!h || !key || !*key || !out || !runtime_context_valid(context) ||
+            (kind != CLAW_LUA_JOB_BY_ID && kind != CLAW_LUA_JOB_BY_NAME && kind != CLAW_LUA_JOB_AUTO)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(h->mutex, portMAX_DELAY);
+    lua_job_t *job = runtime_find_locked(h, kind, key, context);
+    if (job) {
+        memcpy(out->job_id, job->id, sizeof(out->job_id));
+        out->status = job->status;
+    }
+    xSemaphoreGive(h->mutex);
+    return job ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
 static cJSON *runtime_job_json(const lua_job_t *job, bool result)
@@ -854,9 +877,9 @@ esp_err_t claw_lua_runtime_acquire_result(claw_lua_runtime_handle_t h, const cha
     }
     *result = NULL;
     xSemaphoreTake(h->mutex, portMAX_DELAY);
-    lua_job_t *job = runtime_find_locked(h, id, context);
+    lua_job_t *job = runtime_find_locked(h, CLAW_LUA_JOB_BY_ID, id, context);
     esp_err_t err = ESP_ERR_NOT_FOUND;
-    if (job && !strcmp(job->id, id)) {
+    if (job) {
         if (!claw_lua_job_status_terminal(job->status)) {
             err = ESP_ERR_NOT_FINISHED;
         } else {
@@ -876,15 +899,17 @@ esp_err_t claw_lua_runtime_get(claw_lua_runtime_handle_t handle, const char *sel
     }
     memset(out, 0, sizeof(*out));
     xSemaphoreTake(handle->mutex, portMAX_DELAY);
-    lua_job_t *job = runtime_find_locked(handle, selector, context);
+    lua_job_t *job = runtime_find_locked(handle, CLAW_LUA_JOB_AUTO, selector, context);
     cJSON *root = job ? runtime_job_json(job, true) : NULL;
     if (root) {
         memcpy(out->job_id, job->id, sizeof(out->job_id));
         out->status = job->status;
+    }
+    xSemaphoreGive(handle->mutex);
+    if (root) {
         out->json = cJSON_PrintUnformatted(root);
         cJSON_Delete(root);
     }
-    xSemaphoreGive(handle->mutex);
     if (!job) {
         return ESP_ERR_NOT_FOUND;
     }
@@ -893,23 +918,6 @@ esp_err_t claw_lua_runtime_get(claw_lua_runtime_handle_t handle, const char *sel
     }
     out->length = strlen(out->json);
     return ESP_OK;
-}
-
-esp_err_t claw_lua_runtime_wait(claw_lua_runtime_handle_t handle, const char *selector,
-                                const claw_execution_context_t *context, uint32_t wait_ms, claw_lua_job_snapshot_t *out)
-{
-    if (!out) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    int64_t deadline = esp_timer_get_time() + (int64_t)wait_ms * 1000;
-    for (;;) {
-        esp_err_t err = claw_lua_runtime_get(handle, selector, context, out);
-        if (err != ESP_OK || claw_lua_job_status_terminal(out->status) || esp_timer_get_time() >= deadline) {
-            return err;
-        }
-        claw_lua_runtime_snapshot_free(out);
-        vTaskDelay(pdMS_TO_TICKS(LUA_RUNTIME_POLL_MS));
-    }
 }
 
 esp_err_t claw_lua_runtime_has_active(claw_lua_runtime_handle_t h, const claw_execution_context_t *context,
@@ -1005,7 +1013,7 @@ esp_err_t claw_lua_runtime_tail(claw_lua_runtime_handle_t handle, const char *se
         return ESP_ERR_NO_MEM;
     }
     xSemaphoreTake(handle->mutex, portMAX_DELAY);
-    lua_job_t *job = runtime_find_locked(handle, selector, context);
+    lua_job_t *job = runtime_find_locked(handle, CLAW_LUA_JOB_AUTO, selector, context);
     if (!job) {
         xSemaphoreGive(handle->mutex);
         free(text);
@@ -1056,7 +1064,7 @@ esp_err_t claw_lua_runtime_cancel(claw_lua_runtime_handle_t handle, const char *
         return ESP_ERR_INVALID_ARG;
     }
     xSemaphoreTake(handle->mutex, portMAX_DELAY);
-    lua_job_t *job = runtime_find_locked(handle, selector, context);
+    lua_job_t *job = runtime_find_locked(handle, CLAW_LUA_JOB_AUTO, selector, context);
     if (job && job->active && !claw_lua_job_status_terminal(job->status)) {
         claw_lua_scope_cancel(job->scope);
         job->status = CLAW_LUA_JOB_STOPPING;

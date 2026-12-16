@@ -794,6 +794,38 @@ TEST_CASE("runtime large results outlive job eviction, stay scoped and expire", 
     free(result_path);
 }
 
+TEST_CASE("scoped job selection distinguishes names from IDs across history eviction", "[runtime]")
+{
+    claw_lua_runtime_handle_t runtime = fixture_start();
+    claw_lua_job_id_t first, second;
+    const claw_lua_request_t initial = {.code = "return 1", .name = "first"};
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_submit(runtime, &initial, &s_context, first));
+    free(wait_job(runtime, first, &s_context, CLAW_LUA_JOB_DONE));
+    const claw_lua_request_t named = {
+        .code = "while true do require('probe').block() end", .name = first, .timeout_set = true
+    };
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_submit(runtime, &named, &s_context, second));
+    claw_lua_job_state_t state;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_job_state(runtime, CLAW_LUA_JOB_BY_ID, first, &s_context, &state));
+    TEST_ASSERT_EQUAL_STRING(first, state.job_id);
+    TEST_ASSERT_EQUAL(CLAW_LUA_JOB_DONE, state.status);
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_lua_runtime_job_state(runtime, CLAW_LUA_JOB_BY_NAME, first, &s_other, &state));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_job_state(runtime, CLAW_LUA_JOB_BY_NAME, first, &s_context, &state));
+    TEST_ASSERT_EQUAL_STRING(second, state.job_id);
+
+    for (size_t i = 0; i < s_fx.config.max_jobs; ++i) {
+        free(run(runtime, &s_context, "return true", CLAW_LUA_JOB_DONE));
+    }
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_lua_runtime_cancel(runtime, first, &s_context));
+    claw_lua_job_snapshot_t snap;
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_lua_runtime_wait(runtime, first, &s_context, 1, &snap));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_job_state(runtime, CLAW_LUA_JOB_BY_NAME, first, &s_context, &state));
+    TEST_ASSERT_EQUAL_STRING(second, state.job_id);
+    TEST_ASSERT_TRUE(state.status == CLAW_LUA_JOB_QUEUED || state.status == CLAW_LUA_JOB_RUNNING);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_cancel(runtime, second, &s_context));
+    free(wait_job(runtime, second, &s_context, CLAW_LUA_JOB_STOPPED));
+}
+
 TEST_CASE("runtime reserves a router slot and bounds concurrent jobs", "[runtime]")
 {
     claw_lua_runtime_handle_t runtime = fixture_start();

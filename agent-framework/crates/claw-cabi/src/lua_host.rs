@@ -280,6 +280,46 @@ impl LuaHost {
         Ok((id_string, future))
     }
 
+    fn job_state(
+        self,
+        context: &InvocationContext,
+        kind: JobKey,
+        key: &CStr,
+    ) -> Result<JobState, c_int> {
+        let mut state = JobState::default();
+        let error = unsafe {
+            claw_lua_runtime_job_state(self.runtime, kind, key.as_ptr(), &context.ffi(), &mut state)
+        };
+        if error == ESP_OK {
+            Ok(state)
+        } else {
+            Err(error)
+        }
+    }
+
+    pub(crate) fn resolve_job(
+        self,
+        context: &InvocationContext,
+        selector: (JobKey, CString),
+    ) -> ToolResult<CString> {
+        let (kind, key) = selector;
+        let state = self
+            .job_state(context, kind, &key)
+            .map_err(|err| native_error("resolve Lua job", err))?;
+        let bytes = state.job_id.map(|byte| byte as u8);
+        CStr::from_bytes_with_nul(&bytes)
+            .map(CStr::to_owned)
+            .map_err(|_| native_error("invalid Lua job id", 0x102))
+    }
+
+    pub(crate) fn terminal(self, context: &InvocationContext, id: &CStr) -> ToolResult<bool> {
+        match self.job_state(context, JobKey::Id, id) {
+            Ok(state) => Ok(unsafe { claw_lua_job_status_terminal(state.status) }),
+            Err(ESP_ERR_NOT_FOUND) => Ok(true), // Retained records may expire after cleanup.
+            Err(err) => Err(native_error("poll Lua job", err)),
+        }
+    }
+
     pub(crate) fn snapshot(
         self,
         selector: &CStr,

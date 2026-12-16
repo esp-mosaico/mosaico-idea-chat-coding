@@ -8,7 +8,36 @@
 #include <limits.h>
 #include <stdlib.h>
 #include "esp_timer.h"
+#include "freertos/task.h"
 #include "lauxlib.h"
+
+#define JOB_WAIT_POLL_MS 10
+
+esp_err_t claw_lua_runtime_wait(claw_lua_runtime_handle_t handle, const char *selector,
+                                const claw_execution_context_t *context, uint32_t wait_ms, claw_lua_job_snapshot_t *out)
+{
+    if (!out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!wait_ms) {
+        return claw_lua_runtime_get(handle, selector, context, out);
+    }
+    memset(out, 0, sizeof(*out));
+    int64_t deadline = esp_timer_get_time() + (int64_t)wait_ms * 1000;
+    claw_lua_job_state_t state;
+    esp_err_t err = claw_lua_runtime_job_state(handle, CLAW_LUA_JOB_AUTO, selector, context, &state);
+    while (err == ESP_OK && !claw_lua_job_status_terminal(state.status)) {
+        int64_t left = deadline - esp_timer_get_time();
+        if (left <= 0) {
+            break;
+        }
+        uint32_t ms = left < JOB_WAIT_POLL_MS * 1000 ? (left + 999) / 1000 : JOB_WAIT_POLL_MS;
+        TickType_t ticks = pdMS_TO_TICKS(ms);
+        vTaskDelay(ticks ? ticks : 1);
+        err = claw_lua_runtime_job_state(handle, CLAW_LUA_JOB_BY_ID, state.job_id, context, &state);
+    }
+    return err == ESP_OK ? claw_lua_runtime_get(handle, state.job_id, context, out) : err;
+}
 
 struct claw_lua_waker_t {
     atomic_uint refs;

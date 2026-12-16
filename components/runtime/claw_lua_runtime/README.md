@@ -13,6 +13,12 @@ A timeout leaves the instance intact; delete rejects active jobs.
 
 ## Jobs and identity
 
+`claw_lua_runtime_job_state` resolves an explicit ID or name to a caller-owned
+ID and status without allocating JSON. The single-string shorthand treats
+16 hex digits as an ID. Use `CLAW_LUA_JOB_BY_NAME` for names in that format.
+Waiters follow the resolved ID through cleanup. A record can be evicted
+between calls, in which case lookup returns `ESP_ERR_NOT_FOUND`.
+
 Submit copies the code/path, arguments and trusted execution context before
 returning an accepted job ID. It starts an independent VM on a bounded task
 slot. Model job management is scoped by host principal and session; privileged

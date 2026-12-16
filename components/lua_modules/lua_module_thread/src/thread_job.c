@@ -134,9 +134,8 @@ static int thread_job_list(lua_State *L)
     return 1;
 }
 
-static int thread_job_get(lua_State *L)
+static int push_job(lua_State *L, const char *selector)
 {
-    const char *selector = job_text(L, 1);
     claw_lua_job_snapshot_t snapshot;
     esp_err_t err = claw_lua_runtime_get(claw_lua_runtime_from_state(L), selector, claw_lua_runtime_context(L), &snapshot);
     if (err != ESP_OK) {
@@ -144,6 +143,11 @@ static int thread_job_get(lua_State *L)
     }
     claw_lua_json_push_owned(L, snapshot.json);
     return 1;
+}
+
+static int thread_job_get(lua_State *L)
+{
+    return push_job(L, job_text(L, 1));
 }
 
 static int thread_job_tail(lua_State *L)
@@ -169,11 +173,17 @@ static int thread_job_tail(lua_State *L)
 static int thread_job_stop(lua_State *L)
 {
     const char *selector = job_text(L, 1);
-    esp_err_t err = claw_lua_runtime_cancel(claw_lua_runtime_from_state(L), selector, claw_lua_runtime_context(L));
+    claw_lua_runtime_handle_t runtime = claw_lua_runtime_from_state(L);
+    const claw_execution_context_t *ctx = claw_lua_runtime_context(L);
+    claw_lua_job_state_t state;
+    esp_err_t err = claw_lua_runtime_job_state(runtime, CLAW_LUA_JOB_AUTO, selector, ctx, &state);
+    if (err == ESP_OK) {
+        err = claw_lua_runtime_cancel(runtime, state.job_id, ctx);
+    }
     if (err != ESP_OK) {
         return job_error(L, err);
     }
-    return thread_job_get(L); // stopping is an acknowledgement, never a completed result.
+    return push_job(L, state.job_id); // stopping is an acknowledgement, never a completed result.
 }
 
 void lua_module_thread_register_job_funcs(lua_State *L)

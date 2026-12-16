@@ -64,6 +64,19 @@ typedef enum {
     CLAW_LUA_JOB_STOPPED,  /*!< Terminated due to cancellation (terminal) */
 } claw_lua_job_status_t;
 
+/** @brief Selector semantics for looking up a retained job in the caller's scope */
+typedef enum {
+    CLAW_LUA_JOB_BY_ID,    /*!< Match only the generated ID */
+    CLAW_LUA_JOB_BY_NAME,  /*!< Match the newest retained job with this exact name */
+    CLAW_LUA_JOB_AUTO,     /*!< String shorthand: 16 hex digits denote an ID, everything else a name */
+} claw_lua_job_selector_t;
+
+/** @brief Caller-owned identity and status, with no JSON or borrowed runtime pointers */
+typedef struct {
+    claw_lua_job_id_t job_id;     /*!< Stable ID for subsequent operations */
+    claw_lua_job_status_t status; /*!< Status at lookup time */
+} claw_lua_job_state_t;
+
 /**
  * @brief Job status transition callback
  *
@@ -300,12 +313,31 @@ esp_err_t claw_lua_runtime_submit_tool(claw_lua_runtime_handle_t handle, const c
                                        uint32_t *out_wait_ms, claw_lua_job_id_t out_id);
 
 /**
+ * @brief Resolve a job and read its state without allocating a snapshot
+ *
+ *        Resolve a name once and use the returned ID for cancellation and waiting.
+ *        The record is not pinned. Eviction makes that ID return ESP_ERR_NOT_FOUND.
+ *
+ * @param[in]  handle    Lua runtime handle
+ * @param[in]  kind      ID, name, or string shorthand
+ * @param[in]  key       Non-empty selector value
+ * @param[in]  context   Caller execution context for ownership scoping
+ * @param[out] out       Resolved ID and status on success
+ * @return
+ *       - ESP_OK               Job found
+ *       - ESP_ERR_INVALID_ARG  Invalid handle, selector, context or output pointer
+ *       - ESP_ERR_NOT_FOUND    No matching job visible in context
+ */
+esp_err_t claw_lua_runtime_job_state(claw_lua_runtime_handle_t handle, claw_lua_job_selector_t kind, const char *key,
+                                     const claw_execution_context_t *context, claw_lua_job_state_t *out);
+
+/**
  * @brief Retrieve a snapshot of a job by ID or name
  *
  *        Caller must free out with claw_lua_runtime_snapshot_free().
  *
  * @param[in]  handle      Lua runtime handle
- * @param[in]  id_or_name  Job ID or name selector (matches newest job with that name)
+ * @param[in]  id_or_name  CLAW_LUA_JOB_AUTO selector, with no name fallback for expired IDs
  * @param[in]  context     Caller execution context for ownership scoping
  * @param[out] out         Populated job snapshot
  *
@@ -325,7 +357,7 @@ esp_err_t claw_lua_runtime_get(claw_lua_runtime_handle_t handle, const char *id_
  *        Caller must free out with claw_lua_runtime_snapshot_free().
  *
  * @param[in]  handle      Lua runtime handle
- * @param[in]  id_or_name  Job ID or name selector
+ * @param[in]  id_or_name  CLAW_LUA_JOB_AUTO selector, resolved once for the entire wait
  * @param[in]  context     Caller execution context for ownership scoping
  * @param[in]  wait_ms     Maximum time to poll for completion, in milliseconds
  * @param[out] out         Populated job snapshot
@@ -380,7 +412,7 @@ esp_err_t claw_lua_runtime_has_active(claw_lua_runtime_handle_t handle, const cl
  *        Caller must free *out_json with claw_lua_runtime_buffer_free().
  *
  * @param[in]  handle      Lua runtime handle
- * @param[in]  id_or_name  Job ID or name selector
+ * @param[in]  id_or_name  CLAW_LUA_JOB_AUTO selector
  * @param[in]  context     Caller execution context for ownership scoping
  * @param[in]  since       Byte sequence offset to read from
  * @param[in]  max_bytes   Maximum log bytes to return (must be > 0; capped at log_bytes)
@@ -400,7 +432,7 @@ esp_err_t claw_lua_runtime_tail(claw_lua_runtime_handle_t handle, const char *id
  * @brief Request cancellation of a single job by ID or name
  *
  * @param[in] handle      Lua runtime handle
- * @param[in] id_or_name  Job ID or name selector
+ * @param[in] id_or_name  CLAW_LUA_JOB_AUTO selector
  * @param[in] context     Caller execution context for ownership scoping
  *
  * @return

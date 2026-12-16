@@ -294,7 +294,7 @@ model {
   esp.http -[calls]-> llm '按表单端点与鉴权查询模型目录；有界异步请求'
   esp.rust.core -[calls]-> llm '调用配置的模型 API'
   esp.rust.core -[calls]-> esp.rust.tools '执行工具并继续迭代'
-  esp.rust.tools -[calls]-> esp.runtime.claw_lua_runtime 'lua_exec / lua_run / lua_jobs'
+  esp.rust.tools -[calls]-> esp.runtime.claw_lua_runtime 'lua_exec / lua_run 共用提交策略。lua_jobs 区分 ID 和名称，按固定 ID 等待状态并取回快照'
   esp.runtime.claw_lua_runtime.vm -[event_flow]-> esp.rust.cabi '同步操作审批回调，原 VM 等待一次决定或撤回'
   esp.lua_modules.im.host -[calls]-> esp.runtime.agent_host '按原渠道、聊天和发起人提交按钮或文字审批'
   esp.http -[calls]-> esp.runtime.agent_host '读取待审批操作用于会话展示'
