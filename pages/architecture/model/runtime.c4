@@ -34,7 +34,7 @@ model {
       description '组合根：板级启动与配置入口；直接创建、连接并停止各组件对象，子节点是 main 内的职责文件'
       metadata { source 'application/edge_agent/main/main.c' }
       lifecycle = adapter 'app_runtime' {
-        description '按依赖顺序创建或接管长期服务并注入借用句柄；绑定组件热应用；claw_lifecycle 接纳租约排空后逆序停止'
+        description '启动者持有租约，按依赖顺序组装服务并发布配置。关停禁止新租约，等待启动者和借用者退出后逆序排空'
         metadata { source 'application/edge_agent/main/app_runtime.c; components/foundation/claw_utils/src/claw_lifecycle.c' }
       }
       trial = adapter 'ESP-Mosaico Trial' {
@@ -54,7 +54,7 @@ model {
         metadata { source 'application/edge_agent/main/app_bridges.c; components/runtime/agent_host/src/agent_host_router_event.c' }
       }
       voice_channel = adapter 'Voice channel' {
-        description '将公开会话命令交给 IM。语音委派按关联标识、会话、轮次和出站事件匹配回复。'
+        description '将公开会话命令交给 IM。Agent 确认接纳后通知小智，目录写入和选中会话由通道线程完成。回复按关联标识、会话、轮次和出站事件匹配。'
         metadata { source 'application/edge_agent/main/app_voice.c' }
       }
       automation_bridge = adapter 'Automation bridge' {

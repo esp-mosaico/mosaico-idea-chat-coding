@@ -153,6 +153,9 @@ static system_ui_voice_work_t work_phase(const char *phase)
     if (!phase) {
         return SYSTEM_UI_WORK_NONE;
     }
+    if (!strcmp(phase, "pending")) {
+        return SYSTEM_UI_WORK_BACKGROUND;
+    }
     static const char *const names[] = {
         [SYSTEM_UI_WORK_RUNNING] = "running", [SYSTEM_UI_WORK_BACKGROUND] = "background",
         [SYSTEM_UI_WORK_CANCELLING] = "cancelling", [SYSTEM_UI_WORK_DONE] = "done",

@@ -45,6 +45,22 @@ typedef struct {
 esp_err_t claw_lifecycle_create(const claw_lifecycle_config_t *config, claw_lifecycle_handle_t *out);
 
 /**
+ * @brief Claim the single initializer's lease while public admission stays closed
+ *
+ *        Call before touching partially initialized resources. On success, publish
+ *        them with claw_lifecycle_open(). Always release the lease exactly once
+ *        with claw_lifecycle_release(), including on error, before waiting for stop.
+ *        A concurrent stop prevents publication and waits for this lease to drain.
+ *
+ * @param[in] handle Lifecycle handle
+ * @return
+ *       - ESP_OK                 Startup lease acquired
+ *       - ESP_ERR_INVALID_ARG    NULL handle
+ *       - ESP_ERR_INVALID_STATE  Startup already claimed, admission open, or stop requested
+ */
+esp_err_t claw_lifecycle_begin_start(claw_lifecycle_handle_t handle);
+
+/**
  * @brief Open admission so that claw_lifecycle_acquire() can succeed
  *
  * @param[in] handle  Lifecycle handle

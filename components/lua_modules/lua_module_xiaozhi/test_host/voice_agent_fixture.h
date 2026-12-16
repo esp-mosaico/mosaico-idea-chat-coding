@@ -14,6 +14,7 @@ struct agent_host_t {
     claw_event_router_handle_t router;
     atomic_uint workers;
     atomic_bool wait, lose_cancel, delay_cancel;
+    atomic_bool hold_admission, admission_started;
     atomic_uint created, deleted, private_id, submitted, cancelled;
 };
 

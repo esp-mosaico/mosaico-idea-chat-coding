@@ -12,10 +12,19 @@
 #include "freertos/semphr.h"
 #define SHUTDOWN_POLL_MS 5
 #define SHUTDOWN_STACK_BYTES 8192
+
+typedef enum {
+    LIFECYCLE_NEW,
+    LIFECYCLE_STARTING,
+    LIFECYCLE_READY,
+    LIFECYCLE_STOPPING,
+    LIFECYCLE_DRAINED,
+} lifecycle_phase_t;
+
 struct claw_lifecycle_t {
     SemaphoreHandle_t lock;
     claw_lifecycle_config_t config;
-    bool open, terminal, complete;
+    lifecycle_phase_t phase; // The lock serializes phase transitions and lease ownership.
     size_t leases;
     atomic_bool worker_running;
     esp_err_t result;
@@ -59,15 +68,30 @@ esp_err_t claw_lifecycle_create(const claw_lifecycle_config_t *config, claw_life
     return ESP_OK;
 }
 
+esp_err_t claw_lifecycle_begin_start(claw_lifecycle_handle_t h)
+{
+    if (!h) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(h->lock, portMAX_DELAY);
+    esp_err_t err = h->phase == LIFECYCLE_NEW ? ESP_OK : ESP_ERR_INVALID_STATE;
+    if (err == ESP_OK) {
+        h->phase = LIFECYCLE_STARTING;
+        ++h->leases;
+    }
+    xSemaphoreGive(h->lock);
+    return err;
+}
+
 esp_err_t claw_lifecycle_open(claw_lifecycle_handle_t h)
 {
     if (!h) {
         return ESP_ERR_INVALID_ARG;
     }
     xSemaphoreTake(h->lock, portMAX_DELAY);
-    esp_err_t err = h->terminal || h->open ? ESP_ERR_INVALID_STATE : ESP_OK;
+    esp_err_t err = (h->phase == LIFECYCLE_NEW || h->phase == LIFECYCLE_STARTING) ? ESP_OK : ESP_ERR_INVALID_STATE;
     if (err == ESP_OK) {
-        h->open = true;
+        h->phase = LIFECYCLE_READY;
     }
     xSemaphoreGive(h->lock);
     return err;
@@ -79,7 +103,7 @@ bool claw_lifecycle_acquire(claw_lifecycle_handle_t h)
         return false;
     }
     xSemaphoreTake(h->lock, portMAX_DELAY);
-    bool allowed = h->open && h->leases < SIZE_MAX;
+    bool allowed = h->phase == LIFECYCLE_READY && h->leases < SIZE_MAX;
     if (allowed) {
         ++h->leases;
     }
@@ -120,7 +144,9 @@ static void cleanup_worker(void *ctx)
     }
     xSemaphoreTake(h->lock, portMAX_DELAY);
     h->result = result;
-    h->complete = result == ESP_OK;
+    if (result == ESP_OK) {
+        h->phase = LIFECYCLE_DRAINED;
+    }
     xSemaphoreGive(h->lock);
     current_worker = NULL;
     // No owner access after this release store; kernel retires the task itself.
@@ -138,12 +164,11 @@ esp_err_t claw_lifecycle_stop(claw_lifecycle_handle_t h, uint32_t timeout_ms)
     }
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
     xSemaphoreTake(h->lock, portMAX_DELAY);
-    h->open = false;
-    h->terminal = true;
-    if (h->complete) {
+    if (h->phase == LIFECYCLE_DRAINED) {
         xSemaphoreGive(h->lock);
         return ESP_OK;
     }
+    h->phase = LIFECYCLE_STOPPING;
     if (!atomic_load(&h->worker_running)) {
         h->deadline = deadline;
         atomic_store(&h->worker_running, true);
@@ -179,7 +204,8 @@ esp_err_t claw_lifecycle_delete(claw_lifecycle_handle_t h)
         return ESP_OK;
     }
     xSemaphoreTake(h->lock, portMAX_DELAY);
-    bool busy = h->open || h->leases || atomic_load(&h->worker_running) || (h->terminal && !h->complete);
+    bool busy = h->leases || atomic_load(&h->worker_running) ||
+                (h->phase != LIFECYCLE_NEW && h->phase != LIFECYCLE_DRAINED);
     xSemaphoreGive(h->lock);
     if (busy) {
         return ESP_ERR_INVALID_STATE;

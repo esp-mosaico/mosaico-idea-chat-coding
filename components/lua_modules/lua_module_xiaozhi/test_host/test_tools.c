@@ -395,6 +395,71 @@ static esp_err_t web_prompt(const claw_event_t *event, void *ctx)
     return ESP_OK;
 }
 
+// Delay the actor acknowledgement past the RPC's inline budget. The task
+// already exists, but no client may observe a first-use session until admission.
+static void delayed_admission(claw_xiaozhi_handle_t s, xz_tools_t t, xz_transport_t net,
+                              int rpc_id, xz_task_phase_t outcome)
+{
+    struct agent_host_t *agent = net->bridge.agent;
+    const char *args = outcome == XZ_TASK_DONE ? "{\"action\":\"ask\",\"text\":\"late success\"}" :
+                       "{\"action\":\"ask\",\"text\":\"reject actor\"}";
+    unsigned calls = s->status.agent_calls;
+    atomic_store(&agent->admission_started, false);
+    atomic_store(&agent->hold_admission, true);
+    begin_call(t, net, rpc_id, "agent", args);
+    while (!atomic_load(&agent->admission_started)) {
+        usleep(1000);
+    }
+    assert(!net->reply);
+    host_advance_time(XZ_AGENT_INLINE_MS * 1000LL);
+    assert(xz_tools_poll(t, net) == ESP_OK && net->reply);
+    cJSON *rpc = member(net->reply, "payload");
+    int ticket = receipt(rpc, "pending");
+    cJSON *early = cJSON_Parse(answer(rpc));
+    assert(cJSON_IsNull(member(early, "claw_session_id")));
+    cJSON_Delete(early);
+    assert(!net->bridge.sessions->selected);
+    assert(receipt(call(t, net, rpc_id, "agent", args), "pending") == ticket);
+    assert(calls + 1 == s->status.agent_calls);
+    assert(receipt(task_call(t, net, rpc_id + 1, "get_result", ticket), "pending") == ticket);
+    if (outcome == XZ_TASK_CANCELLED) {
+        assert(receipt(task_call(t, net, rpc_id + 2, "cancel_task", ticket), "cancelling") == ticket);
+    }
+    uint32_t created = agent->created;
+    atomic_store(&agent->wait, outcome == XZ_TASK_DONE);
+    atomic_store(&agent->hold_admission, false);
+    if (outcome == XZ_TASK_DONE) {
+        // Admission has completed, but the stream has not emitted the answer.
+        while (atomic_load(&agent->submitted) != created) {
+            usleep(1000);
+        }
+        rpc = task_call(t, net, rpc_id + 2, "get_result", ticket);
+        assert(receipt(rpc, "running") == ticket);
+        cJSON *running = cJSON_Parse(answer(rpc));
+        assert(cJSON_GetNumberValue(member(running, "claw_session_id")) == created);
+        cJSON_Delete(running);
+        atomic_store(&agent->wait, false);
+    }
+    wait_task(s, ticket, outcome);
+    rpc = task_call(t, net, rpc_id + 3, "get_result", ticket);
+    if (outcome == XZ_TASK_DONE) {
+        assert(receipt(rpc, "done") == ticket && net->bridge.sessions->selected == created);
+        check_session(rpc, created, "late success");
+    } else {
+        claw_im_session_info_t info;
+        assert(!net->bridge.sessions->selected && agent->deleted == created);
+        assert(claw_im_catalog_get_by_session_id(net->bridge.catalog, created, &info) == ESP_ERR_NOT_FOUND);
+        if (outcome == XZ_TASK_CANCELLED) {
+            assert(receipt(rpc, "cancelled") == ticket);
+        } else {
+            check_failed(rpc, "failed");
+        }
+    }
+    // A retransmission is the original receipt, not a new prompt or a status query.
+    assert(receipt(call(t, net, rpc_id, "agent", args), "pending") == ticket);
+    assert(calls + 1 == s->status.agent_calls);
+}
+
 static void session_flow(claw_xiaozhi_handle_t s, xz_transport_t net)
 {
     xz_tools_t t;
@@ -539,6 +604,9 @@ static void session_flow(claw_xiaozhi_handle_t s, xz_transport_t net)
         assert(net->bridge.agent->deleted == created && !net->bridge.sessions->selected);
         assert(claw_im_catalog_get_by_session_id(net->bridge.catalog, created, &web) == ESP_ERR_NOT_FOUND);
     }
+    delayed_admission(s, t, net, 600, XZ_TASK_FAILED);
+    delayed_admission(s, t, net, 610, XZ_TASK_CANCELLED);
+    delayed_admission(s, t, net, 620, XZ_TASK_DONE);
     xz_tools_close(t);
     s->running = false;
 }

@@ -23,7 +23,8 @@
 
 typedef struct {
     claw_voice_prompt_t prompt;
-    // Only the channel worker owns the prepared input and commits/rolls it back.
+    // Only the channel worker writes the input. Admission borrows its prepared title
+    // until admitting clears, before the worker can commit or roll back the input.
     claw_im_public_input_t input;
     char *text;
     char correlation[sizeof(((agent_host_reply_route_t *)0)->correlation_id)];
@@ -257,6 +258,16 @@ static void admitted(esp_err_t err, void *ctx)
     xSemaphoreTake(h->lock, portMAX_DELAY);
     delegation_t *d = h->active;
     agent_host_input_control_t request = d->admission;
+    if (err == ESP_OK && running(d) && !d->cancel_requested) {
+        // Keep admitting set until this nonblocking notice returns. The channel
+        // worker cannot retire d or send a terminal notification in the meantime.
+        const claw_voice_update_t update = {
+            .outcome = CLAW_VOICE_ADMITTED, .session_id = d->session, .title = d->input.info.title
+        };
+        xSemaphoreGive(h->lock);
+        d->prompt.notify(d->prompt.ctx, &update);
+        xSemaphoreTake(h->lock, portMAX_DELAY);
+    }
     d->admitting = false;
     d->accepted = err == ESP_OK;
     if (err != ESP_OK && d->cancel_requested) {

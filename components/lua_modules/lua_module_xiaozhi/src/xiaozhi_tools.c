@@ -85,7 +85,7 @@ esp_err_t xz_tools_open(claw_xiaozhi_handle_t owner, xz_tools_t *out)
 
 static bool rpc_active(xz_tools_t t, const xz_rpc_t *entry)
 {
-    if (!entry->submitted || entry->receipt.phase != XZ_TASK_RUNNING) {
+    if (!entry->submitted || entry->receipt.phase >= XZ_TASK_DONE) {
         return false;
     }
     xz_task_result_t snap = {0};
@@ -285,6 +285,9 @@ static esp_err_t task_json(claw_xiaozhi_handle_t owner, const xz_task_result_t *
         ok = ok && cJSON_AddNumberToObject(body, "request_id", task->request_id) &&
              cJSON_AddStringToObject(body, "tool", task->approval_tool) &&
              cJSON_AddStringToObject(body, "message", "需要在设备端确认权限。语音无法批准，请勿通过 agent 的 ask 操作发送确认。");
+    } else if (task->phase == XZ_TASK_PENDING) {
+        ok = ok && cJSON_AddStringToObject(body, "message",
+                                           "任务已登记，正在等待 Claw 接纳。请用 get_result 查询任务编号，勿重复提交。");
     } else if (task->phase == XZ_TASK_RUNNING) {
         ok = ok && cJSON_AddStringToObject(body, "message",
                                            "请简短告知用户后台处理中，可追问进度，勿承诺自动播报。收到 " XZ_AGENT_HINT " N 或用户追问时，"
@@ -762,15 +765,15 @@ esp_err_t xz_tools_poll(xz_tools_t t, xz_transport_t net)
         return err;
     }
     xz_task_phase_t phase = t->result.phase;
-    bool pending = phase == XZ_TASK_RUNNING || phase == XZ_TASK_CANCELLING;
-    if (pending && !t->result.detached &&
-            (!t->result.claw_session_id || (now < t->agent_yield_us && !t->result.request_id))) {
+    // The inline deadline belongs to this RPC, independent of Agent admission or catalog I/O.
+    bool pending = phase < XZ_TASK_DONE;
+    if (pending && !t->result.detached && now < t->agent_yield_us && !t->result.request_id) {
         return ESP_OK;
     }
     remember_task(t);
     err = task_receipt(t->owner, net, t->rpc_session, t->id, t->modern_result, &t->result);
     if (pending || err != ESP_OK) {
-        xz_task_detach(t->owner, t->task, err == ESP_OK && phase == XZ_TASK_RUNNING);
+        xz_task_detach(t->owner, t->task, err == ESP_OK && phase != XZ_TASK_CANCELLING);
     } else if (err == ESP_OK) {
         xz_task_dismiss_hint(t->owner, t->task);
     }

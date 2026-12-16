@@ -256,6 +256,12 @@ static void *fixture_stream(void *arg)
     // Agent Host reports acceptance before draining the stream. Rejection
     // must produce no turn and no public session.
     bool reject = !strcmp(work->text, "reject actor");
+    if (atomic_load(&work->host->hold_admission)) {
+        atomic_store(&work->host->admission_started, true);
+        while (atomic_load(&work->host->hold_admission)) {
+            usleep(1000);
+        }
+    }
     work->control.complete(reject ? ESP_FAIL : ESP_OK, work->control.complete_ctx);
     if (!reject) {
         assert(emit_turn(work->host, &ctx, work->id, work->text) == ESP_OK);

@@ -5,7 +5,6 @@
  */
 #include "app_runtime.h"
 
-#include <stdatomic.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -104,7 +103,6 @@ struct app_runtime_t {
     app_config_handle_t settings;
     claw_hw_registry_handle_t hardware;
     claw_restart_handle_t restart;
-    atomic_bool started;
     bool agent_initialized, audio_owned, apps_initialized, wifi_events;
     struct audio_service *audio_service;
     app_storage_paths_t paths;
@@ -677,6 +675,9 @@ static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings
 static esp_err_t drain(void *ctx, int64_t deadline)
 {
     app_runtime_handle_t rt = ctx;
+    // Only this worker may touch the CLI after startup and all borrowers have left.
+    app_cli_request_stop(rt->cli);
+    ESP_RETURN_ON_ERROR(app_config_set_runtime_ready(rt->settings, false), TAG, "Close live settings");
 #define REMAINING() claw_lifecycle_remaining_ms(deadline)
 #if CONFIG_LLM_TRIAL_ENABLE
     if (rt->trial && rt->trial->stop) {
@@ -932,10 +933,7 @@ esp_err_t app_runtime_create(const app_runtime_config_t *config, app_runtime_han
 esp_err_t app_runtime_start(app_runtime_handle_t rt)
 {
     ESP_RETURN_ON_FALSE(rt, ESP_ERR_INVALID_ARG, TAG, "runtime is NULL");
-    bool expected = false;
-    // One terminal lifecycle per boot; settings remain available after stop.
-    ESP_RETURN_ON_FALSE(atomic_compare_exchange_strong(&rt->started, &expected, true), ESP_ERR_INVALID_STATE, TAG,
-                        "runtime already started");
+    ESP_RETURN_ON_ERROR(claw_lifecycle_begin_start(rt->lifecycle), TAG, "Claim runtime startup");
     app_startup_settings_t *settings = calloc(1, sizeof(*settings));
     esp_err_t err = settings ? read_startup_settings(rt->settings, settings) : ESP_ERR_NO_MEM;
     if (err == ESP_OK) {
@@ -945,6 +943,11 @@ esp_err_t app_runtime_start(app_runtime_handle_t rt)
     if (err == ESP_OK) {
         err = claw_lifecycle_open(rt->lifecycle);
     }
+    // Publish settings under the same lease so shutdown always clears readiness last.
+    if (err == ESP_OK) {
+        err = app_config_set_runtime_ready(rt->settings, true);
+    }
+    claw_lifecycle_release(rt->lifecycle);
     if (err != ESP_OK) {
         esp_err_t cleanup = app_runtime_stop(rt, APP_START_CLEANUP_MS);
         if (cleanup != ESP_OK) {
@@ -959,7 +962,6 @@ esp_err_t app_runtime_start(app_runtime_handle_t rt)
 esp_err_t app_runtime_stop(app_runtime_handle_t rt, uint32_t timeout_ms)
 {
     ESP_RETURN_ON_FALSE(rt, ESP_ERR_INVALID_ARG, TAG, "runtime is NULL");
-    app_cli_request_stop(rt->cli);
     return claw_lifecycle_stop(rt->lifecycle, timeout_ms);
 }
 

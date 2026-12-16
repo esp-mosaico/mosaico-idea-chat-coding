@@ -61,7 +61,7 @@ static bool describe_agent(cJSON *list)
     cJSON *schema = tool_schema(list, XZ_AGENT_TOOL,
                                 "用 ask 把复杂任务、跨应用操作、设备查询或脚本执行的完整目标一次交给本机 Claw。"
                                 "默认沿用当前会话，首次自动创建。若 Claw 追问，用原会话编号和 ask 转达回答。"
-                                "running 时勿重发。用户追问进度或收到 " XZ_AGENT_HINT " N 时用 get_result 查询并按实际结果播报。"
+                                "pending 等待接纳，running 已接纳。两者都勿重发。用户追问进度或收到 " XZ_AGENT_HINT " N 时用 get_result 查询并按实际结果播报。"
                                 "仅在用户要求时取消任务、切换或新建会话。会话重名时先询问。");
     if (!schema) {
         return false;
