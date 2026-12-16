@@ -218,12 +218,30 @@ lv_obj_t *system_ui_christmas_decorate(lv_obj_t *tile, bool launcher, bool show_
     return decor;
 }
 
-void system_ui_christmas_microphone(lv_event_t *event)
+void system_ui_christmas_voice_icon(lv_event_t *event)
 {
     painting_t p = painting(event);
     lv_obj_t *label = lv_event_get_user_data(event);
     int x = lv_obj_get_x(label) + CHRISTMAS_MIC_RADIUS;
     int y = lv_area_get_height(&p.bounds) / 2;
+    switch (s_ui.voice_shortcut_phase) {
+    case SYSTEM_UI_VOICE_SPEAKING:
+        for (int i = -2; i <= 2; ++i) {
+            int h = i == 0 ? 10 : (i == -1 || i == 1) ? 6 : 3;
+            line(&p, x + i * 4, y - h, x + i * 4, y + h, 2, SYSTEM_UI_COLOR_BUTTON_TEXT);
+        }
+        return;
+    case SYSTEM_UI_VOICE_WAITING:
+    case SYSTEM_UI_VOICE_TOOL:
+    case SYSTEM_UI_VOICE_CONNECTING:
+    case SYSTEM_UI_VOICE_STOPPING:
+        for (int i = -1; i <= 1; ++i) {
+            dot(&p, x + i * 7, y, 2, SYSTEM_UI_COLOR_BUTTON_TEXT);
+        }
+        return;
+    default:
+        break;
+    }
     patch(&p, x - 4, y - 11, 8, 14, 4, SYSTEM_UI_COLOR_BUTTON_TEXT);
     lv_draw_arc_dsc_t arc;
     lv_draw_arc_dsc_init(&arc);

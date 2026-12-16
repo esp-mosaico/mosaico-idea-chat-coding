@@ -83,7 +83,7 @@ curl 'http://esp-claw.local/api/config/operations?operation_id=12'
 
 - **`APP_SYSTEM_UI_ENABLE`**：启用 LVGL System UI（Launcher 与状态）。仅带 LCD 的板型可用，且默认开启。
 - **`SYSTEM_UI_HOME_LOBSTER`**：在支持的设备上显示小龙虾。启动准备期间显示静态画面，Agent 就绪后开始动画。打开网络页、应用列表、语音页或 App 时暂停动画，返回主页后恢复。
-- **`SYSTEM_UI_THEME_CHRISTMAS`**：启用许愿主题，默认关闭。需要启用 `SYSTEM_UI_HOME_LOBSTER`。在宽高均至少为 480 像素的屏幕上，Agent 状态和 Wi-Fi 位于顶部，底部的**许个愿吧**按钮（如有）可打开小智语音。点按小龙虾可隐藏时钟并查看网络信息，二维码最大为 300 × 300 像素，再次点按返回。较小的屏幕保留紧凑布局。
+- **`SYSTEM_UI_THEME_CHRISTMAS`**：启用许愿主题，默认关闭。需要启用 `SYSTEM_UI_HOME_LOBSTER`。在宽高均至少为 480 像素的屏幕上，左上角显示小虾的任务状态（如**小虾就位**、**努力中…**、**搞定啦！**），右上角显示 Wi-Fi。支持小智语音时，底部按钮待机时显示**许个愿吧**，对话期间随语音状态显示**正在连接…**、**我在听**、**想一想…**或**正在说话**。点按按钮可开始或加入对话，连接失败后可点**重新连接**。点按小龙虾可隐藏时钟并查看网络信息，二维码最大为 300 × 300 像素，再次点按返回。较小的屏幕保留紧凑布局。
 - **`APP_ENABLE_CLI`**、**`APP_EVENT_ROUTER`**、**`APP_SCHEDULER`**、**`APP_TIME_SYNC`**、**`APP_MCP_SERVER`**：决定是否将控制台、事件路由、调度器、时间同步和 MCP 服务编入固件。
 - **`APP_LUA_MODULE_*`**／**`APP_LUA_DRIVER_*`**：选择编入固件的 Lua 模块与驱动。
 - **`CLAW_IM_*`**：选择 IM 后端（QQ、飞书、Telegram、微信、本地/Web IM）。

@@ -131,6 +131,21 @@ static system_ui_voice_phase_t voice_phase(const claw_xiaozhi_update_t *view)
     return SYSTEM_UI_VOICE_CONNECTING;
 }
 
+static esp_err_t voice_peek(void *ctx, system_ui_voice_phase_t *phase)
+{
+    claw_xiaozhi_handle_t service = app_runtime_acquire_voice(ctx);
+    if (!service) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    claw_xiaozhi_update_t view;
+    esp_err_t err = claw_xiaozhi_try_peek(service, &view);
+    app_runtime_release(ctx);
+    if (err == ESP_OK) {
+        *phase = voice_phase(&view);
+    }
+    return err;
+}
+
 static system_ui_voice_work_t work_phase(const char *phase)
 {
     if (!phase) {
@@ -203,7 +218,7 @@ esp_err_t app_ui_start(app_runtime_handle_t runtime, app_config_handle_t setting
 #endif
 #if CONFIG_APP_XIAOZHI
     ui.voice = (system_ui_voice_config_t) {
-        .open = voice_open, .end = voice_end, .read = voice_read, .user_ctx = runtime,
+        .open = voice_open, .end = voice_end, .read = voice_read, .peek = voice_peek, .user_ctx = runtime,
     };
 #endif
     ESP_RETURN_ON_ERROR(system_ui_start(&ui), TAG, "start system UI failed");

@@ -144,6 +144,31 @@ static const xz_turn_t *next_turn(const xz_chat_t *chat, uint32_t after)
     return next;
 }
 
+static void peek_locked(claw_xiaozhi_handle_t s, claw_xiaozhi_update_t *out)
+{
+    *out = (claw_xiaozhi_update_t) {
+        .status = s->status, .subtitles_unavailable = !s->chat
+    };
+    if (s->chat && s->chat->latest) {
+        const xz_turn_t *last = slot(s->chat, s->chat->latest);
+        out->waiting = s->chat->waiting;
+        out->calling_tool = last->phase && !strcmp(last->phase, "running");
+    }
+}
+
+esp_err_t claw_xiaozhi_try_peek(claw_xiaozhi_handle_t s, claw_xiaozhi_update_t *out)
+{
+    if (!s || !out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!xSemaphoreTake(s->mutex, 0)) {
+        return ESP_ERR_NOT_FINISHED;
+    }
+    peek_locked(s, out);
+    xSemaphoreGive(s->mutex);
+    return ESP_OK;
+}
+
 esp_err_t claw_xiaozhi_try_read(claw_xiaozhi_handle_t s, uint32_t generation, uint32_t after,
                                 claw_xiaozhi_update_t *out, const claw_xiaozhi_text_t *text)
 {
@@ -158,15 +183,10 @@ esp_err_t claw_xiaozhi_try_read(claw_xiaozhi_handle_t s, uint32_t generation, ui
         xSemaphoreGive(s->mutex);
         return ESP_ERR_INVALID_STATE;
     }
-    *out = (claw_xiaozhi_update_t) {
-        .status = s->status, .subtitles_unavailable = !s->chat
-    };
+    peek_locked(s, out);
     text->user[0] = text->reply[0] = 0;
     xz_chat_t *chat = s->chat;
     if (chat && chat->latest) {
-        const xz_turn_t *last = slot(chat, chat->latest);
-        out->waiting = chat->waiting;
-        out->calling_tool = last->phase && !strcmp(last->phase, "running");
         out->first = first_turn(chat);
         const xz_turn_t *row = next_turn(chat, after);
         out->revision = row ? row->revision : chat->revision;

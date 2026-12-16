@@ -185,6 +185,9 @@ typedef struct {
     lv_obj_t *time_label;
     lv_obj_t *date_label;
     lv_obj_t *voice_shortcut_label;
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    system_ui_voice_phase_t voice_shortcut_phase;
+#endif
     system_ui_language_t language; // Guarded by the display lock along with all labels.
     lv_timer_t *home_clock_timer;
     system_ui_voice_config_t voice;
@@ -249,7 +252,8 @@ static inline bool system_ui_christmas_full(void)
 
 esp_err_t system_ui_christmas_header_locked(void);
 lv_obj_t *system_ui_christmas_decorate(lv_obj_t *tile, bool launcher, bool village);
-void system_ui_christmas_microphone(lv_event_t *event);
+void system_ui_christmas_voice_icon(lv_event_t *event);
+void system_ui_voice_refresh_shortcut_locked(void);
 #endif
 
 static inline bool system_ui_wish_mode(void)

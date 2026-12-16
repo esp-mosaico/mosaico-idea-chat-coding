@@ -393,7 +393,7 @@ static void test_home_layout(int32_t width, int32_t height, bool animated)
 
     if (animated) {
         lv_obj_t *caption = lv_obj_get_child(s_ui.home_tile, 1);
-        TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Ready for a wish" : "Agent idle", lv_label_get_text(caption));
+        TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Claw is ready" : "Agent idle", lv_label_get_text(caption));
         lv_area_t status_area;
         lv_area_t time_area;
         lv_area_t caption_area;
@@ -437,10 +437,20 @@ typedef struct {
     uint32_t generation;
     unsigned ended, turns;
     const char *pairing_code;
-    system_ui_voice_phase_t binding_result;
+    system_ui_voice_phase_t binding_result, home_phase;
     bool late_reply;
     bool running, disabled, busy;
 } voice_t;
+
+static esp_err_t peek_voice(void *ctx, system_ui_voice_phase_t *phase)
+{
+    voice_t *v = ctx;
+    if (v->busy) {
+        return ESP_ERR_NOT_FINISHED;
+    }
+    *phase = v->home_phase;
+    return ESP_OK;
+}
 
 static esp_err_t open_voice(void *ctx, uint32_t *generation, bool *owned)
 {
@@ -605,11 +615,56 @@ static void test_history(lv_indev_t *indev, voice_t *voice)
     TEST_ASSERT_TRUE(!s_modal && voice->running);
 }
 
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+static void test_voice_shortcut(voice_t *voice)
+{
+    lv_obj_t *label = s_ui.voice_shortcut_label;
+    lv_obj_t *button = lv_obj_get_parent(label);
+    lv_obj_t *agent = lv_obj_get_child(s_ui.home_tile, 1);
+    s_agent.phase = SYSTEM_UI_AGENT_WORKING;
+    voice->home_phase = SYSTEM_UI_VOICE_CONNECTING;
+    advance(200);
+    lv_obj_update_layout(button);
+    TEST_ASSERT_EQUAL_STRING("Connecting…", lv_label_get_text(label));
+    TEST_ASSERT_TRUE(lv_obj_get_x(label) >= 0 && lv_obj_get_width(label) <= lv_obj_get_width(button));
+    voice->home_phase = SYSTEM_UI_VOICE_LISTENING;
+    advance(200);
+    TEST_ASSERT_EQUAL_STRING("Listening", lv_label_get_text(label));
+    s_ui.font = (lv_font_t *)lv_font_get_default();
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_ZH_CN));
+    TEST_ASSERT_EQUAL_STRING("我在听", lv_label_get_text(label));
+    TEST_ASSERT_EQUAL_STRING("努力中…", lv_label_get_text(agent));
+    voice->busy = true;
+    voice->home_phase = SYSTEM_UI_VOICE_WAITING;
+    advance(200);
+    TEST_ASSERT_EQUAL_STRING("我在听", lv_label_get_text(label));
+    voice->busy = false;
+    advance(200);
+    TEST_ASSERT_EQUAL_STRING("想一想…", lv_label_get_text(label));
+    voice->home_phase = SYSTEM_UI_VOICE_SPEAKING;
+    finish(SYSTEM_UI_AGENT_RESULT_SUCCEEDED);
+    advance(200);
+    TEST_ASSERT_EQUAL_STRING("正在说话", lv_label_get_text(label));
+    TEST_ASSERT_EQUAL_STRING("搞定啦！", lv_label_get_text(agent));
+    voice->home_phase = SYSTEM_UI_VOICE_FAILED;
+    advance(200);
+    TEST_ASSERT_EQUAL_STRING("重新连接", lv_label_get_text(label));
+    voice->home_phase = SYSTEM_UI_VOICE_ENDED;
+    advance(2000);
+    TEST_ASSERT_EQUAL_STRING("许个愿吧", lv_label_get_text(label));
+    TEST_ASSERT_EQUAL_STRING("小虾就位", lv_label_get_text(agent));
+    TEST_ASSERT_TRUE(!voice->generation && !voice->running && !voice->ended);
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
+    s_ui.font = NULL;
+}
+#endif
+
 static void test_voice_panel(lv_display_t *display)
 {
-    voice_t voice = {.pairing_code = "012345"};
+    voice_t voice = {.pairing_code = "012345", .home_phase = SYSTEM_UI_VOICE_ENDED};
     s_ui.voice = (system_ui_voice_config_t) {
-        .open = open_voice, .read = read_voice, .end = end_voice, .user_ctx = &voice,
+        .open = open_voice, .read = read_voice, .end = end_voice, .peek = peek_voice, .user_ctx = &voice,
     };
     TEST_ASSERT_TRUE(system_ui_reload_home() == ESP_OK);
     lv_indev_t *indev = lv_indev_create();
@@ -623,6 +678,7 @@ static void test_voice_panel(lv_display_t *display)
     TEST_ASSERT_EQUAL_STRING("Make a wish", lv_label_get_text(name));
     TEST_ASSERT_TRUE(lv_obj_get_x(name) >= 0 && lv_obj_get_x(name) + lv_obj_get_width(name) <= lv_obj_get_width(shortcut));
     TEST_ASSERT_TRUE(lv_obj_get_height(name) <= lv_obj_get_height(shortcut));
+    test_voice_shortcut(&voice);
     send_pointer(indev, 240, 240, LV_INDEV_STATE_PRESSED);
     send_pointer(indev, 240, 240, LV_INDEV_STATE_RELEASED);
     TEST_ASSERT_FALSE(lv_obj_is_visible(s_ui.time_label));
@@ -911,7 +967,7 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     TEST_ASSERT_EQUAL(LV_SCALE_NONE, lv_image_get_scale(lv_obj_get_child(s_ui.home_tile, 0)));
     lv_obj_t *caption = lv_obj_get_child(s_ui.home_tile, 1);
     advance(50);
-    TEST_ASSERT_EQUAL_STRING("Agent not ready", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Getting ready…" : "Agent not ready", lv_label_get_text(caption));
     lv_refr_now(display);
     memset(s_refreshed_pixels, 0, sizeof(s_refreshed_pixels));
     s_track_refresh = true;
@@ -921,7 +977,7 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     TEST_ASSERT_FALSE(s_refreshed_pixels[240][240]);
     s_agent.phase = SYSTEM_UI_AGENT_IDLE;
     advance(50);
-    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Ready for a wish" : "Agent idle", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Claw is ready" : "Agent idle", lv_label_get_text(caption));
     check_composition();
     check_motion_damage(display, 150);
     advance(20000);
@@ -939,22 +995,22 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Working on it" : "Agent working", lv_label_get_text(caption));
     s_snapshot_busy = false;
     advance(50);
-    TEST_ASSERT_EQUAL_STRING("Approval needed", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Your call" : "Approval needed", lv_label_get_text(caption));
     s_agent.phase = SYSTEM_UI_AGENT_WORKING;
     advance(50);
     TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Working on it" : "Agent working", lv_label_get_text(caption));
     finish(SYSTEM_UI_AGENT_RESULT_SUCCEEDED);
     advance(50);
-    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Wish granted" : "Agent finished", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "All done!" : "Agent finished", lv_label_get_text(caption));
     check_motion_damage(display, 650);
     check_composition();
     advance(1100);
-    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Ready for a wish" : "Agent idle", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Claw is ready" : "Agent idle", lv_label_get_text(caption));
     advance(50);
-    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Ready for a wish" : "Agent idle", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Claw is ready" : "Agent idle", lv_label_get_text(caption));
     finish(SYSTEM_UI_AGENT_RESULT_FAILED);
     advance(50);
-    TEST_ASSERT_EQUAL_STRING("Agent failed", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Couldn't do it" : "Agent failed", lv_label_get_text(caption));
     finish(SYSTEM_UI_AGENT_RESULT_CANCELLED);
     advance(50);
     TEST_ASSERT_EQUAL_STRING("Agent cancelled", lv_label_get_text(caption));
@@ -966,7 +1022,7 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     TEST_ASSERT_EQUAL_UINT(reads, s_activity_reads);
     lv_tileview_set_tile(s_ui.tileview, s_ui.home_tile, LV_ANIM_OFF);
     advance(50);
-    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Ready for a wish" : "Agent idle", lv_label_get_text(caption));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Claw is ready" : "Agent idle", lv_label_get_text(caption));
     check_motion_damage(display, 150);
     s_display_exclusive = true;
     system_ui_home_lobster_sync_locked();
@@ -995,7 +1051,7 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_reload_home());
     TEST_ASSERT_NOT_NULL(s_ui.home_lobster);
     advance(50);
-    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Ready for a wish" : "Agent idle", lv_label_get_text(lv_obj_get_child(s_ui.home_tile, 1)));
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Claw is ready" : "Agent idle", lv_label_get_text(lv_obj_get_child(s_ui.home_tile, 1)));
     test_network_view(display);
     test_voice_panel(display);
     system_ui_delete_home_locked();
