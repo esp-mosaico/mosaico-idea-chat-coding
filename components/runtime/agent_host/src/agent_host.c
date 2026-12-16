@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "claw_task.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/semphr.h"
@@ -25,6 +26,12 @@
 #define ROUTE_HISTORY_ITEMS 128
 #define ROUTE_WAIT_ITEMS 32
 #define ROUTE_WAIT_MS 2000
+
+#if CONFIG_AGENT_HOST_INTERNAL_WORKER
+#define WORKER_STACK_POLICY CLAW_TASK_STACK_INTERNAL_ONLY
+#else
+#define WORKER_STACK_POLICY CLAW_TASK_STACK_PREFER_PSRAM
+#endif
 
 typedef struct pending_t {
     agent_host_reply_route_t route;
@@ -777,6 +784,15 @@ static void worker(void *arg)
     claw_task_delete(NULL);
 }
 
+static void *worker_calloc(size_t count, size_t size)
+{
+#if CONFIG_AGENT_HOST_INTERNAL_WORKER
+    return heap_caps_calloc(count, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#else
+    return calloc(count, size);
+#endif
+}
+
 esp_err_t agent_host_create(const agent_host_config_t *config, agent_host_handle_t *out)
 {
     if (!config || !out) {
@@ -789,12 +805,12 @@ esp_err_t agent_host_create(const agent_host_config_t *config, agent_host_handle
         ESP_LOGE(TAG, "Invalid session limits");
         return ESP_ERR_INVALID_ARG;
     }
-    agent_host_handle_t h = calloc(1, sizeof(*h));
+    agent_host_handle_t h = worker_calloc(1, sizeof(*h));
     if (!h) {
         return ESP_ERR_NO_MEM;
     }
     h->config = *config;
-    h->sessions = calloc(h->config.max_sessions, sizeof(*h->sessions));
+    h->sessions = worker_calloc(h->config.max_sessions, sizeof(*h->sessions));
     h->routes = calloc(ROUTE_HISTORY_ITEMS, sizeof(*h->routes));
     h->mutex = xSemaphoreCreateMutex();
     h->observer_lock = xSemaphoreCreateMutex();
@@ -807,7 +823,7 @@ esp_err_t agent_host_create(const agent_host_config_t *config, agent_host_handle
                                      .stack_size = SERVICE_STACK_BYTES,
                                      .priority = 2,
                                      .core_id = tskNO_AFFINITY,
-                                     .stack_policy = CLAW_TASK_STACK_PREFER_PSRAM
+                                     .stack_policy = WORKER_STACK_POLICY
                                     };
     atomic_store(&h->running, true);
     if (claw_task_create(&task, worker, h, NULL) != pdPASS) {

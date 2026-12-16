@@ -10,8 +10,11 @@
 #include "bsp/esp_mosaico.h"
 #include "claw_paths.h"
 #include "esp_board_manager_includes.h"
+#include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_private/freertos_idf_additions_priv.h"
+#include "esp_private/system_internal.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -44,6 +47,34 @@ static const char *TAG = "mosaico_integration";
 /* The Board Manager device handles point here so they stay non-NULL even when unavailable. */
 static mosaico_camera_service_handle_t s_camera_service;
 static claw_board_storage_handle_t s_nand_storage;
+
+#if CONFIG_MOSAICO_CPU1_PSRAM_STACKS
+/* These drivers use vTaskDelete, including self-deletion. Use IDF's dynamic
+ * stack allocator so the port still owns TCB and coprocessor cleanup. */
+BaseType_t mosaico_create_pinned_task(TaskFunction_t entry, const char *name, uint32_t stack_bytes, void *arg,
+                                      UBaseType_t priority, TaskHandle_t *task, BaseType_t core)
+{
+    if (core != 1) {
+        return xTaskCreatePinnedToCore(entry, name, stack_bytes, arg, priority, task, core);
+    }
+    return prvTaskCreateDynamicPinnedToCoreWithCaps(entry, name, stack_bytes, arg, priority, core,
+                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, task);
+}
+#endif
+
+#if CONFIG_ESP_IRIS_ENABLE && CONFIG_SPIRAM_XIP_FROM_PSRAM && CONFIG_ESP_PANIC_HANDLER_IRAM
+bool iris_services_restart_claimed(void);
+
+/* A CPU-only reset after a panic can stall the next S31 XIP boot until the
+ * LP watchdog resets the chip. The SDK has already recorded the reset hint.
+ * Reuse Iris's digital self-reset after cache writeback and clock restore. */
+bool IRAM_ATTR mosaico_use_digital_reset(void)
+{
+    const esp_reset_reason_t hint = esp_reset_reason_get_hint();
+    return hint == ESP_RST_PANIC || hint == ESP_RST_INT_WDT || hint == ESP_RST_TASK_WDT ||
+           iris_services_restart_claimed();
+}
+#endif
 
 /* I2S installs its DMA interrupts on the core calling the driver. Board
  * Manager owns the configuration and handle until this synchronous call returns. */

@@ -1,0 +1,18 @@
+# Keep existing sdkconfigs safe when upgrading a board with auto-suspend.
+config MOSAICO_FLASH_COREDUMP
+    bool
+    default y if ESP_COREDUMP_ENABLE_TO_FLASH
+    select ESP_PANIC_HANDLER_IRAM
+    select SPI_FLASH_PLACE_FUNCTIONS_IN_IRAM
+
+config MOSAICO_CPU1_PSRAM_STACKS
+    bool "Place Mosaico Core 1 task stacks in PSRAM"
+    depends on SPIRAM_XIP_FROM_PSRAM && SPI_FLASH_AUTO_SUSPEND && FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+    depends on !FREERTOS_UNICORE && !FREERTOS_SMP && !FREERTOS_USE_TICKLESS_IDLE
+    default y
+    select APP_XIAOZHI_STACK_PSRAM if APP_XIAOZHI
+    help
+        Use external stacks for the second idle and IPC tasks, TinyUSB,
+        audio capture, mixing and voice. Keep interrupt stacks and task
+        control blocks internal. Do not suspend caches from IPC callbacks
+        or enter light sleep from an idle hook in this configuration.
