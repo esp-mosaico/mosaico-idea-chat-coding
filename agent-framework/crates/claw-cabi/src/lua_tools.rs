@@ -275,7 +275,8 @@ impl LuaTool {
             JobsAction::Get => {
                 let selector = selector(args.job_id.as_deref(), args.name.as_deref())?;
                 // Querying a failed/still-running job is a successful query.
-                let snapshot = self.host.snapshot(&selector, &context)?;
+                let id = self.host.resolve_job(&context, selector)?;
+                let snapshot = self.host.snapshot(&id, &context)?;
                 compact_output(output(snapshot.content), View::Job)
             }
             JobsAction::Tail => {
@@ -295,7 +296,8 @@ impl LuaTool {
                 if max == 0 || max > MAX_INLINE_BYTES {
                     return invalid("max_bytes must be 1..=16384");
                 }
-                self.host.tail(&context, &selector, since, max).map(output)
+                let id = self.host.resolve_job(&context, selector)?;
+                self.host.tail(&context, &id, since, max).map(output)
             }
             JobsAction::Stop => self.stop(&context, &args).await,
         }
@@ -312,7 +314,8 @@ impl LuaTool {
         if let Some(exclusive) = &args.exclusive {
             cstring(exclusive, 31, "exclusive")?;
         }
-        let jobs: Vec<Value> = if args.all {
+        // Resolve once before cancellation. Replacement jobs must never join this set.
+        let ids: Vec<CString> = if args.all {
             if args.job_id.is_some() || args.name.is_some() {
                 return invalid("all cannot be combined with job_id/name");
             }
@@ -323,56 +326,63 @@ impl LuaTool {
                         job.get("exclusive").and_then(Value::as_str) == Some(filter)
                     })
                 })
-                .collect()
+                .map(|job| {
+                    job.get("job_id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| native_error("Lua job id", 0x103))
+                        .and_then(|id| cstring(id, 16, "native job id"))
+                })
+                .collect::<ToolResult<_>>()?
         } else {
-            let selector = selector(args.job_id.as_deref(), args.name.as_deref())?;
-            vec![parse_native(
-                &self.host.snapshot(&selector, context)?.content,
+            vec![self.host.resolve_job(
+                context,
+                selector(args.job_id.as_deref(), args.name.as_deref())?,
             )?]
         };
-        // Freeze IDs before cancellation; newly created jobs are never swept by
-        // a later poll, and a reused name cannot redirect a stop request.
-        let ids: Vec<CString> = jobs
-            .iter()
-            .map(|job| {
-                job.get("job_id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| native_error("Lua job id", 0x103))
-                    .and_then(|id| cstring(id, 16, "native job id"))
-            })
-            .collect::<ToolResult<_>>()?;
         for id in &ids {
             match self.host.cancel(context, id) {
                 Ok(()) | Err(ESP_ERR_NOT_FOUND) => (),
                 Err(error) => return Err(native_error("cancel Lua job", error)),
             }
         }
+        // All cancels are in flight. Poll the first unfinished ID with one shared
+        // deadline, and only pay for JSON once when returning the receipt.
         let started = Instant::now();
-        loop {
-            let mut snapshots: Vec<Box<RawValue>> = Vec::with_capacity(ids.len());
-            let mut complete = true;
+        let budget = Duration::from_millis(u64::from(wait_ms));
+        if wait_ms != 0 {
             for id in &ids {
-                let (snapshot, finished) = match self.host.snapshot_raw(id, context) {
-                    Ok(result) => compact_job(&result.content)?,
-                    Err(ESP_ERR_NOT_FOUND) => (
-                        RawValue::from_string(
-                            json!({"job_id":id.to_string_lossy(),"status":"expired"}).to_string(),
+                while started.elapsed() < budget && !self.host.terminal(context, id)? {
+                    let remaining = budget.saturating_sub(started.elapsed());
+                    if !remaining.is_zero() {
+                        delay(
+                            remaining.min(Duration::from_millis(STOP_POLL_MS)),
+                            "Lua stop timer",
                         )
-                        .map_err(|_| native_error("encode Lua result", 0x103))?,
-                        true,
-                    ),
-                    Err(error) => return Err(native_error("read cancelled Lua job", error)),
-                };
-                complete &= finished;
-                snapshots.push(snapshot);
+                        .await?;
+                    }
+                }
             }
-            if complete || started.elapsed() >= Duration::from_millis(u64::from(wait_ms)) {
-                return Ok(output(
-                    json!({"accepted":true,"complete":complete,"jobs":snapshots}).to_string(),
-                ));
-            }
-            delay(Duration::from_millis(STOP_POLL_MS), "Lua stop timer").await?;
         }
+        let mut snapshots: Vec<Box<RawValue>> = Vec::with_capacity(ids.len());
+        let mut complete = true;
+        for id in &ids {
+            let (snapshot, finished) = match self.host.snapshot_raw(id, context) {
+                Ok(result) => compact_job(&result.content)?,
+                Err(ESP_ERR_NOT_FOUND) => (
+                    RawValue::from_string(
+                        json!({"job_id":id.to_string_lossy(),"status":"expired"}).to_string(),
+                    )
+                    .map_err(|_| native_error("encode Lua result", 0x103))?,
+                    true,
+                ),
+                Err(error) => return Err(native_error("read cancelled Lua job", error)),
+            };
+            complete &= finished;
+            snapshots.push(snapshot);
+        }
+        Ok(output(
+            json!({"accepted":true,"complete":complete,"jobs":snapshots}).to_string(),
+        ))
     }
 }
 

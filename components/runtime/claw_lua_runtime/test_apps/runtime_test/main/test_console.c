@@ -115,6 +115,21 @@ esp_err_t __wrap_claw_lua_runtime_tail(claw_lua_runtime_handle_t r, const char *
     return *out ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
+esp_err_t __real_claw_lua_runtime_job_state(claw_lua_runtime_handle_t r, claw_lua_job_selector_t kind, const char *key,
+                                            const claw_execution_context_t *ctx, claw_lua_job_state_t *out);
+esp_err_t __wrap_claw_lua_runtime_job_state(claw_lua_runtime_handle_t r, claw_lua_job_selector_t kind, const char *key,
+                                            const claw_execution_context_t *ctx, claw_lua_job_state_t *out)
+{
+    if (!s_fake) {
+        return __real_claw_lua_runtime_job_state(r, kind, key, ctx, out);
+    }
+    check_context(ctx);
+    assert(!strcmp(key, CONSOLE_JOB_ID));
+    strcpy(out->job_id, CONSOLE_JOB_ID);
+    out->status = CLAW_LUA_JOB_RUNNING;
+    return ESP_OK;
+}
+
 esp_err_t __real_claw_lua_runtime_cancel(claw_lua_runtime_handle_t r, const char *id, const claw_execution_context_t *ctx);
 esp_err_t __wrap_claw_lua_runtime_cancel(claw_lua_runtime_handle_t r, const char *id, const claw_execution_context_t *ctx)
 {

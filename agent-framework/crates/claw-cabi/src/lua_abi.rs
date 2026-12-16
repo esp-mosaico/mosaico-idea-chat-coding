@@ -50,6 +50,20 @@ pub(crate) struct LuaRequest {
 
 #[repr(C)]
 #[derive(Default)]
+pub(crate) struct JobState {
+    pub job_id: [c_char; JOB_ID_BYTES],
+    pub status: c_int,
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy)]
+pub(crate) enum JobKey {
+    Id = 0,
+    Name = 1,
+}
+
+#[repr(C)]
+#[derive(Default)]
 pub(crate) struct JobSnapshot {
     pub job_id: [c_char; JOB_ID_BYTES],
     pub status: c_int,
@@ -79,6 +93,14 @@ extern "C" {
         wait_ms: *mut u32,
         job_id: *mut c_char,
     ) -> c_int;
+    pub(crate) fn claw_lua_runtime_job_state(
+        runtime: *mut c_void,
+        kind: JobKey,
+        key: *const c_char,
+        context: *const ExecutionContext,
+        state: *mut JobState,
+    ) -> c_int;
+    pub(crate) fn claw_lua_job_status_terminal(status: c_int) -> bool;
     pub(crate) fn claw_lua_runtime_get(
         runtime: *mut c_void,
         selector: *const c_char,

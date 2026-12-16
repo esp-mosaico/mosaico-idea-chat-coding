@@ -82,9 +82,13 @@ static int command(void *ctx, int argc, char **argv)
         if (argc < 3 || argc > 4 || (argc == 4 && !decimal(argv[3], LUA_CONSOLE_WAIT_MS, &wait))) {
             goto done;
         }
-        err = claw_lua_runtime_cancel(runtime, argv[2], &console_context);
+        claw_lua_job_state_t state;
+        err = claw_lua_runtime_job_state(runtime, CLAW_LUA_JOB_AUTO, argv[2], &console_context, &state);
         if (err == ESP_OK) {
-            err = claw_lua_runtime_wait(runtime, argv[2], &console_context, wait, &result);
+            err = claw_lua_runtime_cancel(runtime, state.job_id, &console_context);
+        }
+        if (err == ESP_OK) {
+            err = claw_lua_runtime_wait(runtime, state.job_id, &console_context, wait, &result);
         }
     }
 done:
