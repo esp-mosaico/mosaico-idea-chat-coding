@@ -11,6 +11,20 @@
 
 typedef struct claw_xiaozhi_service *claw_xiaozhi_handle_t;
 
+#if CONFIG_APP_XIAOZHI_EVAL
+struct cJSON;
+/**
+ * @brief Start an isolated PCM evaluation or read the current generation.
+ * @param[in] s Voice service.
+ * @param[in,out] pcm Owned heap buffer of mono S16LE at 16 kHz. Pass NULL to poll.
+ *                    On transfer, *pcm is cleared. The caller frees any remaining buffer.
+ * @param[in] bytes PCM byte count, zero when polling.
+ * @param[out] out Caller-owned JSON object. The trace is visible only after the worker stops.
+ * @return ESP_OK on success, ESP_ERR_INVALID_STATE if busy or disabled, or an argument/allocation error.
+ */
+esp_err_t claw_xiaozhi_eval(claw_xiaozhi_handle_t s, char **pcm, size_t bytes, struct cJSON *out);
+#endif
+
 #define CLAW_XIAOZHI_APP_ID_BYTES 64
 
 #define CLAW_XIAOZHI_TITLE_BYTES 97

@@ -196,6 +196,9 @@ static esp_err_t received(conversation_t *c, const cJSON *msg)
             err = xz_audio_open(&c->audio);
         }
         if (err == ESP_OK) {
+#if CONFIG_APP_XIAOZHI_EVAL
+            xz_audio_set_eval(c->audio, &c->owner->eval);
+#endif
             err = xz_audio_open_input(c->audio);
         }
         if (err != ESP_OK) {
@@ -219,6 +222,12 @@ static esp_err_t received(conversation_t *c, const cJSON *msg)
     } else if (!strcmp(type, "stt")) {
         const char *text = xz_string(msg, "text");
         if (text && *text) {
+#if CONFIG_APP_XIAOZHI_EVAL
+            esp_err_t err = xz_eval_stt(&c->owner->eval, text);
+            if (err != ESP_OK) {
+                return err;
+            }
+#endif
             c->awaiting_reply = true;
             xz_chat_begin(c->owner, xz_tools_hint_echo(c->tools, text) ? NULL : text);
         }
@@ -231,6 +240,11 @@ static esp_err_t received(conversation_t *c, const cJSON *msg)
         } else if (state && !strcmp(state, "sentence_start")) {
             xz_chat_reply(c->owner, xz_string(msg, "text"));
         } else if (state && !strcmp(state, "stop") && !c->listening) {
+#if CONFIG_APP_XIAOZHI_EVAL
+            if (c->owner->eval.stt && !c->owner->eval.reply_us) {
+                c->owner->eval.reply_us = esp_timer_get_time();
+            }
+#endif
             if (!c->udp_audio) {
                 return finish_playback(c);
             }
@@ -302,6 +316,11 @@ static esp_err_t run_conversation(conversation_t *c, const xz_endpoint_t *ep)
             }
         }
         free(packet);
+#if CONFIG_APP_XIAOZHI_EVAL
+        if (xz_eval_done(&c->owner->eval)) {
+            break;
+        }
+#endif
         if (err == ESP_OK && !c->finished) {
             err = play_pending(c);
         }
@@ -486,6 +505,11 @@ static esp_err_t converse(claw_xiaozhi_handle_t s, const connection_t *link, boo
 static void finish_conversation(claw_xiaozhi_handle_t s, esp_err_t err)
 {
     xSemaphoreTake(s->mutex, portMAX_DELAY);
+#if CONFIG_APP_XIAOZHI_EVAL
+    free(s->eval.pcm);
+    s->eval.pcm = NULL;
+    s->eval.cancelled = atomic_load(&s->ending);
+#endif
     if (atomic_load(&s->ending)) {
         s->status.binding_session = false;
         err = ESP_OK;
@@ -671,6 +695,9 @@ static void worker(void *ctx)
     s->status.wake_active = false;
     s->status.wake_error = ESP_OK;
     s->worker_live = s->running = false;
+#if CONFIG_APP_XIAOZHI_EVAL
+    xz_eval_clear(&s->eval);
+#endif
     s->status.binding_session = false;
     s->status.activation_url[0] = 0;
     s->status.activation_code[0] = 0;
@@ -755,6 +782,11 @@ esp_err_t claw_xiaozhi_start_conversation(claw_xiaozhi_handle_t s)
 
 static esp_err_t start_locked(claw_xiaozhi_handle_t s, uint32_t *owned_generation)
 {
+#if CONFIG_APP_XIAOZHI_EVAL
+    if (!s->eval.pcm) {
+        return ESP_ERR_INVALID_STATE;
+    }
+#endif
     esp_err_t err = ESP_OK;
     if (!s->enabled || s->draining || (s->running && atomic_load(&s->ending))) {
         err = ESP_ERR_INVALID_STATE;
@@ -784,6 +816,49 @@ static esp_err_t start_locked(claw_xiaozhi_handle_t s, uint32_t *owned_generatio
     }
     return err;
 }
+
+#if CONFIG_APP_XIAOZHI_EVAL
+esp_err_t claw_xiaozhi_eval(claw_xiaozhi_handle_t s, char **pcm, size_t bytes, cJSON *out)
+{
+    if (!s || !out || (pcm && (!*pcm || !bytes || bytes % sizeof(int16_t)))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    xSemaphoreTake(s->mutex, portMAX_DELAY);
+    esp_err_t err = ESP_OK;
+    if (pcm) {
+        if (!s->enabled || s->draining || s->running) {
+            err = ESP_ERR_INVALID_STATE;
+        } else {
+            cJSON *calls = cJSON_CreateArray();
+            if (!calls) {
+                err = ESP_ERR_NO_MEM;
+            } else {
+                xz_eval_clear(&s->eval);
+                s->eval = (xz_eval_t) {
+                    .pcm = *pcm, .bytes = bytes, .calls = calls
+                };
+                *pcm = NULL;
+                err = start_locked(s, NULL);
+                if (err != ESP_OK) {
+                    xz_eval_clear(&s->eval);
+                }
+            }
+        }
+    }
+    if (err == ESP_OK && (!cJSON_AddNumberToObject(out, "generation", s->status.generation) ||
+                          !cJSON_AddBoolToObject(out, "running", s->running) ||
+                          !cJSON_AddStringToObject(out, "state", s->status.state) ||
+                          !cJSON_AddStringToObject(out, "error", esp_err_to_name(s->status.error)) ||
+                          !cJSON_AddNumberToObject(out, "sent_frames", s->status.sent_frames))) {
+        err = ESP_ERR_NO_MEM;
+    }
+    if (err == ESP_OK && !s->running && s->eval.calls) {
+        err = xz_eval_snapshot(&s->eval, out);
+    }
+    xSemaphoreGive(s->mutex);
+    return err;
+}
+#endif
 
 esp_err_t xz_start(claw_xiaozhi_handle_t s, uint32_t *owned_generation)
 {
@@ -968,6 +1043,9 @@ esp_err_t claw_xiaozhi_delete(claw_xiaozhi_handle_t s)
     vSemaphoreDelete(s->done);
     vSemaphoreDelete(s->wake);
     vSemaphoreDelete(s->mutex);
+#if CONFIG_APP_XIAOZHI_EVAL
+    xz_eval_clear(&s->eval);
+#endif
     free(s);
     return ESP_OK;
 }

@@ -94,6 +94,9 @@ typedef struct {
     claw_event_router_handle_t router;   /*!< Event router handle; NULL when the event router is not compiled in */
     void (*voice_status)(void *ctx, struct cJSON *json); /*!< Optional Xiaozhi status snapshot under the runtime lease */
     esp_err_t (*voice_control)(void *ctx, bool start); /*!< Publish the manual voice trigger or end the conversation */
+#if CONFIG_APP_XIAOZHI_EVAL
+    esp_err_t (*voice_eval)(void *ctx, char **pcm, size_t bytes, struct cJSON *out); /*!< Takes PCM on admission */
+#endif
     void *voice_ctx;                     /*!< Borrowed context for the voice callbacks */
     claw_service_ref_handle_t scheduler; /*!< Scheduler reference; NULL when not compiled in */
     claw_service_ref_handle_t pkg;       /*!< Skills Lab package manager reference; NULL when not compiled in */

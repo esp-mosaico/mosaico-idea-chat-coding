@@ -12,6 +12,9 @@
 #include "lua.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#if CONFIG_APP_XIAOZHI_EVAL
+#include "xiaozhi_eval.h"
+#endif
 
 #define XZ_FRAME_MS 60
 #define XZ_INPUT_HZ 16000
@@ -71,6 +74,9 @@ typedef struct {
 } xz_chat_t;
 
 struct claw_xiaozhi_service {
+#if CONFIG_APP_XIAOZHI_EVAL
+    xz_eval_t eval; // Worker owns the trace while running. Only publish after finish under mutex.
+#endif
     SemaphoreHandle_t mutex, done, wake;
     claw_service_ref_handle_t ref;
     bool enabled, draining, worker_live; // Protected by mutex. Only the worker owns network handles.
@@ -134,6 +140,9 @@ esp_err_t xz_transport_poll(xz_transport_t t, xz_packet_t **out, uint32_t wait_m
 // The worker opens playback first and attaches capture once the voice hello succeeds.
 esp_err_t xz_audio_open(xz_audio_t *out);
 esp_err_t xz_audio_open_input(xz_audio_t a);
+#if CONFIG_APP_XIAOZHI_EVAL
+void xz_audio_set_eval(xz_audio_t a, xz_eval_t *eval);
+#endif
 void xz_audio_close(xz_audio_t a);
 esp_err_t xz_audio_capture(xz_audio_t a, xz_transport_t t, bool *sent, bool *quiet);
 // With wait=false, defer decoding until a nominal frame fits in the mixer.

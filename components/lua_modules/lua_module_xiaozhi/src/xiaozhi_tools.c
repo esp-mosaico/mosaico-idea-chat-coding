@@ -540,6 +540,17 @@ static esp_err_t start_agent(xz_tools_t t, xz_transport_t net, const char *sessi
 static esp_err_t dispatch_call(xz_tools_t t, xz_transport_t net, const char *session, const cJSON *id,
                                const cJSON *params, bool modern)
 {
+#if CONFIG_APP_XIAOZHI_EVAL
+    // Fail closed before validation, task submission, App dispatch or a router fallback.
+    char *reply = NULL;
+    bool failed = false;
+    esp_err_t mock_err = xz_eval_call(&t->owner->eval, id, params, &reply, &failed);
+    if (mock_err == ESP_OK) {
+        mock_err = tool_result(net, session, id, modern, failed, reply ? reply : "{\"mock\":true}");
+    }
+    cJSON_free(reply);
+    return mock_err;
+#endif
     const char *name = xz_string(params, "name");
     const cJSON *args = cJSON_GetObjectItemCaseSensitive(params, "arguments");
     if (!name || !*name || strlen(name) >= XZ_TOOL_NAME || strlen(session) >= XZ_SESSION_BYTES ||
