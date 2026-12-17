@@ -52,16 +52,6 @@ static const char *TAG = "display_service";
 #define DISPLAY_SERVICE_CO5300_COLUMN_MASK 3
 #define DISPLAY_SERVICE_CO5300_ROW_MASK 1
 
-/* LVGL's default wait spins on an external RAM flag shared with the SPI
- * completion ISR. Only the adapter may release the DMA buffer. Recheck
- * the same volatile flag after sleeping, including on synchronous errors. */
-static void display_service_wait_for_flush(lv_display_t *display)
-{
-    while (display->flushing) {
-        vTaskDelay(1);
-    }
-}
-
 static void display_service_round_co5300_area(lv_area_t *area, void *user_data)
 {
     (void)user_data;
@@ -130,6 +120,7 @@ typedef struct {
     uint8_t *raw_staging;
     size_t raw_staging_bytes;
 #if CONFIG_ESP_BOARD_ESP_MOSAICO
+    SemaphoreHandle_t flush_done; // Shared by the SPI completion ISR and the LVGL task.
     display_service_co5300_te_t raw_te; // Owned by the RAW session under dummy_mutex.
 #endif
     lv_display_t *display;
@@ -161,6 +152,63 @@ typedef struct {
 } display_service_state_t;
 
 EXT_RAM_BSS_ATTR static display_service_state_t s_display;
+
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+static bool IRAM_ATTR display_service_color_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *event, void *ctx)
+{
+    (void)io;
+    (void)event;
+    display_service_state_t *state = ctx;
+    // Forward every completion, including RAW blits. The adapter alone marks
+    // LVGL's buffer ready, before we wake a task waiting to reuse it.
+    bool yield = esp_lv_adapter_display_notify_color_trans_done_from_isr(state->display);
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(state->flush_done, &woken);
+    return yield || woken == pdTRUE;
+}
+
+static void display_service_wait_for_flush(lv_display_t *display)
+{
+    // An earlier DMA may have finished during drawing, leaving a token.
+    // Recheck the flag after every wake. Synchronous failures clear it too.
+    while (display->flushing) {
+        xSemaphoreTake(s_display.flush_done, portMAX_DELAY);
+    }
+}
+
+static esp_err_t display_service_enable_flush_signal(void)
+{
+    const esp_lcd_panel_io_callbacks_t callbacks = {
+        .on_color_trans_done = display_service_color_done,
+    };
+    s_display.flush_done = xSemaphoreCreateBinary();
+    ESP_RETURN_ON_FALSE(s_display.flush_done, ESP_ERR_NO_MEM, TAG, "create flush semaphore failed");
+    esp_err_t err = esp_lcd_panel_io_register_event_callbacks(s_display.io, &callbacks, &s_display);
+    if (err != ESP_OK) {
+        vSemaphoreDelete(s_display.flush_done);
+        s_display.flush_done = NULL;
+        return err;
+    }
+    lv_display_set_flush_wait_cb(s_display.display, display_service_wait_for_flush);
+    return ESP_OK;
+}
+
+static esp_err_t display_service_disable_flush_signal(void)
+{
+    // Quiesce both producers and drain queued SPI transactions without
+    // sending another command before detaching the ISR.
+    if (s_display.adapter_started) {
+        ESP_RETURN_ON_ERROR(esp_lv_adapter_pause(-1), TAG, "pause display failed");
+    }
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(s_display.io, -1, NULL, 0), TAG, "drain panel IO failed");
+    const esp_lcd_panel_io_callbacks_t callbacks = {0};
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_register_event_callbacks(s_display.io, &callbacks, NULL),
+                        TAG, "detach panel callback failed");
+    vSemaphoreDelete(s_display.flush_done);
+    s_display.flush_done = NULL;
+    return ESP_OK;
+}
+#endif
 
 static esp_err_t display_service_scene_acquire_ex(const display_service_scene_config_t *config);
 static esp_err_t display_service_scene_load_screen(void *owner_ctx, lv_obj_t *screen);
@@ -774,10 +822,14 @@ esp_err_t display_service_start(const display_service_config_t *config)
     ESP_GOTO_ON_ERROR(esp_lv_adapter_init(&adapter_config), fail, TAG, "init LVGL adapter failed");
     s_display.adapter_initialized = true;
 
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+    ESP_GOTO_ON_ERROR(esp_lv_adapter_set_default_display_idf_callback_registration_enabled(false),
+                      fail, TAG, "take ownership of panel callbacks failed");
+#endif
     s_display.display = display_service_register_adapter_display(lcd_cfg, lcd_handles, buffer_lines);
     ESP_GOTO_ON_FALSE(s_display.display != NULL, ESP_FAIL, fail, TAG, "register LVGL adapter display failed");
 #if CONFIG_ESP_BOARD_ESP_MOSAICO
-    lv_display_set_flush_wait_cb(s_display.display, display_service_wait_for_flush);
+    ESP_GOTO_ON_ERROR(display_service_enable_flush_signal(), fail, TAG, "register flush signal failed");
     ESP_GOTO_ON_ERROR(esp_lv_adapter_set_area_rounder_cb(s_display.display, display_service_round_co5300_area, NULL),
                       fail, TAG, "register CO5300 area rounder failed");
 #endif
@@ -830,6 +882,13 @@ void display_service_stop(void)
         (void)esp_lv_adapter_set_dummy_draw(s_display.display, false);
     }
 #if CONFIG_ESP_BOARD_ESP_MOSAICO
+    if (s_display.flush_done && display_service_disable_flush_signal() != ESP_OK) {
+        // Retain ISR resources until a subsequent stop can safely detach them.
+        if (raw_locked) {
+            display_service_dummy_unlock();
+        }
+        return;
+    }
     display_service_co5300_te_delete(s_display.raw_te);
     s_display.raw_te = NULL;
 #endif

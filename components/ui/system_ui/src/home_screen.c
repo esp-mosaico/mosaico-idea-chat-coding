@@ -6,12 +6,21 @@
 #include "system_ui_private.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "display_service.h"
 #include "esp_check.h"
 #include "esp_log.h"
+
+#include "src/core/lv_obj_draw_private.h"
+#include "src/misc/lv_area_private.h"
+#include "src/misc/lv_timer_private.h"
+
+#define SYSTEM_UI_SWIPE_FRAME_MS 20
+#define SYSTEM_UI_SWIPE_TOUCH_MS 10
+#define SYSTEM_UI_SWIPE_JOIN_GAP 20
 
 #define SYSTEM_UI_HOME_CLOCK_CENTER_PCT 45
 #define SYSTEM_UI_HOME_DATE_Y_PCT 56
@@ -183,20 +192,35 @@ static esp_err_t start_home_clock(void)
     return ESP_OK;
 }
 
+lv_obj_t *system_ui_add_tile_locked(uint8_t column, lv_dir_t dir)
+{
+    lv_obj_t *tile = lv_tileview_add_tile(s_ui.tileview, column, 0, dir);
+    if (!tile) {
+        return NULL;
+    }
+    // Only the children paint pixels. Scroll damage relies on every tile
+    // sharing this transparent, borderless surface.
+    lv_obj_set_style_bg_opa(tile, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(tile, 0, 0);
+    lv_obj_set_style_pad_all(tile, 0, 0);
+    lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+    system_ui_apply_font(tile);
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (column && system_ui_christmas_full()) {
+        system_ui_christmas_garland(tile);
+    }
+#endif
+    return tile;
+}
+
 static esp_err_t system_ui_create_home_tile_locked(void)
 {
     system_ui_home_layout_t layout = system_ui_home_layout();
     lv_dir_t dir = s_ui.launcher_app_count > 0 ? LV_DIR_RIGHT : LV_DIR_NONE;
 
     /* The home page is the first tile; launcher pages, when present, sit to the right. */
-    s_ui.home_tile = lv_tileview_add_tile(s_ui.tileview, 0, 0, dir);
+    s_ui.home_tile = system_ui_add_tile_locked(0, dir);
     ESP_RETURN_ON_FALSE(s_ui.home_tile != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create home tile failed");
-    lv_obj_set_style_bg_color(s_ui.home_tile, system_ui_color(SYSTEM_UI_COLOR_BG), 0);
-    lv_obj_set_style_bg_opa(s_ui.home_tile, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(s_ui.home_tile, 0, 0);
-    lv_obj_set_style_pad_all(s_ui.home_tile, 0, 0);
-    lv_obj_clear_flag(s_ui.home_tile, LV_OBJ_FLAG_SCROLLABLE);
-    system_ui_apply_font(s_ui.home_tile);
 
     bool compact_clock = false;
     const lv_font_t *font = s_ui.font ? s_ui.font : lv_font_get_default();
@@ -269,6 +293,197 @@ static esp_err_t system_ui_create_home_tile_locked(void)
     return start_home_clock();
 }
 
+// LVGL 9.5 only exposes a period setter. Save each existing timer's
+// period under the display lock, preserving faster board-specific settings.
+static void speed_up_timer(system_ui_timer_period_t *saved, lv_timer_t *timer, uint32_t period)
+{
+    if (timer && !saved->timer && timer->period > period) {
+        saved->timer = timer;
+        saved->period = timer->period;
+        lv_timer_set_period(timer, period);
+    }
+}
+
+static void restore_timer(system_ui_timer_period_t *saved)
+{
+    if (!saved->timer) {
+        return;
+    }
+    // A pointer can be unregistered or animation timing switched to vsync.
+    for (lv_timer_t *t = lv_timer_get_next(NULL); t; t = lv_timer_get_next(t)) {
+        if (t == saved->timer) {
+            lv_timer_set_period(t, saved->period);
+            break;
+        }
+    }
+    saved->timer = NULL;
+}
+
+static void stop_swipe(void)
+{
+    restore_timer(&s_ui.swipe_touch);
+    restore_timer(&s_ui.swipe_refresh);
+    restore_timer(&s_ui.swipe_anim);
+}
+
+static void swipe_timing(lv_event_t *event)
+{
+    if (lv_event_get_target(event) != lv_event_get_current_target(event)) {
+        return;
+    }
+    switch (lv_event_get_code(event)) {
+    case LV_EVENT_SCROLL_BEGIN: {
+        lv_display_t *display = lv_obj_get_display(s_ui.tileview);
+        if (lv_display_get_screen_active(display) != s_ui.home_screen) {
+            return;
+        }
+        lv_indev_t *input = lv_indev_active();
+        if (input && lv_indev_get_type(input) == LV_INDEV_TYPE_POINTER && lv_indev_get_state(input) == LV_INDEV_STATE_PRESSED) {
+            speed_up_timer(&s_ui.swipe_touch, lv_indev_get_read_timer(input), SYSTEM_UI_SWIPE_TOUCH_MS);
+        }
+        speed_up_timer(&s_ui.swipe_refresh, lv_display_get_refr_timer(display), SYSTEM_UI_SWIPE_FRAME_MS);
+        speed_up_timer(&s_ui.swipe_anim, lv_anim_get_timer(), SYSTEM_UI_SWIPE_FRAME_MS);
+        break;
+    }
+    case LV_EVENT_SCROLL_THROW_BEGIN:
+        restore_timer(&s_ui.swipe_touch);
+        break;
+    case LV_EVENT_SCROLL_END: {
+        // The input device can report END while its snap animation is still running.
+        lv_point_t target;
+        lv_obj_get_scroll_end(s_ui.tileview, &target);
+        if (target.x == lv_obj_get_scroll_x(s_ui.tileview)) {
+            stop_swipe();
+        }
+        break;
+    }
+    case LV_EVENT_REFR_START:
+        // A cancelled pointer or an animation deleted before its first
+        // tick can disappear without a matching SCROLL_END.
+        if ((s_ui.swipe_touch.timer || s_ui.swipe_refresh.timer || s_ui.swipe_anim.timer) &&
+                !lv_obj_is_scrolling(s_ui.tileview)) {
+            stop_swipe();
+        }
+        break;
+    case LV_EVENT_SCREEN_UNLOAD_START:
+        stop_swipe();
+        break;
+    default:
+        break;
+    }
+}
+
+static void track_tile_scroll(lv_event_t *event)
+{
+    if (lv_event_get_target(event) != s_ui.tileview) {
+        return;
+    }
+    int32_t x = lv_obj_get_scroll_x(s_ui.tileview);
+    int32_t dx = x - s_ui.scroll_x;
+    s_ui.scroll_x = x;
+    s_ui.scroll_delta = 0;
+    lv_display_t *display = lv_obj_get_display(s_ui.tileview);
+    if (lv_display_is_invalidation_enabled(display) && lv_display_get_screen_active(display) == s_ui.home_screen &&
+            lv_obj_get_scroll_y(s_ui.tileview) == 0 && lv_obj_is_visible(s_ui.tileview) && abs(dx) < (int32_t)s_ui.width) {
+        s_ui.scroll_delta = dx;
+    }
+}
+
+// Keep adjacent title strips together. The gap costs less than another
+// object-tree traversal and SPI window, but leave the wider icon gaps alone.
+static void scroll_widget(lv_obj_t *child, int32_t dx, lv_area_t *pending)
+{
+    if (lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN)) {
+        return;
+    }
+    lv_area_t sweep;
+    lv_obj_get_coords(child, &sweep);
+    int32_t extra = lv_obj_get_ext_draw_size(child);
+    lv_area_increase(&sweep, extra, extra);
+    // Clip before adding the previous position. Clipping to the screen
+    // here would miss trailing pixels when a card slides off the edge.
+    lv_obj_t *parent = lv_obj_get_parent(child);
+    if (!lv_obj_has_flag(parent, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) {
+        lv_area_t clip;
+        lv_obj_get_coords(parent, &clip);
+        if (!lv_area_intersect(&sweep, &sweep, &clip)) {
+            return;
+        }
+    }
+    sweep.x1 += LV_MIN(dx, 0);
+    sweep.x2 += LV_MAX(dx, 0);
+    if (!lv_obj_area_is_visible(s_ui.tileview, &sweep)) {
+        return;
+    }
+    if (pending->x1 <= pending->x2) {
+        if (pending->y1 == sweep.y1 && pending->y2 == sweep.y2 &&
+                sweep.x1 <= pending->x2 + SYSTEM_UI_SWIPE_JOIN_GAP &&
+                pending->x1 <= sweep.x2 + SYSTEM_UI_SWIPE_JOIN_GAP) {
+            pending->x1 = LV_MIN(pending->x1, sweep.x1);
+            pending->x2 = LV_MAX(pending->x2, sweep.x2);
+            return;
+        }
+        lv_obj_invalidate_area(s_ui.tileview, pending);
+    }
+    *pending = sweep;
+}
+
+// LVGL 9.5 moves the children, emits SCROLL and immediately invalidates the
+// tileview. Narrow just that request, before the panel aligns the rectangles.
+static void invalidate_tile_scroll(lv_event_t *event)
+{
+    int32_t dx = s_ui.scroll_delta;
+    if (!dx) {
+        return;
+    }
+    s_ui.scroll_delta = 0;
+    lv_area_t *area = lv_event_get_invalidated_area(event);
+    if (lv_area_get_width(area) != (int32_t)s_ui.width || lv_area_get_height(area) != (int32_t)s_ui.height) {
+        return;
+    }
+
+    lv_area_t widgets = {.x2 = -1};
+    lv_area_t labels = {.x2 = -1};
+    for (uint32_t i = 0; i < lv_obj_get_child_count(s_ui.tileview); ++i) {
+        lv_obj_t *tile = lv_obj_get_child(s_ui.tileview, i);
+        lv_area_t bounds;
+        lv_obj_get_coords(tile, &bounds);
+        if (bounds.x2 + LV_MAX(dx, 0) < 0 || bounds.x1 + LV_MIN(dx, 0) >= (int32_t)s_ui.width) {
+            continue;
+        }
+        for (uint32_t j = 0; j < lv_obj_get_child_count(tile); ++j) {
+            lv_obj_t *child = lv_obj_get_child(tile, j);
+            if (lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN)) {
+                continue;
+            }
+#if CONFIG_SYSTEM_UI_HOME_LOBSTER
+            if (system_ui_home_lobster_scroll_locked(child, dx)) {
+                continue;
+            }
+#endif
+            // Transparent cards and QR containers paint only their contents.
+            // Include the entire surface while the pressed highlight is visible.
+            if (lv_obj_has_flag(child, SYSTEM_UI_FLAG_HIT_TARGET) && !lv_obj_get_style_bg_opa(child, 0) &&
+                    !lv_obj_get_ext_draw_size(child)) {
+                for (uint32_t k = 0; k < lv_obj_get_child_count(child); ++k) {
+                    lv_obj_t *item = lv_obj_get_child(child, k);
+                    scroll_widget(item, dx, lv_obj_check_type(item, &lv_label_class) ? &labels : &widgets);
+                }
+            } else {
+                scroll_widget(child, dx, &widgets);
+            }
+        }
+    }
+    if (widgets.x1 <= widgets.x2) {
+        *area = widgets;
+        if (labels.x1 <= labels.x2) {
+            lv_obj_invalidate_area(s_ui.tileview, &labels);
+        }
+    } else if (labels.x1 <= labels.x2) {
+        *area = labels;
+    }
+}
+
 esp_err_t system_ui_create_home_locked(void)
 {
     ESP_RETURN_ON_ERROR(system_ui_launcher_load_locked(), SYSTEM_UI_TAG, "load launcher failed");
@@ -281,17 +496,33 @@ esp_err_t system_ui_create_home_locked(void)
     lv_obj_set_style_pad_all(s_ui.home_screen, 0, 0);
     lv_obj_clear_flag(s_ui.home_screen, LV_OBJ_FLAG_SCROLLABLE);
 
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_christmas_full()) {
+        system_ui_christmas_wallpaper_locked();
+    }
+#endif
     s_ui.tileview = lv_tileview_create(s_ui.home_screen);
     ESP_RETURN_ON_FALSE(s_ui.tileview != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create tileview failed");
+    // Keep the wallpaper on the screen. The theme's SCROLLED style would
+    // otherwise invalidate the entire tree when the gesture starts or ends.
+    lv_obj_remove_style_all(s_ui.tileview);
     lv_obj_set_size(s_ui.tileview, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_style_bg_color(s_ui.tileview, system_ui_color(SYSTEM_UI_COLOR_BG), 0);
-    lv_obj_set_style_bg_opa(s_ui.tileview, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(s_ui.tileview, 0, 0);
-    lv_obj_set_style_pad_all(s_ui.tileview, 0, 0);
     lv_obj_set_scrollbar_mode(s_ui.tileview, LV_SCROLLBAR_MODE_OFF);
 
     ESP_RETURN_ON_ERROR(system_ui_create_home_tile_locked(), SYSTEM_UI_TAG, "create home tile failed");
     ESP_RETURN_ON_ERROR(system_ui_launcher_create_pages_locked(), SYSTEM_UI_TAG, "create launcher pages failed");
+    lv_display_t *display = lv_obj_get_display(s_ui.tileview);
+    s_ui.scroll_x = lv_obj_get_scroll_x(s_ui.tileview);
+    if (s_ui.launcher_first_tile) {
+        ESP_RETURN_ON_FALSE(lv_obj_add_event_cb(s_ui.tileview, swipe_timing, LV_EVENT_ALL, NULL) &&
+                            lv_obj_add_event_cb(s_ui.home_screen, swipe_timing, LV_EVENT_SCREEN_UNLOAD_START, NULL),
+                            ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "register swipe timing failed");
+        lv_display_add_event_cb(display, swipe_timing, LV_EVENT_REFR_START, NULL);
+        if (lv_display_get_render_mode(display) == LV_DISPLAY_RENDER_MODE_PARTIAL &&
+                lv_obj_add_event_cb(s_ui.tileview, track_tile_scroll, LV_EVENT_SCROLL, NULL)) {
+            lv_display_add_event_cb(display, invalidate_tile_scroll, LV_EVENT_INVALIDATE_AREA | LV_EVENT_PREPROCESS, NULL);
+        }
+    }
     lv_tileview_set_tile(s_ui.tileview, s_ui.home_tile, LV_ANIM_OFF);
     system_ui_load_screen_locked(s_ui.home_screen);
     return ESP_OK;
@@ -344,6 +575,7 @@ esp_err_t system_ui_reload_home(void)
 
 void system_ui_delete_home_locked(void)
 {
+    stop_swipe();
 #if CONFIG_SYSTEM_UI_HOME_LOBSTER
     system_ui_home_lobster_delete_locked();
 #endif
@@ -352,8 +584,15 @@ void system_ui_delete_home_locked(void)
         s_ui.home_clock_timer = NULL;
     }
     if (s_ui.home_screen) {
+        s_ui.scroll_delta = 0;
+        lv_display_t *display = lv_obj_get_display(s_ui.home_screen);
+        lv_display_remove_event_cb_with_user_data(display, swipe_timing, NULL);
+        lv_display_remove_event_cb_with_user_data(display, invalidate_tile_scroll, NULL);
         display_service_set_default_screen_locked(NULL);
         lv_obj_delete(s_ui.home_screen);
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+        system_ui_christmas_release_wallpaper_locked();
+#endif
     }
     system_ui_launcher_delete_locked();
     s_ui.home_screen = NULL;

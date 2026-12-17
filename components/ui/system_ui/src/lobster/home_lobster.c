@@ -48,7 +48,6 @@ struct system_ui_home_lobster_t {
     lv_obj_t *network_name;
     lv_obj_t *network_address;
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-    lv_obj_t *decor;
     lv_obj_t *dot;
     uint32_t voice_poll_tick;
 #endif
@@ -118,9 +117,6 @@ static void set_network_view(system_ui_home_lobster_handle_t view, bool network)
     lv_obj_set_flag(s_ui.time_label, LV_OBJ_FLAG_HIDDEN, network);
     if (s_ui.date_label) {
         lv_obj_set_flag(s_ui.date_label, LV_OBJ_FLAG_HIDDEN, network);
-    }
-    if (view->decor) {
-        lv_obj_set_flag(view->decor, LV_OBJ_FLAG_HIDDEN, network);
     }
     int32_t top = network ? CHRISTMAS_NETWORK_TOP : CHRISTMAS_IMAGE_TOP;
     lv_obj_set_y(view->content, top);
@@ -241,6 +237,8 @@ static void toggle_home_content(lv_event_t *event)
             return;
         }
         lv_obj_remove_style_all(labels);
+        lv_obj_set_style_bg_color(labels, system_ui_color(SYSTEM_UI_COLOR_BG), 0);
+        lv_obj_set_style_bg_opa(labels, LV_OPA_COVER, 0);
         lv_obj_remove_flag(labels, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_size(labels, lv_pct(100), LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(labels, LV_FLEX_FLOW_ROW);
@@ -402,26 +400,44 @@ static bool render_pose(system_ui_home_lobster_handle_t view, lobster_pose_t pos
     if (!lobster_scene_render(view->scene, view->pixels, LOBSTER_SURFACE_PIXELS, pose, seconds)) {
         return false;
     }
+    // The fixed wallpaper must show through the sky around the character.
+    // RGB565A8 stores a separate alpha plane after the color pixels.
+    uint8_t *alpha = NULL;
+    uint16_t sky = lv_color_to_u16(system_ui_color(SYSTEM_UI_COLOR_BG));
+    if (view->source.header.cf == LV_COLOR_FORMAT_RGB565A8) {
+        alpha = (uint8_t *)(view->pixels + view->source.header.w * view->source.header.h);
+    }
     if (view->source.header.w == LOBSTER_SURFACE_WIDTH) {
+        if (alpha) {
+            for (size_t i = 0; i < LOBSTER_SURFACE_PIXELS; ++i) {
+                alpha[i] = view->pixels[i] == sky ? LV_OPA_TRANSP : LV_OPA_COVER;
+            }
+        }
         return true;
     }
-    // Expand backwards in the same buffer. LVGL can then copy opaque RGB565
-    // scanlines without sampling a transformed image for every display pixel.
+    // Expand backwards so LVGL can draw unscaled scanlines.
     const int width = LOBSTER_SURFACE_WIDTH * HOME_LOBSTER_ZOOM;
     for (int y = LOBSTER_SURFACE_HEIGHT - 1; y >= 0; --y) {
         uint16_t *src = view->pixels + y * LOBSTER_SURFACE_WIDTH;
         uint16_t *dst = view->pixels + y * HOME_LOBSTER_ZOOM * width;
+        uint8_t *mask = alpha ? alpha + y * HOME_LOBSTER_ZOOM * width : NULL;
         for (int x = LOBSTER_SURFACE_WIDTH - 1; x >= 0; --x) {
             uint16_t pixel = src[x];
             dst[2 * x] = pixel;
             dst[2 * x + 1] = pixel;
+            if (mask) {
+                mask[2 * x] = mask[2 * x + 1] = pixel == sky ? LV_OPA_TRANSP : LV_OPA_COVER;
+            }
         }
         memcpy(dst + width, dst, width * sizeof(*dst));
+        if (mask) {
+            memcpy(mask + width, mask, width);
+        }
     }
     return true;
 }
 
-static bool invalidate_motion(system_ui_home_lobster_handle_t view, const lobster_footprint_t *previous)
+static bool invalidate_motion(system_ui_home_lobster_handle_t view, const lobster_footprint_t *previous, int32_t dx)
 {
     const lobster_footprint_t *current = lobster_scene_footprint(view->scene);
     lv_area_t origin;
@@ -455,11 +471,26 @@ static bool invalidate_motion(system_ui_home_lobster_handle_t view, const lobste
             .x2 = origin.x1 + hi.x - 1 + HOME_LOBSTER_SCALE_PAD,
             .y2 = origin.y1 + hi.y - 1 + HOME_LOBSTER_SCALE_PAD,
         };
-        if (lv_obj_invalidate_area(view->image, &area) == LV_RESULT_OK) {
+        // Scroll damage extends beyond the current image into the previous position.
+        area.x1 += LV_MIN(0, dx);
+        area.x2 += LV_MAX(0, dx);
+        if (lv_obj_invalidate_area(dx ? s_ui.tileview : view->image, &area) == LV_RESULT_OK) {
             pending = true;
         }
     }
     return pending;
+}
+
+bool system_ui_home_lobster_scroll_locked(lv_obj_t *child, int32_t dx)
+{
+    system_ui_home_lobster_handle_t view = s_ui.home_lobster;
+    if (!view || child != view->image || view->source.header.cf != LV_COLOR_FORMAT_RGB565A8) {
+        return false;
+    }
+    // The pose is frozen while scrolling. Its rasterizer already knows the
+    // occupied spans, so skip the transparent corners without scanning pixels.
+    invalidate_motion(view, lobster_scene_footprint(view->scene), dx);
+    return true;
 }
 
 static void render_frame(lv_timer_t *timer)
@@ -521,7 +552,7 @@ static void render_frame(lv_timer_t *timer)
         view->render_us = esp_timer_get_time() - now_us;
         // Bound the wait even if the display suppresses an invalidation.
         view->next_frame_us = now_us + HOME_LOBSTER_MAX_FRAME_MS * HOME_LOBSTER_US_PER_MS;
-        view->frame_pending = invalidate_motion(view, &previous);
+        view->frame_pending = invalidate_motion(view, &previous, 0);
     }
 }
 
@@ -543,11 +574,6 @@ void system_ui_home_lobster_delete_locked(void)
     if (view->caption) {
         lv_obj_delete(view->caption);
     }
-#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-    if (view->decor) {
-        lv_obj_delete(view->decor);
-    }
-#endif
     if (view->content) {
         lv_obj_delete(view->content);
     }
@@ -595,7 +621,8 @@ esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad)
     view->scene = lobster_scene_create();
     const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     int zoom = 1;
-    size_t bytes = LOBSTER_SURFACE_PIXELS * sizeof(*view->pixels);
+    bool transparent = system_ui_wish_mode();
+    size_t bytes = LOBSTER_SURFACE_PIXELS * (sizeof(*view->pixels) + (transparent ? sizeof(lv_opa_t) : 0));
     // The outer row on each side is always background, including during jumps.
     if (available_width >= HOME_LOBSTER_ZOOM * LOBSTER_SURFACE_WIDTH &&
             available_height >= HOME_LOBSTER_ZOOM * (LOBSTER_SURFACE_HEIGHT - 2 * HOME_LOBSTER_BORDER)) {
@@ -614,7 +641,7 @@ esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad)
     view->source = (lv_image_dsc_t) {
         .header = {
             .magic = LV_IMAGE_HEADER_MAGIC,
-            .cf = LV_COLOR_FORMAT_RGB565,
+            .cf = transparent ? LV_COLOR_FORMAT_RGB565A8 : LV_COLOR_FORMAT_RGB565,
             .w = LOBSTER_SURFACE_WIDTH * zoom,
             .h = LOBSTER_SURFACE_HEIGHT * zoom,
             .stride = LOBSTER_SURFACE_WIDTH * zoom * sizeof(*view->pixels),
@@ -663,10 +690,10 @@ esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad)
         view->network_qr_side = system_ui_min_i32(CHRISTMAS_QR_SIDE,
                                                   edge - CHRISTMAS_NETWORK_TOP - row_gap - line_height);
         position_status(view, line_height);
-        view->decor = system_ui_christmas_decorate(s_ui.home_tile, false, true);
     }
 #endif
     lv_obj_remove_style_all(view->content);
+    lv_obj_add_flag(view->content, SYSTEM_UI_FLAG_HIT_TARGET);
     lv_obj_set_size(view->content, available_width, content_height);
     lv_obj_align(view->content, LV_ALIGN_TOP_MID, 0, top);
     lv_obj_set_flex_flow(view->content, LV_FLEX_FLOW_COLUMN);
@@ -694,7 +721,7 @@ esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad)
         goto no_memory;
     }
 #if !CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-    lv_obj_set_style_bg_color(s_ui.home_tile, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(s_ui.home_screen, lv_color_black(), 0);
 #endif
     return ESP_OK;
 

@@ -470,6 +470,7 @@ static esp_err_t system_ui_launcher_create_app_card(lv_obj_t *tile,
 
     lv_obj_t *card = lv_obj_create(tile);
     ESP_RETURN_ON_FALSE(card != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create launcher card failed");
+    lv_obj_add_flag(card, SYSTEM_UI_FLAG_HIT_TARGET);
     lv_obj_set_pos(card, cell_x, cell_y);
     lv_obj_set_size(card, grid->cell_w, grid->tile_h);
     lv_obj_set_style_bg_opa(card, LV_OPA_TRANSP, 0);
@@ -550,6 +551,9 @@ static esp_err_t system_ui_launcher_create_app_card(lv_obj_t *tile,
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
     if (system_ui_christmas_full()) {
         lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        // Keep the title legible over snowflakes and the village in the last row.
+        lv_obj_set_style_bg_color(label, system_ui_color(SYSTEM_UI_COLOR_BG), 0);
+        lv_obj_set_style_bg_opa(label, LV_OPA_COVER, 0);
     }
 #endif
     lv_obj_set_size(label,
@@ -581,25 +585,11 @@ static esp_err_t system_ui_launcher_create_page_locked(size_t page_index)
     }
 
     /* Launcher pages share the same row as the clock page and start at column 1. */
-    lv_obj_t *tile = lv_tileview_add_tile(s_ui.tileview, (uint8_t)(page_index + 1), 0, dir);
+    lv_obj_t *tile = system_ui_add_tile_locked((uint8_t)(page_index + 1), dir);
     ESP_RETURN_ON_FALSE(tile != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create launcher tile failed");
     if (page_index == 0) {
         s_ui.launcher_first_tile = tile;
     }
-    /* Follow the home tile so pages match when the home view overrides the theme background. */
-    lv_obj_set_style_bg_color(tile, lv_obj_get_style_bg_color(s_ui.home_tile, LV_PART_MAIN), 0);
-    lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-    lv_obj_clear_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
-    system_ui_apply_font(tile);
-
-#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-    if (system_ui_christmas_full()) {
-        size_t remaining = s_ui.launcher_app_count - page_index * system_ui_launcher_tiles_per_page();
-        bool last_row_free = remaining <= (s_ui.launcher_layout.rows - 1U) * s_ui.launcher_layout.cols;
-        // Decorations are optional and never own a tap or swipe.
-        (void)system_ui_christmas_decorate(tile, true, last_row_free);
-    }
-#endif
 
     int32_t short_side = system_ui_short_side_from(s_ui.width, s_ui.height);
     int32_t header_pad = system_ui_clamp_i32(short_side / 16, 14, 30);
