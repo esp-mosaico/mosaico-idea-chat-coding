@@ -1,201 +1,54 @@
-<div align="center">
+# Chat Coding · 给 ESP-Mosaico 许个愿
 
-  <a href="https://esp-claw.com/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/src/assets/logos/logo-f.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="./docs/src/assets/logos/logo.svg" />
-      <img alt="ESP-Claw logo" src="./docs/src/assets/logos/logo.svg" width="50%" />
-    </picture>
-  </a>
+[English](./README.md) · 简体中文
 
-  <h1>ESP-Claw 🦞 物联网设备 AI 智能体框架</h1>
+> “帮我做一个骰子 App。摇一摇 Mosaico，屏幕上就掷出一个点数。”
 
-  <h3>💬聊天即造物 · 🚀毫秒级响应 · 🧩智能可扩展 · 😋越用越懂你</h3>
+拿起来摇两下，再想想下一版怎么玩。两个人比大小？掷到六点就放烟花？回到刚才的对话，把新规则告诉小虾。
 
-  <p>
-    <a href="https://www.espressif.com">
-      <img src="https://img.shields.io/badge/runs_on-ESP32_Series-red?style=flat-square" alt="Runs on ESP32 Series" />
-    </a>
-    <a href="./LICENSE">
-      <img src="https://img.shields.io/github/license/espressif/esp-claw?style=flat-square" alt="License" />
-    </a>
-  </p>
+**Chat Coding** 让你用文字或语音给 ESP-Mosaico 做应用。板上的 [ESP-Claw](https://github.com/espressif/esp-claw) 智能体借助联网模型编写 Lua 代码，应用保存在设备上，从触摸屏就能打开。改玩法时无需重新编译或烧录固件。
 
-  <a href="https://esp-claw.com/zh-cn/">主页</a>
-  |
-  <a href="https://esp-claw.com/zh-cn/tutorial/">文档</a>
-  |
-  <a href="https://esp-claw.com/zh-cn/flash/">在线烧录</a>
-  |
-  <a href="https://esp-claw.com/zh-cn/reference-project/build-from-source/">源码编译</a>
-  |
-  <a href="./README.md">English</a>
+## 第一次上手
 
-</div>
+准备一块 **ESP-Mosaico**、能上网的 Wi-Fi 和一部手机或电脑。骰子只用板载屏幕和运动传感器，无需扩展模块。文字聊天无需绑定小智。
 
-**ESP-Claw** 是乐鑫推出的面向物联网设备的 **Chat Coding「聊天造物」** 式 AI Agent 框架，以对话定义设备行为，在乐鑫芯片上本地完成感知、决策与执行的完整闭环。ESP-Claw 自 OpenClaw 理念出发，用 C 语言重新实现，轻盈、智能、成长。仅需一块几美元的 ESP32 系列芯片，便可体验 ESP-Claw 的轻灵特性。
+1. **运行 Chat Coding**。如果拿到了六位安装码，关机后长按电源键进入 Vibe Mode，连上 Wi-Fi，点「下载」并输入安装码。详见 [Mosaico 安装指南](https://mosaico.ai/zh-hans/guide/install)。
+2. **点首页的小龙虾**。如果屏幕显示「热点」，用手机扫码加入设备热点，打开屏幕上的网址，在「基本设置」中配置 Wi-Fi 并保存。已联网可跳过这一步。
+3. **打开聊天页**。让手机或电脑和设备连到同一局域网。此时再扫小龙虾页面的二维码，就能进入网页聊天。也可以在浏览器输入 `http://<设备IP>/`。
+4. **确认模型可用**。首次配置默认选择 Trial。已开通设备认证的主板可以直接用 `device-chat`。如果认证失败，在「LLM 设置」中选择支持工具调用的模型，填入自己的 API Key 并保存。
 
-<div align="center">
-  <img alt="From traditional IoT to Edge Agent" src="./docs/static/from-traditional-iot-to-edge-agent.webp" width="90%" />
-</div>
+## 做一个「摇一摇骰子」
 
-## 🌟核心特性
+把下面这段话发到网页聊天里。
 
-传统 IoT 只停留在连接层——设备能联网，却不能思考；能执行，却不能决策。ESP-Claw 将 Agent Runtime 下沉至乐鑫芯片，让芯片从被动的"执行端"转变为主动的"决策中心"。
+> 创建一个叫「摇一摇骰子」的应用，放到应用列表里。屏幕中央画一颗白底黑点的骰子。每摇一次就随机掷出 1 到 6 点，连续晃动只算一次。点屏幕也能掷骰子。
 
-<table align="center">
-  <tr>
-    <th><div align="center"> 💬 聊天造物 </div></th>
-    <th><div align="center"> ⚙️ 事件驱动 </div></th>
-  </tr>
-  <tr>
-    <th>
-      <div align="center">
-        IM 聊天 + Lua 动态加载
-        <br />
-        普通用户即可定义设备行为，无需编程
-      </div>
-    </th>
-    <th>
-      <div align="center">
-        任意事件可触发 Agent Loop 等动作
-        <br />
-        最快毫秒级响应
-      </div>
-    </th>
-  </tr>
-  <tr>
-    <th width="45%">
-      <video src="https://github.com/user-attachments/assets/9ec020c2-d133-4ab5-adaa-28817415bc26" />
-    </th>
-    <th width="45%">
-      <video src="https://github.com/user-attachments/assets/c3613e52-61a8-49c2-a224-4a436a4c9e3e" />
-    </th>
-  </tr>
+等小虾报告创建成功，从首页向左滑，点开「摇一摇骰子」。先点一下屏幕，再拿起设备轻轻摇一下，看看两种操作能否掷出点数。
 
-  <tr>
-    <td colspan="2"><!-- 分隔行 --></td>
-  </tr>
+从屏幕底边向上滑退出应用，在**同一段对话**里接着说。
 
-  <tr>
-    <th><div align="center"> 🧬 结构化记忆 </div></th>
-    <th><div align="center"> 📤 MCP 通讯 </div></th>
-  </tr>
-  <tr>
-    <th>
-      <div align="center">
-        有条理地沉淀记忆内容
-        <br />
-        隐私不上云
-      </div>
-    </th>
-    <th>
-      <div align="center">
-        支持连接标准 MCP 设备
-        <br />
-        具备 Server/Client 双重身份
-      </div>
-    </th>
-  </tr>
-  <tr>
-    <th width="45%">
-      <video src="https://github.com/user-attachments/assets/1fe6d67c-469d-405d-a6ec-648aa2681b15" />
-    </th>
-    <th width="45%">
-      <video src="https://github.com/user-attachments/assets/b582ac5b-dd14-486f-b531-495597aa2af6" />
-    </th>
-  </tr>
+> 把刚才的骰子改成双人游戏。红方和蓝方轮流掷，屏幕上保留双方点数。两人都掷完后显示谁赢了，平局就再来一轮。
 
-  <tr>
-    <td colspan="2"><!-- 分隔行 --></td>
-  </tr>
+更新完成后重新打开应用。骰子是你通过对话创建的示例，实际界面和效果取决于模型。如果一次摇动掷了好几次，直接告诉小虾「等设备静止后才允许下一次投掷」。
 
-  <tr>
-    <th><div align="center"> 🧰 开箱即用 </div></th>
-    <th><div align="center"> 🧩 组件扩展 </div></th>
-  </tr>
-  <tr>
-    <th>
-      <div align="center">
-        基于 Board Manager 快速配置
-        <br />
-        支持一键烧录
-      </div>
-    </th>
-    <th>
-      <div align="center">
-        所有模块均可按需裁剪
-        <br />
-        也可自行添加组件适配
-      </div>
-    </th>
-  </tr>
-</table>
+## 用小智语音许愿
 
-## 📦快速开始
+1. 在首页点 **许个愿吧**。首次使用时，用手机扫描绑定二维码，登录后点 **添加设备**，输入屏幕上的激活码。
+2. 看到 **已绑定** 后点 **开始许愿**。等屏幕显示 **正在听**，试着说「让小虾帮我做一个倒计时应用，时间到了让屏幕闪三下」。
+3. 创建应用可能需要一点时间。想知道进度，可以问「刚才的任务做完了吗？」遇到权限请求时，请在设备端查看并确认。
 
-<div align="center">
-  <img src="docs/src/assets/images/claw-breadboard-photo.jpg" width="80%" alt="ESP-Claw on ESP32-S3 Breadboard" />
-</div>
+点 **结束对话** 或短按 **AI** 键结束语音。手动对话一次后，如果已开启语音唤醒，待机时说「你好小智」即可再次唤醒。
 
-ESP-Claw 目前已适配基于 ESP32-S3、ESP32-P4、ESP32-C5、ESP32-S31 的多款开发版，例如面包板、M5Stack CoreS3 等。[已支持的开发版](./application/edge_agent/boards/)可以直接在线烧录：通过网页即可完成配置与烧录，无需额外编译固件或安装开发环境。
+## 试试内置的像素工坊
 
-<div align="center">
-  <a href="https://esp-claw.com/zh-cn/flash/">
-    <img src="./docs/static/flash-via-browser-button.svg" width="200" />
-  </a>
-</div>
+从首页向左滑，点圣诞树图标打开 **像素工坊·灯板**。不用等模型生成代码，直接在屏幕上画一颗像素爱心，或打开「重力沙漏」，慢慢倾斜主板，看沙粒滑向低处。
 
-你也可以在本地编译 ESP-Claw。请参考[本地编译文档](https://esp-claw.com/zh-cn/tutorial/)适配、编译和烧录。未列于上述列表的开发版、ESP32-P4 等芯片还可通过本地编译烧录实现。
+接上可选的 **8×8 WS2812 彩灯板**，屏幕上的图案就能亮在灯板上。绑定小智后，还可以说「把灯板切到彩虹灯效，亮度调到百分之二十」。
 
-我们的[文档](https://esp-claw.com/zh-cn/tutorial/)中有可供参考的使用样例。
+## 数据与隐私
 
-### 支持的平台
+应用在板上运行，生成代码需要访问你配置的模型服务。唤醒词在本地识别，语音对话使用小智服务。网页控制台可以访问设备文件和配置，请只在可信网络内使用，避免将端口暴露到公网。
 
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/static/claw-providers-white.webp" />
-    <source media="(prefers-color-scheme: light)" srcset="./docs/static/claw-providers-black.webp" />
-    <img alt="Supported Platforms" src="./docs/static/claw-providers-black.webp" width="90%" />
-  </picture>
-</div>
+## 了解更多
 
-**LLM**: ESP-Claw 现已支持 OpenAI 风格 API 和 Anthropic 风格 API，原生支持 OpenAI 提供的 GPT 系列模型、阿里云百炼提供的 Qwen 系列模型、Anthropic 提供的 Claude 系列模型、DeepSeek 官方 API 提供的 DeepSeek 模型等，也可以自定义 Endpoint。
-
-> [!TIP]
->
-> ESP-Claw 的自编程能力需要调用工具和遵循指令能力较强的模型，推荐使用 `gpt-5.4`、`qwen3.6-plus`、`claude4.6-sonnet`、`deepseek-v4-pro` 或类似性能的模型。
-
-**IM**: ESP-Claw 支持 Telegram、QQ、飞书、微信四大聊天软件，并可扩展。
-
-## 🔧开发计划
-
-ESP-Claw 目前仍处于活跃开发阶段，欢迎向我们提交 Issue 反馈问题或提交 Feature 请求。也可以通过[在线问卷](https://fcn5wbhnyubf.feishu.cn/share/base/form/shrcndYcjbGFY1ymttTSyYoGIPh)告诉我们你的想法。
-
-[点此查看我们的 TODO List](https://fcn5wbhnyubf.feishu.cn/wiki/SRlgwWUYei4WmykU8uMcUtzTnFf?table=tblWSgzWcyW7jv7B&view=vewaP9B0KX)，为你心仪的 Feature / 关注的 Issue 投票，我们可以更早实现/修复！
-
-## 安全
-
-ESP-Claw 目前未纳入 Espressif Bug Bounty Program。我们仍然非常重视负责任的漏洞报告，但本政策不承诺或保证提供任何金钱奖励。
-
-## 📷关注我们
-
-如果这个项目对您有所帮助，欢迎点亮一颗星！⭐⭐⭐⭐⭐
-
-### Star History
-
-<div align="center">
-  <a href="https://www.star-history.com/?repos=espressif%2Fesp-claw&type=date&legend=top-left">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=espressif/esp-claw&type=date&theme=dark&legend=top-left" />
-      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=espressif/esp-claw&type=date&legend=top-left" />
-      <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=espressif/esp-claw&type=date&legend=top-left" />
-    </picture>
-  </a>
-</div>
-
-## 致谢
-
-灵感来自 [OpenClaw](https://github.com/openclaw/openclaw)。
-
-Agent Loop 和 IM 通讯等功能在 ESP32 上的实现参考了 [MimiClaw](https://github.com/memovai/mimiclaw)。
+[网页配置与语音](./docs/src/content/docs/zh-cn/tutorial/web-config.mdx) · [主板与扩展模块](./application/edge_agent/boards/espressif/esp_mosaico/README.md) · [像素工坊源码](./application/edge_agent/boards/espressif/esp_mosaico/fatfs_image/apps/pixel_studio/) · [Apache-2.0 许可证](./LICENSE)
