@@ -27,6 +27,9 @@ extern "C" {
 
 #define SYSTEM_UI_TAG "system_ui"
 
+// Transparent containers only move the pixels of their children.
+#define SYSTEM_UI_FLAG_HIT_TARGET LV_OBJ_FLAG_USER_1
+
 #define SYSTEM_UI_DEFAULT_BUFFER_LINES 40
 #define SYSTEM_UI_DEFAULT_TICK_MS 5
 #define SYSTEM_UI_DEFAULT_TASK_PERIOD_MS 10
@@ -177,6 +180,11 @@ typedef struct {
 } system_ui_voice_swipe_t;
 
 typedef struct {
+    lv_timer_t *timer;
+    uint32_t period;
+} system_ui_timer_period_t;
+
+typedef struct {
     lv_obj_t *home_screen;
     lv_obj_t *home_tile;
     lv_obj_t *tileview;
@@ -187,7 +195,12 @@ typedef struct {
     lv_obj_t *voice_shortcut_label;
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
     system_ui_voice_phase_t voice_shortcut_phase;
+    lv_draw_buf_t wallpaper;
 #endif
+    // The display lock serializes tile movement and the following invalidation.
+    int32_t scroll_x;
+    int32_t scroll_delta;
+    system_ui_timer_period_t swipe_refresh, swipe_anim, swipe_touch;
     system_ui_language_t language; // Guarded by the display lock along with all labels.
     lv_timer_t *home_clock_timer;
     system_ui_voice_config_t voice;
@@ -252,7 +265,9 @@ static inline bool system_ui_christmas_full(void)
 }
 
 esp_err_t system_ui_christmas_header_locked(void);
-lv_obj_t *system_ui_christmas_decorate(lv_obj_t *tile, bool launcher, bool village);
+void system_ui_christmas_wallpaper_locked(void);
+void system_ui_christmas_release_wallpaper_locked(void);
+void system_ui_christmas_garland(lv_obj_t *tile);
 void system_ui_christmas_voice_icon(lv_event_t *event);
 void system_ui_voice_refresh_shortcut_locked(void);
 #endif
@@ -291,6 +306,7 @@ static inline void system_ui_apply_launcher_font(lv_obj_t *obj)
     }
 }
 
+lv_obj_t *system_ui_add_tile_locked(uint8_t column, lv_dir_t dir);
 esp_err_t system_ui_create_home_locked(void);
 void system_ui_home_update_locked(void);
 void system_ui_delete_home_locked(void);
@@ -298,6 +314,7 @@ void system_ui_load_screen_locked(lv_obj_t *screen);
 #if CONFIG_SYSTEM_UI_HOME_LOBSTER
 esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad);
 void system_ui_home_lobster_sync_locked(void);
+bool system_ui_home_lobster_scroll_locked(lv_obj_t *child, int32_t dx);
 void system_ui_home_lobster_delete_locked(void);
 void system_ui_home_lobster_update_network_locked(void);
 void system_ui_home_lobster_language_locked(void);

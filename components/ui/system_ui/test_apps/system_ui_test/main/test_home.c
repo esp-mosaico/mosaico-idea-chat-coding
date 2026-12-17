@@ -12,6 +12,7 @@
 #include "esp_heap_caps.h"
 #include "lobster_playback.h"
 #include "system_ui_private.h"
+#include "src/misc/lv_timer_private.h"
 #include "unity.h"
 
 system_ui_state_t s_ui;
@@ -61,12 +62,12 @@ void *__wrap_heap_caps_malloc(size_t bytes, uint32_t caps)
     if (!s_home_test_active) {
         return __real_heap_caps_malloc(bytes, caps);
     }
-    size_t native_bytes = LOBSTER_SURFACE_PIXELS * sizeof(uint16_t);
-    if (caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) && (bytes == native_bytes || bytes == 4 * native_bytes)) {
-        if (s_native_buffer_only && bytes > native_bytes) {
+    if (caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) {
+        size_t native_bytes = LOBSTER_SURFACE_PIXELS * (sizeof(uint16_t) + (system_ui_wish_mode() ? sizeof(lv_opa_t) : 0));
+        if (s_framebuffer_oom || (s_native_buffer_only && bytes > native_bytes)) {
             return NULL;
         }
-        return s_framebuffer_oom ? NULL : malloc(bytes);
+        return malloc(bytes);
     }
     return __real_heap_caps_malloc(bytes, caps);
 }
@@ -131,8 +132,8 @@ esp_err_t system_ui_launcher_load_locked(void)
 
 esp_err_t system_ui_launcher_create_pages_locked(void)
 {
-    s_ui.launcher_first_tile = lv_tileview_add_tile(s_ui.tileview, 1, 0, LV_DIR_LEFT);
-    return ESP_OK;
+    s_ui.launcher_first_tile = system_ui_add_tile_locked(1, LV_DIR_LEFT);
+    return s_ui.launcher_first_tile ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 void system_ui_launcher_delete_locked(void) {}
@@ -211,6 +212,8 @@ static void tap_and_check_refresh(lv_indev_t *indev, lv_obj_t *content, int32_t 
     }
 }
 
+static unsigned check_damage(lv_display_t *display, uint32_t elapsed_ms, int32_t dx);
+
 static void test_network_view(lv_display_t *display)
 {
     lv_obj_t *image = lv_obj_get_child(s_ui.home_tile, 0);
@@ -286,17 +289,35 @@ static void test_network_view(lv_display_t *display)
     TEST_ASSERT_EQUAL_STRING("IP: 192.168.1.42", lv_label_get_text(address));
 #endif
 
+    // A short reversal must repaint the QR view, including the old label bounds.
+    TEST_ASSERT_LESS_THAN(s_ui.width * s_ui.height, check_damage(display, 0, -24));
+    TEST_ASSERT_LESS_THAN(s_ui.width * s_ui.height, check_damage(display, 0, 24));
+
     lv_area_t address_area;
     lv_obj_get_coords(address, &address_area);
     int32_t y = (address_area.y1 + address_area.y2) / 2;
+    lv_timer_t *read = lv_indev_get_read_timer(indev);
+    lv_timer_t *refresh = lv_display_get_refr_timer(display);
+    lv_timer_t *animation = lv_anim_get_timer();
+    uint32_t read_ms = read->period, refresh_ms = refresh->period, animation_ms = animation->period;
+    // The active timers speed up only during the drag and snap. Also verify
+    // restoration of a non-default input rate.
+    lv_timer_set_period(read, read_ms + 1);
     for (int32_t x = 416; x >= 64; x -= 32) {
         send_pointer(indev, x, y, LV_INDEV_STATE_PRESSED);
     }
+    TEST_ASSERT_LESS_THAN_UINT32(read_ms, read->period);
+    TEST_ASSERT_LESS_THAN_UINT32(refresh_ms, refresh->period);
+    TEST_ASSERT_LESS_THAN_UINT32(animation_ms, animation->period);
     send_pointer(indev, 64, y, LV_INDEV_STATE_RELEASED);
+    TEST_ASSERT_EQUAL_UINT32(read_ms + 1, read->period);
+    TEST_ASSERT_LESS_THAN_UINT32(refresh_ms, refresh->period);
     for (int i = 0; i < 30; ++i) {
         advance(20);
     }
     TEST_ASSERT_EQUAL_PTR(s_ui.launcher_first_tile, lv_tileview_get_tile_active(s_ui.tileview));
+    TEST_ASSERT_EQUAL_UINT32(refresh_ms, refresh->period);
+    TEST_ASSERT_EQUAL_UINT32(animation_ms, animation->period);
 
     lv_tileview_set_tile(s_ui.tileview, s_ui.home_tile, LV_ANIM_OFF);
     advance(50);
@@ -344,14 +365,18 @@ static void check_composition(void)
 
 // Compare full renders to the actual partial flushes. Every pixel that changes
 // must be repainted, including the trailing edge when the character jumps.
-static void check_motion_damage(lv_display_t *display, uint32_t elapsed_ms)
+static unsigned check_damage(lv_display_t *display, uint32_t elapsed_ms, int32_t dx)
 {
     lv_refr_now(display);
     lv_draw_buf_t *before = lv_snapshot_take(s_ui.home_screen, LV_COLOR_FORMAT_RGB565);
     TEST_ASSERT_NOT_NULL(before);
     memset(s_refreshed_pixels, 0, sizeof(s_refreshed_pixels));
     s_track_refresh = true;
-    advance(elapsed_ms);
+    if (dx) {
+        lv_obj_scroll_by(s_ui.tileview, dx, 0, LV_ANIM_OFF);
+    } else {
+        advance(elapsed_ms);
+    }
     lv_refr_now(display);
     s_track_refresh = false;
     lv_draw_buf_t *after = lv_snapshot_take(s_ui.home_screen, LV_COLOR_FORMAT_RGB565);
@@ -372,7 +397,12 @@ static void check_motion_damage(lv_display_t *display, uint32_t elapsed_ms)
     lv_draw_buf_destroy(after);
     TEST_ASSERT_GREATER_THAN(0U, changed);
     TEST_ASSERT_EQUAL_UINT(0, missed);
-    TEST_ASSERT_LESS_THAN(LOBSTER_SURFACE_PIXELS * 4, flushed);
+    return flushed;
+}
+
+static void check_motion_damage(lv_display_t *display, uint32_t elapsed_ms)
+{
+    TEST_ASSERT_LESS_THAN(LOBSTER_SURFACE_PIXELS * 4, check_damage(display, elapsed_ms, 0));
 }
 
 static void test_home_layout(int32_t width, int32_t height, bool animated)
@@ -953,6 +983,55 @@ TEST_CASE("lobster playback and character render bounds stay in surface", "[syst
     pixels = NULL;
 }
 
+static void check_swipe_damage(lv_display_t *display)
+{
+    lv_obj_t *tile = s_ui.launcher_first_tile;
+    // Include a partially occupied second row and exercise both screen edges.
+    for (int i = 0; i < 4; ++i) {
+        lv_obj_t *card = lv_obj_create(tile);
+        TEST_ASSERT_NOT_NULL(card);
+        lv_obj_remove_style_all(card);
+        lv_obj_add_flag(card, SYSTEM_UI_FLAG_HIT_TARGET);
+        lv_obj_set_size(card, 134, 106);
+        lv_obj_t *icon = lv_obj_create(card);
+        TEST_ASSERT_NOT_NULL(icon);
+        lv_obj_set_size(icon, 72, 72);
+        lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 0);
+        lv_obj_set_pos(card, 24 + i % 3 * 148, 70 + i / 3 * 120);
+        lv_obj_t *name = lv_label_create(card);
+        TEST_ASSERT_NOT_NULL(name);
+        lv_label_set_text_fmt(name, "App %d", i);
+        lv_obj_align(name, LV_ALIGN_BOTTOM_MID, 0, 0);
+    }
+    lv_obj_update_layout(tile);
+    const int32_t step_px = 32;
+    const int32_t steps = (int32_t)s_ui.width / step_px;
+    for (int step = 0; step < 2 * steps; ++step) {
+        unsigned flushed = check_damage(display, 0, step < steps ? -step_px : step_px);
+        TEST_ASSERT_LESS_THAN(s_ui.width * s_ui.height, flushed);
+        if (step + 1 == steps) {
+            TEST_ASSERT_EQUAL_PTR(tile, lv_tileview_get_tile_active(s_ui.tileview));
+        }
+    }
+    TEST_ASSERT_EQUAL_PTR(s_ui.home_tile, lv_tileview_get_tile_active(s_ui.tileview));
+
+    // Rapid direction changes must include both edges, including one-pixel
+    // moves and jumps where the old and new positions no longer overlap.
+    const int32_t shifts[] = {-1, -5, -86, 20, -178, 18, -90, -158, 305, -11, 50, 136};
+    for (size_t i = 0; i < sizeof(shifts) / sizeof(shifts[0]); ++i) {
+        check_damage(display, 0, shifts[i]);
+    }
+    TEST_ASSERT_EQUAL_PTR(s_ui.home_tile, lv_tileview_get_tile_active(s_ui.tileview));
+
+    // A later full repaint must not be narrowed to the last scroll.
+    memset(s_refreshed_pixels, 0, sizeof(s_refreshed_pixels));
+    s_track_refresh = true;
+    lv_obj_invalidate(s_ui.home_screen);
+    lv_refr_now(display);
+    s_track_refresh = false;
+    TEST_ASSERT_TRUE(s_refreshed_pixels[0][0] && s_refreshed_pixels[s_ui.height - 1][s_ui.width - 1]);
+}
+
 TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display ownership and clock fallback", "[system_ui]")
 {
     lv_init();
@@ -1054,6 +1133,7 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     advance(50);
     check_composition();
     check_motion_damage(display, 150);
+    check_swipe_damage(display);
     s_native_buffer_only = false;
     s_framebuffer_oom = true;
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_reload_home());
@@ -1064,9 +1144,24 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     TEST_ASSERT_NOT_NULL(s_ui.home_lobster);
     advance(50);
     TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Claw is ready" : "Agent idle", lv_label_get_text(lv_obj_get_child(s_ui.home_tile, 1)));
+    check_swipe_damage(display);
     test_network_view(display);
     test_voice_panel(display);
+    // An interrupted gesture or teardown must restore shared timers.
+    lv_timer_t *refresh = lv_display_get_refr_timer(display);
+    lv_timer_t *animation = lv_anim_get_timer();
+    uint32_t refresh_ms = refresh->period, animation_ms = animation->period;
+    lv_tileview_set_tile(s_ui.tileview, s_ui.launcher_first_tile, LV_ANIM_ON);
+    TEST_ASSERT_LESS_THAN_UINT32(refresh_ms, refresh->period);
+    lv_obj_stop_scroll_anim(s_ui.tileview);
+    lv_refr_now(display);
+    TEST_ASSERT_EQUAL_UINT32(refresh_ms, refresh->period);
+    TEST_ASSERT_EQUAL_UINT32(animation_ms, animation->period);
+    lv_tileview_set_tile(s_ui.tileview, s_ui.launcher_first_tile, LV_ANIM_ON);
+    TEST_ASSERT_LESS_THAN_UINT32(refresh_ms, refresh->period);
     system_ui_delete_home_locked();
+    TEST_ASSERT_EQUAL_UINT32(refresh_ms, refresh->period);
+    TEST_ASSERT_EQUAL_UINT32(animation_ms, animation->period);
     lv_display_delete(display);
 
     test_home_layout(320, 240, true);

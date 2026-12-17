@@ -6,20 +6,27 @@
 #include "system_ui_private.h"
 
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+#include <stdlib.h>
+
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "src/draw/lv_draw_triangle.h"
+#include "src/misc/cache/instance/lv_image_cache.h"
 
 #define STATUS_WIDTH 156
 #define WIFI_ICON_WIDTH 32
 #define CLOCK_ROW_GAP 20
+#define GARLAND_RIGHT_INSET 90
+#define GARLAND_LINE_WIDTH 2
 #define GARLAND_HEIGHT 32
+#define GARLAND_BULB_OFFSET 3
+#define GARLAND_BULB_RADIUS 5
 #define TREE_GREEN 0x10543f
 #define TREE_SHADE 0x0d493b
 #define CABIN_WALL 0x844224
 #define SNOW_SHADOW 0x115c55
 
-// The scene only submits draw tasks within the current refresh region. All
-// coordinates are relative to the tile, including while the launcher slides.
+// The wallpaper stays in screen coordinates. The launcher header moves with its tile.
 typedef struct {
     lv_layer_t *layer;
     lv_area_t bounds;
@@ -177,21 +184,18 @@ static void snow(lv_event_t *event)
 static void garland(lv_event_t *event)
 {
     painting_t p = painting(event);
-    int width = lv_area_get_width(&p.bounds) - 90;
+    int width = lv_area_get_width(&p.bounds) - GARLAND_LINE_WIDTH;
     int last_x = 0, last_y = 0;
     for (int i = 1; i <= 10; ++i) {
         int u = i % 5;
         int x = width * i / 10;
         int y = GARLAND_HEIGHT * u * (5 - u) / 7;
-        line(&p, last_x, last_y, x, y, 2, SYSTEM_UI_COLOR_LINE);
+        line(&p, last_x, last_y, x, y, GARLAND_LINE_WIDTH, SYSTEM_UI_COLOR_LINE);
         if ((i - 1) % 5) {
-            dot(&p, last_x, last_y + 3, 5, i % 2 ? CHRISTMAS_RED : CHRISTMAS_GOLD);
+            dot(&p, last_x, last_y + GARLAND_BULB_OFFSET, GARLAND_BULB_RADIUS, i % 2 ? CHRISTMAS_RED : CHRISTMAS_GOLD);
         }
         last_x = x;
         last_y = y;
-    }
-    if (lv_event_get_user_data(event)) {
-        village(&p, lv_area_get_width(&p.bounds), lv_area_get_height(&p.bounds));
     }
 }
 
@@ -205,17 +209,58 @@ static lv_obj_t *group(lv_obj_t *parent)
     return obj;
 }
 
-lv_obj_t *system_ui_christmas_decorate(lv_obj_t *tile, bool launcher, bool show_village)
+void system_ui_christmas_wallpaper_locked(void)
+{
+    if (!lv_obj_add_event_cb(s_ui.home_screen, snow, LV_EVENT_DRAW_MAIN, NULL)) {
+        return;
+    }
+#if LV_USE_SNAPSHOT
+    // Cache one opaque background before the tileview is added. Keep the
+    // vector drawing callback on larger panels or when PSRAM is scarce.
+    if (s_ui.width != CHRISTMAS_MIN_SIDE || s_ui.height != CHRISTMAS_MIN_SIDE) {
+        return;
+    }
+    const lv_color_format_t format = LV_COLOR_FORMAT_RGB565;
+    uint32_t stride = lv_draw_buf_width_to_stride(s_ui.width, format);
+    size_t bytes = stride * s_ui.height;
+    void *pixels = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pixels) {
+        return;
+    }
+    if (lv_draw_buf_init(&s_ui.wallpaper, s_ui.width, s_ui.height, format, stride, pixels, bytes) != LV_RESULT_OK ||
+            lv_snapshot_take_to_draw_buf(s_ui.home_screen, format, &s_ui.wallpaper) != LV_RESULT_OK) {
+        free(pixels);
+        s_ui.wallpaper = (lv_draw_buf_t) {
+            0
+        };
+        return;
+    }
+    lv_obj_remove_event_cb(s_ui.home_screen, snow);
+    lv_obj_set_style_bg_image_src(s_ui.home_screen, &s_ui.wallpaper, 0);
+#endif
+}
+
+void system_ui_christmas_release_wallpaper_locked(void)
+{
+    if (s_ui.wallpaper.data) {
+        lv_image_cache_drop(&s_ui.wallpaper);
+        free(s_ui.wallpaper.data);
+        s_ui.wallpaper = (lv_draw_buf_t) {
+            0
+        };
+    }
+}
+
+void system_ui_christmas_garland(lv_obj_t *tile)
 {
     lv_obj_t *decor = group(tile);
     if (decor) {
-        lv_obj_set_size(decor, lv_pct(100), lv_pct(100));
-        if (!lv_obj_add_event_cb(decor, launcher ? garland : snow, LV_EVENT_DRAW_MAIN, show_village ? tile : NULL)) {
+        lv_obj_set_size(decor, s_ui.width - GARLAND_RIGHT_INSET + GARLAND_LINE_WIDTH,
+                        GARLAND_HEIGHT + GARLAND_BULB_OFFSET + GARLAND_BULB_RADIUS);
+        if (!lv_obj_add_event_cb(decor, garland, LV_EVENT_DRAW_MAIN, NULL)) {
             lv_obj_delete(decor);
-            return NULL;
         }
     }
-    return decor;
 }
 
 void system_ui_christmas_voice_icon(lv_event_t *event)
