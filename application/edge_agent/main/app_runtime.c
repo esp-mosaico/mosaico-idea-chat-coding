@@ -541,6 +541,15 @@ static void voice_status_json(void *ctx, cJSON *json)
     cJSON_AddNumberToObject(json, "agent_hint_id", status.agent_hint_id);
     cJSON_AddBoolToObject(json, "agent_hint_read", status.agent_hint_read);
 }
+
+#if CONFIG_APP_XIAOZHI_EVAL
+static esp_err_t voice_eval(void *ctx, char **pcm, size_t bytes, cJSON *out)
+{
+    app_runtime_handle_t rt = ctx;
+    return claw_xiaozhi_eval(rt->core.xiaozhi, pcm, bytes, out);
+}
+#endif
+
 static esp_err_t voice_control(void *ctx, bool start)
 {
     app_runtime_handle_t rt = ctx;
@@ -632,6 +641,9 @@ static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings
 #if CONFIG_APP_XIAOZHI
         .voice_status = voice_status_json,
         .voice_control = voice_control,
+#if CONFIG_APP_XIAOZHI_EVAL
+        .voice_eval = voice_eval,
+#endif
         .voice_ctx = rt,
 #endif
         .agent = rt->core.agent,

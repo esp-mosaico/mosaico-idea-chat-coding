@@ -9,6 +9,11 @@ if(CONFIG_APP_XIAOZHI)
         src/xiaozhi_chat.c src/lua_module_xiaozhi.c)
 endif()
 
+if(CONFIG_APP_XIAOZHI_EVAL)
+    target_sources(${COMPONENT_LIB} PRIVATE src/xiaozhi_eval.c)
+    target_add_binary_data(${COMPONENT_LIB} "src/xiaozhi_eval_apps.json" TEXT)
+endif()
+
 if(CONFIG_APP_XIAOZHI_WAKE_WORD)
     # Keep the model with the firmware through OTA. No separate model partition.
     idf_component_get_property(sr_dir espressif__esp-sr COMPONENT_DIR)

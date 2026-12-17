@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <stdlib.h>
+#include <string.h>
 
 #include "http_server_priv.h"
 #include "esp_app_desc.h"
@@ -168,6 +169,45 @@ static esp_err_t voice_control_handler(httpd_req_t *req)
 
 #endif
 
+#if CONFIG_APP_XIAOZHI_EVAL
+#define EVAL_MAX_PCM_BYTES (15 * 16000 * sizeof(int16_t))
+
+static esp_err_t voice_eval_handler(httpd_req_t *req)
+{
+    char *pcm = NULL;
+    bool submit = req->method == HTTP_POST;
+    if (submit) {
+        char type[32];
+        if (httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
+                strcmp(type, "application/octet-stream") || req->content_len % sizeof(int16_t) ||
+                http_server_read_body(req, EVAL_MAX_PCM_BYTES, &pcm) != ESP_OK) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Expected 1-240000 mono S16LE samples at 16 kHz");
+        }
+    }
+    cJSON *root = cJSON_CreateObject();
+    if (!cJSON_AddStringToObject(root, "boot_id", http_server_ctx()->boot_id)) {
+        free(pcm);
+        cJSON_Delete(root);
+        return httpd_resp_send_500(req);
+    }
+    const http_server_runtime_t *runtime = http_server_runtime_acquire();
+    esp_err_t err = ESP_ERR_NOT_SUPPORTED;
+    if (runtime) {
+        if (runtime->voice_eval) {
+            err = runtime->voice_eval(runtime->voice_ctx, submit ? &pcm : NULL, req->content_len, root);
+        }
+        http_server_runtime_release();
+    }
+    free(pcm);
+    if (err != ESP_OK) {
+        cJSON_Delete(root);
+        httpd_resp_set_status(req, err == ESP_ERR_INVALID_STATE ? "409 Conflict" : "503 Service Unavailable");
+        return httpd_resp_sendstr(req, esp_err_to_name(err));
+    }
+    return http_server_send_json_response(req, root);
+}
+#endif
+
 static esp_err_t restart_handler(httpd_req_t *req)
 {
     http_server_ctx_t *ctx = http_server_ctx();
@@ -219,6 +259,10 @@ esp_err_t http_server_register_status_routes(httpd_handle_t server)
 #if CONFIG_APP_XIAOZHI
         { .uri = "/api/xiaozhi/start", .method = HTTP_POST, .handler = voice_control_handler, .user_ctx = (void *)1 },
         { .uri = "/api/xiaozhi/end", .method = HTTP_POST, .handler = voice_control_handler },
+#if CONFIG_APP_XIAOZHI_EVAL
+        { .uri = "/api/xiaozhi/eval", .method = HTTP_POST, .handler = voice_eval_handler },
+        { .uri = "/api/xiaozhi/eval", .method = HTTP_GET, .handler = voice_eval_handler },
+#endif
 #endif
         { .uri = "/api/restart", .method = HTTP_POST, .handler = restart_handler },
         { .uri = "/api/skills/reload", .method = HTTP_POST, .handler = reload_skills_handler },

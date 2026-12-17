@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
 """Exercise voice admission, MCP discovery and jobs with the production Lua runtime."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -50,17 +51,26 @@ def main():
                     COMPONENTS / 'foundation/claw_utils/src/claw_utils_file.c',
                     COMPONENTS / 'foundation/claw_utils/src/claw_json.c', COMPONENTS / 'foundation/claw_utils/src/claw_paths.c',
                     COMPONENTS / 'foundation/claw_hw_registry/src/claw_hw_registry.c',
-                    HOST / 'host_platform.c', HOST / 'host_sync.c', CJSON / 'cJSON.c',
-                    EDGE / 'app_voice.c', HERE / 'voice_agent_fixture.c', HERE / 'test_tools.c', HERE / 'test_worker.c']
+                    HOST / 'host_platform.c', HOST / 'host_sync.c', CJSON / 'cJSON.c', EDGE / 'app_voice.c']
+        regular = [HERE / 'voice_agent_fixture.c', HERE / 'test_tools.c', HERE / 'test_worker.c']
         flags = ['-std=gnu11', '-D_GNU_SOURCE', '-DLUA_32BITS=1', '-g', '-Wall', '-Wextra', '-Werror',
-                 '-DCONFIG_APP_XIAOZHI=1', '-DCONFIG_APP_XIAOZHI_WAKE_WORD=1',
+                 '-DCONFIG_APP_XIAOZHI=1',
                  '-DCONFIG_CLAW_LUA_NATIVE_RESERVE_BYTES=65536',
                  '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-ffunction-sections',
                  '-include', str(HOST / 'host_compat.h'), '-include', str(HERE / 'host.h')]
-        subprocess.run([os.environ.get('CC', 'cc'), *flags, *('-I' + str(p) for p in includes), *map(str, sources),
+        compiler = [os.environ.get('CC', 'cc'), *flags, *('-I' + str(p) for p in includes), *map(str, sources)]
+        subprocess.run([*compiler, '-DCONFIG_APP_XIAOZHI_WAKE_WORD=1', *map(str, regular),
                         '-Wl,--gc-sections', '-Wl,--wrap=claw_lua_ipc_send_typed',
                         '-Wl,--wrap=claw_app_service_receive_command', '-pthread', '-lm', '-ldl', '-o', str(binary)], check=True)
         subprocess.run([str(binary), directory], timeout=30, check=True)
+        # Mirror IDF's TEXT embedding in the test-only build.
+        fixture = temp / 'catalog.c'
+        catalog = (XZ / 'xiaozhi_eval_apps.json').read_text(encoding='utf-8')
+        fixture.write_text('const char _binary_xiaozhi_eval_apps_json_start[] = ' +
+                           json.dumps(catalog, ensure_ascii=False) + ';\n', encoding='utf-8')
+        subprocess.run([*compiler, '-DCONFIG_APP_XIAOZHI_EVAL=1', XZ / 'xiaozhi_eval.c', fixture,
+                        HERE / 'test_eval.c', '-Wl,--gc-sections', '-pthread', '-lm', '-ldl', '-o', str(binary)], check=True)
+        subprocess.run([str(binary)], timeout=30, check=True)
 
 
 if __name__ == '__main__':

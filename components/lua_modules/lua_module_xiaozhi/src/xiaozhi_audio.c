@@ -15,6 +15,9 @@
 #define MAX_OUTPUT_RATE 48000
 
 struct xz_audio {
+#if CONFIG_APP_XIAOZHI_EVAL
+    xz_eval_t *eval;
+#endif
     audio_capture_sub_handle_t input;
     audio_mixer_track_handle_t output;
     void *encoder, *decoder;
@@ -93,13 +96,22 @@ esp_err_t xz_audio_open(xz_audio_t *out)
     return err;
 }
 
+#if CONFIG_APP_XIAOZHI_EVAL
+void xz_audio_set_eval(xz_audio_t a, xz_eval_t *eval)
+{
+    a->eval = eval;
+}
+#endif
+
 esp_err_t xz_audio_open_input(xz_audio_t a)
 {
+#if !CONFIG_APP_XIAOZHI_EVAL
     audio_capture_handle_t input;
     esp_err_t err = audio_hub_get_capture(&input);
     if (err != ESP_OK) {
         return err;
     }
+#endif
     esp_opus_enc_config_t enc = ESP_OPUS_ENC_CONFIG_DEFAULT();
     enc.sample_rate = XZ_INPUT_HZ;
     enc.channel = 1;
@@ -120,26 +132,36 @@ esp_err_t xz_audio_open_input(xz_audio_t a)
     if (!a->encoded) {
         return ESP_ERR_NO_MEM;
     }
+#if CONFIG_APP_XIAOZHI_EVAL
+    return a->eval && a->eval->pcm ? ESP_OK : ESP_ERR_INVALID_STATE;
+#else
     const audio_capture_sub_format_t format = {.sample_rate = XZ_INPUT_HZ, .channels = 1, .bits = 16};
     return audio_capture_open_subscriber(input, AUDIO_CAPTURE_SUB_SYSTEM, &format, "xiaozhi", &a->input);
+#endif
 }
 
 esp_err_t xz_audio_clear_input(xz_audio_t a)
 {
     a->buffered = 0;
     memset(&a->quiet, 0, sizeof(a->quiet));
-    return audio_capture_sub_flush(a->input);
+    return a->input ? audio_capture_sub_flush(a->input) : ESP_OK;
 }
 
 esp_err_t xz_audio_capture(xz_audio_t a, xz_transport_t t, bool *sent, bool *quiet)
 {
     *sent = *quiet = false;
     uint8_t *pcm = (uint8_t *)a->input_pcm;
+#if CONFIG_APP_XIAOZHI_EVAL
+    if (!xz_eval_frame(a->eval, a->input_pcm)) {
+        return ESP_OK;
+    }
+#else
     a->buffered += audio_capture_sub_read(a->input, pcm + a->buffered, sizeof(a->input_pcm) - a->buffered, 0);
     if (a->buffered < sizeof(a->input_pcm)) {
         return ESP_OK;
     }
     a->buffered = 0;
+#endif
     *quiet = xz_quiet_frame(&a->quiet, a->input_pcm);
     esp_audio_enc_in_frame_t input = {.buffer = pcm, .len = sizeof(a->input_pcm)};
     esp_audio_enc_out_frame_t output = {.buffer = a->encoded, .len = a->capacity};
