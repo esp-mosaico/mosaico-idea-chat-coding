@@ -36,13 +36,14 @@ mock.app={
 local function close() closed=closed+1; return true end
 local pixels={edu_keypad=16,edu_knob=6,edu_light_1=16,edu_light_2=256,edu_touch=8}
 local function record(op) operations[op]=(operations[op] or 0)+1 end
+local touchMask,sampler
 local device={
     connected=function() return step<11 end,
     close=close,
     read=function(_,op,expected)
         if op then record(op) end
         if op=="write" then assert(uid and uid==expected) end
-        return {mask=step%4,down=step%2,position=step,pressed=0,mv=3111,level=70,state="idle",chemistry="Li",
+        return {mask=current=="edu_touch" and touchMask or step%4,down=step%2,position=step,pressed=0,mv=3111,level=70,state="idle",chemistry="Li",
                 slope=-1,active=step%2,x=500,y=500,body=1,span=1,d1=1,d2=-1,charge=60,energy=2300,rpm=15,
                 count=10,drive=0,speed=0,humidity=61,temperature=18.6,lux=300,uid=uid,data="45445532000000000000000000000000",
                 pulses=operations.learn and 32 or nil}
@@ -85,7 +86,33 @@ mock.imu={new=function() return {read=function() return {accel={x=0,y=0,z=16384}
 mock.audio={
     open_input=function() return {info=function() return {bytes_per_frame=2} end,read=function() return "pcm" end,close=noop} end,
     meter=function() return {push=function() return {rms=0.3} end,close=noop} end,
-    open_output=function() return {write=function() record("tone"); return 2560 end,close=noop} end,
-    pcm={tone=noop}
+    sampler=function(config)
+        local player={active={},config=config}
+        function player:load(id,pcm)
+            assert(#pcm<=config.sample_budget_bytes and #pcm%2==0)
+            self.id,self.pcm=id,pcm
+            return true
+        end
+        function player:start() self.started=true; return true end
+        function player:trigger(id,opts)
+            assert(self.started and id==self.id and opts.loop and opts.rate>=0.25 and opts.rate<=4)
+            local voice={rate=opts.rate}
+            self.active[voice]=true
+            record("tone")
+            return voice
+        end
+        function player:stop(voice)
+            assert(self.active[voice])
+            self.active[voice]=nil
+            return true
+        end
+        function player:close()
+            self.closed=true
+            self.active={}
+            return true
+        end
+        sampler=player
+        return player
+    end
 }
 mock.thread={ipc={buffer=function() return {close=noop} end}}
