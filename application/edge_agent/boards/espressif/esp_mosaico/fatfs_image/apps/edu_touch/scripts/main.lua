@@ -3,7 +3,7 @@ local C=Lab.colors
 local time=require("time")
 local SAMPLE_RATE,MAX_PLAYBACK_RATE=16000,4
 local PIANO=1
-local OCTAVE=6
+local OCTAVE=5
 local notes={"C","D","E","F","G","A","B","C"}
 local hz={}
 for i,semitones in ipairs({0,2,4,5,7,9,11,12}) do

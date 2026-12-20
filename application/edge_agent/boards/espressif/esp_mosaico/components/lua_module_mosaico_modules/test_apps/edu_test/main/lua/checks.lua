@@ -62,7 +62,7 @@ else
     -- Check each key against concert pitch, including the native Q16 rate rounding.
     local keys={}
     touchMask=1
-    for i,expected in ipairs({1046.502,1174.659,1318.510,1396.913,1567.982,1760,1975.533,2093.005}) do
+    for i,expected in ipairs({523.251,587.330,659.255,698.456,783.991,880,987.767,1046.502}) do
         keys[i]=function()
             local v=assert(next(sampler.active))
             assert(not next(sampler.active,v) and operations.tone==i)
