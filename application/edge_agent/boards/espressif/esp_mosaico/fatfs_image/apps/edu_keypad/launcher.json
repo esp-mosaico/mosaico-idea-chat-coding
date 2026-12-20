@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "edu_keypad",
+  "display_name": "彩色按键",
+  "entry": "scripts/main.lua",
+  "visible": false,
+  "allow_voice": false,
+  "order": 16
+}

@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "edu_light_1",
+  "display_name": "RGB画板",
+  "entry": "scripts/main.lua",
+  "visible": false,
+  "allow_voice": false,
+  "order": 18
+}

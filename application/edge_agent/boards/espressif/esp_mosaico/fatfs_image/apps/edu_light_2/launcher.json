@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "edu_light_2",
+  "display_name": "创意点阵",
+  "entry": "scripts/main.lua",
+  "visible": false,
+  "allow_voice": false,
+  "order": 19
+}

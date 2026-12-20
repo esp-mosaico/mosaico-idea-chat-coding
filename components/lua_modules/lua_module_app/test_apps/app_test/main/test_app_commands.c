@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <stdint.h>
+#include <stdatomic.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +106,15 @@ static void install_fixture(const char *dir, const char *app_id)
     }, &result));
 }
 
+static atomic_int s_flow_result;
+
+static void flow_exit(const char *job, bool hub, claw_lua_job_status_t status, const char *json, void *ctx)
+{
+    bool valid = ctx == &s_fixture && job && status == CLAW_LUA_JOB_DONE && json &&
+                 strstr(json, hub ? "left" : "returned");
+    atomic_store(&s_flow_result, valid ? (hub ? 1 : 2) : -1);
+}
+
 void claw_test_case_setup(void)
 {
     const char *root = claw_test_runner_root();
@@ -128,7 +140,7 @@ void claw_test_case_setup(void)
     TEST_ASSERT_EQUAL(ESP_OK, app_registry_add_directory(s_fixture.apps_root));
     TEST_ASSERT_EQUAL(ESP_OK, app_registry_reload());
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_create(&(claw_app_service_config_t) {
-        .runtime = s_fixture.runtime
+        .runtime = s_fixture.runtime, .hub_id = "test_hub", .on_exit = flow_exit, .exit_ctx = &s_fixture
     }, &s_fixture.apps));
     TEST_ASSERT_EQUAL(ESP_OK, lua_module_runtime_register(s_fixture.runtime));
     TEST_ASSERT_EQUAL(ESP_OK, lua_module_thread_register(s_fixture.runtime));
@@ -457,4 +469,73 @@ TEST_CASE("agent can start, switch and stop desktop Apps cleanly", "[app][deskto
 
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_remove(s_fixture.apps, fail_app, NULL));
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_remove(s_fixture.apps, denied_app, NULL));
+}
+
+static void stage_flow_app(const char *root, const char *id, const char *entry)
+{
+    char dir[APP_TEST_PATH_BYTES], manifest[APP_TEST_PATH_BYTES];
+    make_dir(root, id);
+    join_path(dir, root, id);
+    snprintf(manifest, sizeof(manifest),
+             "{\"schema_version\":1,\"id\":\"%s\",\"display_name\":\"Flow\",\"entry\":\"main.lua\"}", id);
+    write_file(dir, &(app_test_file_t) {
+        "launcher.json", (const uint8_t *)manifest, (const uint8_t *)manifest + strlen(manifest)
+    });
+    write_file(dir, &(app_test_file_t) {
+        "main.lua", (const uint8_t *)entry, (const uint8_t *)entry + strlen(entry)
+    });
+}
+
+static void wait_flow(const char *job, int expected)
+{
+    assert_job_status_for(job, claw_app_service_desktop_context(), CLAW_LUA_JOB_DONE);
+    for (int i = 0; i < 50 && !atomic_load(&s_flow_result); ++i) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    TEST_ASSERT_EQUAL(expected, atomic_exchange(&s_flow_result, 0));
+}
+
+TEST_CASE("only the current desktop flow can hand off to a foreground successor", "[app][desktop]")
+{
+    const claw_execution_context_t *desktop = claw_app_service_desktop_context();
+    claw_app_service_handle_t apps = s_fixture.apps;
+    claw_lua_job_id_t hub, child, next;
+    atomic_store(&s_flow_result, 0);
+    char system_root[APP_TEST_PATH_BYTES];
+    make_dir(claw_test_runner_root(), "system_apps");
+    join_path(system_root, claw_test_runner_root(), "system_apps");
+    stage_flow_app(system_root, "test_hub", "return {slot='left',generation=7}");
+    stage_flow_app(system_root, "test_child", "assert(args.slot=='left'); local ok,err=require('app').start('test_hub'); "
+                     "assert(not ok and err.code=='denied'); return 'returned'");
+    stage_flow_app(s_fixture.apps_root, "test_other", "return true");
+    TEST_ASSERT_EQUAL(ESP_OK, app_registry_add_directory(system_root));
+    TEST_ASSERT_EQUAL(ESP_OK, app_registry_reload());
+
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(apps, "test_hub", desktop, hub));
+    wait_flow(hub, 1);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(apps, hub, APP_TEST_PEER_APP, NULL, child));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(apps, hub, "test_other", NULL, child));
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_app_service_start_next(apps, hub, "missing", NULL, child));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start_next(apps, hub, "test_child", "{\"slot\":\"left\"}", child));
+    wait_flow(child, 2);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(apps, hub, "test_hub", NULL, next));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start_next(apps, child, "test_hub", NULL, hub));
+    wait_flow(hub, 1);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(apps, "test_other", desktop, next));
+    assert_job_status_for(next, desktop, CLAW_LUA_JOB_DONE);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(apps, hub, "test_child", NULL, child));
+    TEST_ASSERT_EQUAL(0, atomic_load(&s_flow_result));
+}
+
+TEST_CASE("a writable package with the hub id cannot start a desktop flow", "[app][desktop]")
+{
+    const claw_execution_context_t *desktop = claw_app_service_desktop_context();
+    claw_lua_job_id_t job, next;
+    atomic_store(&s_flow_result, 0);
+    stage_flow_app(s_fixture.apps_root, "test_hub", "return {slot='left',generation=7}");
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_publish(s_fixture.apps, "test_hub"));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(s_fixture.apps, "test_hub", desktop, job));
+    assert_job_status_for(job, desktop, CLAW_LUA_JOB_DONE);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(s_fixture.apps, job, "test_hub", NULL, next));
+    TEST_ASSERT_EQUAL(0, atomic_load(&s_flow_result));
 }
