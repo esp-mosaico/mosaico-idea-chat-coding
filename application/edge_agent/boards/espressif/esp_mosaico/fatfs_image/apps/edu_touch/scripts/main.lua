@@ -1,13 +1,18 @@
 local Lab=require("mosaico_lab")
 local C=Lab.colors
 local time=require("time")
-local SAMPLE_RATE,CYCLE_FRAMES=16000,80
+local SAMPLE_RATE,MAX_PLAYBACK_RATE=16000,4
 local PIANO=1
-local notes={"C4","D4","E4","F4","G4","A4","B4","C5"}
+local OCTAVE=6
+local notes={"C","D","E","F","G","A","B","C"}
 local hz={}
-for i,midi in ipairs({60,62,64,65,67,69,71,72}) do
+for i,semitones in ipairs({0,2,4,5,7,9,11,12}) do
+    local midi=12*(OCTAVE+1)+semitones
+    notes[i]=notes[i]..(OCTAVE+semitones//12)
     hz[i]=440*2^((midi-69)/12)
 end
+-- Use the longest cycle that keeps the highest key within the sampler's rate limit.
+local CYCLE_FRAMES=math.floor(SAMPLE_RATE*MAX_PLAYBACK_RATE/hz[#hz])
 
 -- One seamless period of the BSP piano waveform. The native sampler advances
 -- each key independently, so UI polling cannot reset its phase or pitch.
