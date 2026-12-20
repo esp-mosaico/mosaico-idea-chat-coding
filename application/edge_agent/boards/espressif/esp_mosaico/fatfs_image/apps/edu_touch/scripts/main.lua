@@ -1,13 +1,67 @@
 local Lab=require("mosaico_lab")
 local C=Lab.colors
 local time=require("time")
-local notes={262,294,330,349,392,440,494,523}
+local SAMPLE_RATE,CYCLE_FRAMES=16000,80
+local PIANO=1
+local notes={"C4","D4","E4","F4","G4","A4","B4","C5"}
+local hz={}
+for i,midi in ipairs({60,62,64,65,67,69,71,72}) do
+    hz[i]=440*2^((midi-69)/12)
+end
+
+-- One seamless period of the BSP piano waveform. The native sampler advances
+-- each key independently, so UI polling cannot reset its phase or pitch.
+local function pianoCycle()
+    local pcm={}
+    for frame=0,CYCLE_FRAMES-1 do
+        local phase=2*math.pi*frame/CYCLE_FRAMES
+        local sample=math.sin(phase)+0.32*math.sin(2*phase)
+        pcm[frame+1]=string.pack("<i2",math.floor(0.15*32767*sample+0.5))
+    end
+    return table.concat(pcm)
+end
+
+local function piano(ui)
+    local player,voices=nil,{}
+    local function close()
+        if player then
+            player:close()
+            player,voices=nil,{}
+        end
+    end
+    ui:keep({close=close})
+
+    local function play(mask)
+        if not player then
+            if mask==0 then return end
+            local cycle=pianoCycle()
+            player=assert(require("audio").sampler({sample_rate=SAMPLE_RATE,max_voices=#notes,
+                sample_budget_bytes=#cycle,attack_ms=4,limit_threshold=0.8}))
+            assert(player:load(PIANO,cycle))
+            assert(player:start())
+        end
+        -- Retire released keys before adding new ones, even at full polyphony.
+        for i,voice in pairs(voices) do
+            if mask & (1 << (i-1))==0 then
+                assert(player:stop(voice))
+                voices[i]=nil
+            end
+        end
+        for i,freq in ipairs(hz) do
+            if mask & (1 << (i-1))~=0 and not voices[i] then
+                voices[i]=assert(player:trigger(PIANO,{loop=true,rate=freq*CYCLE_FRAMES/SAMPLE_RATE}))
+            end
+        end
+    end
+    return play,close
+end
+
 local states={"校准中","等待触摸","检测中","双点导通","单点或接地","信号不稳定","故障"}
 local spans={"未知","相邻","间隔一点","首尾"}
 local function setup(ui)
     local mode,previous=1,-1
     local bars,frame={},{}
-    local audio,output,buf
+    local play,stop=piano(ui)
     local x,y,px,py,start,lastTap,moved=225,268
     local opened=false
     local status=ui:label(18,152,444,"",C.blue)
@@ -23,6 +77,7 @@ local function setup(ui)
         if (mode==3)~=(i==3) and not ui:write("body_sampling",i==3 and 1 or 0) then
             return false
         end
+        if i~=1 then stop() end
         mode,previous=i,-1
         px,py,start,lastTap=nil,nil,nil,nil
         folder:set_flag("hidden",i==1)
@@ -30,21 +85,12 @@ local function setup(ui)
         folder:set_text(opened and "已打开" or "文件夹")
         status:set_text(({"触摸 1 至 8 演奏","滑动移动，轻触选择","触摸两个金属触点"})[i])
         detail:set_text("")
-        ui:notice(({"八个通道对应八个音符","双击文件夹打开或关闭","进入导通后请松开触点，等待校准完成"})[i])
+        ui:notice(({"按住延音，多个键可同时演奏","双击文件夹打开或关闭","进入导通后请松开触点，等待校准完成"})[i])
     end
     ui:choices(84,{"钢琴","触控板","导通"},switch)
     local calibrate=ui:button(157,226,166,63,"重新校准",function()
         if ui:write("calibrate") then ui:notice("正在校准，请保持松开") end
     end)
-    local function tone(i)
-        if not output then
-            audio=require("audio")
-            buf=buf or ui:keep(assert(require("thread").ipc.buffer(2560)))
-            output=ui:keep(assert(audio.open_output({sample_rate=16000,channels=1,bits=16})))
-        end
-        assert(audio.pcm.tone(buf,nil,{freq_hz=notes[i],gain=0.15}))
-        assert(output:write(buf,2560,100))
-    end
     local function mouse(s,now)
         if s.active==1 then
             if px then
@@ -66,7 +112,8 @@ local function setup(ui)
             else lastTap=nil; detail:set_text("") end
         end
     end
-    local note=ui:label(30,240,420,"DO  RE  MI  FA  SOL  LA  SI  DO",C.mint,true)
+    local scale="DO  RE  MI  FA  SOL  LA  SI  DO"
+    local note=ui:label(30,240,420,scale,C.mint,true)
     local function visibility()
         calibrate:set_flag("hidden",mode~=3)
         note:set_flag("hidden",mode~=1)
@@ -77,25 +124,42 @@ local function setup(ui)
     return function(now)
         visibility()
         local s=ui:read()
-        if not s then return end
+        if not s then
+            stop()
+            previous=-1
+            return
+        end
         if mode==2 then mouse(s,now)
         elseif mode==3 then
             status:set_text(states[s.body+1].."   间距 "..spans[s.span+1])
             detail:set_text(string.format("D1  %+d mV       D2  %+d mV",s.d1,s.d2))
         end
         if s.mask==previous then return end
-        for i=1,8 do
-            local bit=1 << (i-1)
-            local on=s.mask & bit~=0
+        if mode==1 then
+            if not pcall(play,s.mask) then
+                stop()
+                ui:notice("音频不可用",true)
+            end
+        end
+        local held,single={},nil
+        for i,name in ipairs(notes) do
+            local on=s.mask & (1 << (i-1))~=0
             bars[i]:set_style({bg_color=on and "#247C70" or C.soft})
             frame[i]=on and Lab.wheel((i-1)*45) or 0
-            if mode==1 and on and (previous<0 or previous & bit==0) then
-                note:set_text(string.format("第 %d 键   %d Hz",i,notes[i]))
-                if not pcall(tone,i) then ui:notice("音频不可用",true) end
+            if mode==1 and on then
+                held[#held+1]=name
+                single=i
+            end
+        end
+        if mode==1 then
+            if #held==1 then
+                note:set_text(string.format("第 %d 键   %s   %.1f Hz",single,held[1],hz[single]))
+            else
+                note:set_text(#held>0 and table.concat(held,"  ") or scale)
             end
         end
         previous=s.mask
         ui:write("pixels",frame)
     end
 end
-return Lab.run("edu_touch","触摸实验室",setup,35)
+return Lab.run("edu_touch","触摸实验室",setup,10)

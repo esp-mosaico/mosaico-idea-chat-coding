@@ -59,11 +59,50 @@ else
     check("edu_light_2",{click("重力球"),click("蜡烛"),click("文字"),click("画笔"),click("亮度 50%")},{"pixels"})
     check("edu_power",{click("双 AA"),click("60 分钟")},{"chemistry"})
     check("edu_ir_env",{click("学习"),click("回放"),click("发送 10 / 20"),click("回环测试")},{"sensors","learn","replay","send","loopback"})
-    check("edu_touch",{[3]=click("触控板"),[6]=function()
+    -- Check each key against concert pitch, including the native Q16 rate rounding.
+    local keys={}
+    touchMask=1
+    for i,expected in ipairs({261.626,293.665,329.628,349.228,391.995,440,493.883,523.251}) do
+        keys[i]=function()
+            local v=assert(next(sampler.active))
+            assert(not next(sampler.active,v) and operations.tone==i)
+            local rate=math.floor(v.rate*65536+0.5)/65536
+            local freq=rate*sampler.config.sample_rate/(#sampler.pcm/2)
+            assert(math.abs(freq-expected)<0.01,"wrong pitch on key "..i)
+            touchMask=i<8 and 1 << i or 0
+        end
+    end
+    keys[9]=function() assert(not next(sampler.active)) end
+    check("edu_touch",keys,{"tone","pixels"})
+    assert(sampler.closed)
+    -- The sample must contain a single complete cycle rather than silence or an octave.
+    local rises,last=0,0
+    for sample in string.gmatch(sampler.pcm,"..") do
+        local value=string.unpack("<i2",sample)
+        if value>0 and last<=0 then rises=rises+1 end
+        last=value
+    end
+    assert(rises==1)
+    touchMask=0x11
+    local firstPlayer
+    check("edu_touch",{[2]=function()
+        firstPlayer=sampler
+        assert(operations.tone==2 and sampler.config.max_voices>=8)
+        touchMask=0x10
+    end,[3]=function()
+        local held=assert(next(sampler.active))
+        assert(not next(sampler.active,held) and operations.tone==2)
+        press("触控板")
+        assert(firstPlayer.closed)
+    end,[6]=function()
         assert(not operations.body_sampling)
         press("导通")
-    end,[7]=click("重新校准"),[8]=click("导通"),[9]=click("钢琴")},{"tone","pixels","calibrate"})
-    assert(operations.body_sampling==2)
+    end,[7]=click("重新校准"),[8]=click("导通"),[9]=function()
+        assert(operations.tone==2)
+        press("钢琴")
+    end},{"tone","pixels","calibrate"})
+    assert(operations.body_sampling==2 and operations.tone==3 and sampler.closed)
+    touchMask=nil
     check("edu_motion",{function() assert(not operations.motor and not operations.servo); press("双电机") end,
         click("正转"),click("制动"),click("舵机 1"),click("摆动"),click("全部停止")},{"motor","brake","servo","stop"},"right")
     check("edu_drive",{click("反转"),function() assert(not operations.drive); press("允许驱动") end,
