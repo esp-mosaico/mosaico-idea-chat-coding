@@ -53,6 +53,8 @@ local device={
             for _,v in ipairs(index) do
                 assert(math.tointeger(v) and v>=0 and v<=(current=="edu_light_2" and 255 or 0xFFFFFF))
             end
+        elseif op=="body_sampling" then
+            assert(current=="edu_touch" and index==((operations.body_sampling or 0)==0 and 1 or 0))
         elseif op=="ring" then pixels.edu_knob=index
         elseif op=="servo" and args.slot=="right" then assert(index<2)
         elseif op=="drive" then assert(operations.mode and operations.mode>1)

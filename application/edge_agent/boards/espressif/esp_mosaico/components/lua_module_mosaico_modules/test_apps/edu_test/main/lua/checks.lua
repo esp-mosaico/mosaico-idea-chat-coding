@@ -59,7 +59,11 @@ else
     check("edu_light_2",{click("重力球"),click("蜡烛"),click("文字"),click("画笔"),click("亮度 50%")},{"pixels"})
     check("edu_power",{click("双 AA"),click("60 分钟")},{"chemistry"})
     check("edu_ir_env",{click("学习"),click("回放"),click("发送 10 / 20"),click("回环测试")},{"sensors","learn","replay","send","loopback"})
-    check("edu_touch",{[3]=click("触控板"),[6]=click("导通"),[7]=click("重新校准")},{"tone","pixels","calibrate"})
+    check("edu_touch",{[3]=click("触控板"),[6]=function()
+        assert(not operations.body_sampling)
+        press("导通")
+    end,[7]=click("重新校准"),[8]=click("导通"),[9]=click("钢琴")},{"tone","pixels","calibrate"})
+    assert(operations.body_sampling==2)
     check("edu_motion",{function() assert(not operations.motor and not operations.servo); press("双电机") end,
         click("正转"),click("制动"),click("舵机 1"),click("摆动"),click("全部停止")},{"motor","brake","servo","stop"},"right")
     check("edu_drive",{click("反转"),function() assert(not operations.drive); press("允许驱动") end,
