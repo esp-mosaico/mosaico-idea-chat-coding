@@ -134,7 +134,7 @@ A valid supported slot has an `education_app` string in its snapshot, derived fr
 | 0x22 ID 1 | `edu_light_1` | `mv` | `pixels` 16 colors, `strip` color for 16 LEDs, `pwm` channel 0–2 and duty 0–255 |
 | 0x22 ID 2 | `edu_light_2` | `mv` | `pixels` 256 levels 0–255, `strip` color for 512 LEDs, same `pwm` |
 | 0x23 | `edu_power` | `mv, level, slope, chemistry, state` | `chemistry` 0 auto, 1 Li-ion, 2 alkaline AA pair |
-| 0x24 | `edu_touch` | `mask, active, x, y, body, span, d1, d2` | `calibrate`, `pixels` 8 colors |
+| 0x24 | `edu_touch` | `mask, active, x, y, body, span, d1, d2` | `body_sampling` 1 to start and capture a baseline, 0 to stop (default), `calibrate`, `pixels` 8 colors |
 | 0x25 | `edu_motion` | No telemetry | `motor` channel and signed speed in permille, `brake` channel, `stop` both motors, `servo` channel and degrees 0–180 or −1 to release |
 | 0x26 | `edu_ir_env` | `address, command` on NEC frames or `pulses` after learning. `read("sensors")` also returns `temperature, humidity, light, lux` | `learn`, `cancel`, `replay`, `send` with two NEC bytes, `loopback` |
 | 0x27 | `edu_drive` | `mv, energy, charge, count, rpm, drive, speed` | `mode` 0 harvest or 1 drive, `drive` signed permille, `brake`, `zero` encoder |

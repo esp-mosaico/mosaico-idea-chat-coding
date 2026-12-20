@@ -20,6 +20,9 @@ local function setup(ui)
         ui:label(25+(i-1)*54,386,48,tostring(i))
     end
     local function switch(i)
+        if (mode==3)~=(i==3) and not ui:write("body_sampling",i==3 and 1 or 0) then
+            return false
+        end
         mode,previous=i,-1
         px,py,start,lastTap=nil,nil,nil,nil
         folder:set_flag("hidden",i==1)
@@ -27,7 +30,7 @@ local function setup(ui)
         folder:set_text(opened and "已打开" or "文件夹")
         status:set_text(({"触摸 1 至 8 演奏","滑动移动，轻触选择","触摸两个金属触点"})[i])
         detail:set_text("")
-        ui:notice(({"八个通道对应八个音符","双击文件夹打开或关闭","校准时请松开全部触点"})[i])
+        ui:notice(({"八个通道对应八个音符","双击文件夹打开或关闭","进入导通后请松开触点，等待校准完成"})[i])
     end
     ui:choices(84,{"钢琴","触控板","导通"},switch)
     local calibrate=ui:button(157,226,166,63,"重新校准",function()

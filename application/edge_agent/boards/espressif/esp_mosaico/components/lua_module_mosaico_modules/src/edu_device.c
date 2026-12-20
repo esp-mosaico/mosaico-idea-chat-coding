@@ -95,6 +95,7 @@ static esp_err_t open_driver(device_t *d)
     case MOSAICO_BOARD_TYPE_TOUCH_EXP: {
         mosaico_touch_exp_config_t cfg = MOSAICO_TOUCH_EXP_DEFAULT_CONFIG();
         cfg.discovery_timeout_ms = OPEN_TIMEOUT_MS;
+        cfg.defer_body_sampling = true;
         return mosaico_touch_exp_open(&cfg, &d->touch);
     }
     case MOSAICO_BOARD_TYPE_MOTION_CTRL: {
@@ -530,6 +531,9 @@ static esp_err_t command(lua_State *L, device_t *d, const char *op)
         }
         break;
     case MOSAICO_BOARD_TYPE_TOUCH_EXP:
+        if (!strcmp(op, "body_sampling")) {
+            return mosaico_touch_exp_set_body_sampling(d->touch, integer(L, 3, 0, 1) != 0);
+        }
         if (!strcmp(op, "calibrate")) {
             return mosaico_touch_exp_recalibrate_screws(d->touch);
         }
