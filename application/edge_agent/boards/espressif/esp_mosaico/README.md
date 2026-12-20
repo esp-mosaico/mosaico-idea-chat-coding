@@ -81,3 +81,15 @@ All I2C addresses below are 7-bit addresses.
 - Right-slot `H13`/`H15` (`GPIO59`/`GPIO58`) are reserved by the default UART0 console.
 - Camera modules (`0x07`) are supported only in the left slot (fixed EEPROM `0x50`), where native firmware services claim the slot automatically; some DVP signals conflict with USB Serial/JTAG.
 - For dynamic slot discovery, exclusive `claim()`/`release()`, exact `H1..H15` pin mapping, I2C addresses, and Lua recipes across supported expansion modules, see [`components/lua_module_mosaico_modules/README.md`](components/lua_module_mosaico_modules/README.md) and the built-in `mosaico_expansion` Skill.
+
+## Education subboards
+
+Launch **教育子板** (`edu_hub`) to monitor both slots. The hub watches without claiming. After a stable single match it returns the slot and generation to the host, which selects a built-in App from the firmware table. Two boards require an explicit selection. Child Apps run in independent foreground jobs and can also be launched directly with a matching board. A return or disconnect releases the driver before the hub resumes. Stopping the foreground job or launching another App ends the flow.
+
+The [driver API and board table](components/lua_module_mosaico_modules/README.md#education-subboards) cover ten configurations. The right connector keeps UART0, disabling the key backlight and servos 3–4. Touch expansion requires the left connector.
+
+### Verification
+
+* Run the `app_test` and `edu_test` Linux test projects with the repository test runner. They check foreground handoff, writable overrides, slot changes, App controls and resource release. The education tests use the real LVGL runtime and a simulated module manager.
+* On hardware, start with empty slots. Insert a board on each supported side, check the indicated slot and return without unplugging. Ensure the hub waits. Insert both boards, choose one manually, then unplug it and confirm the lease is released. Check that a camera, invalid EEPROM, unrecognized 0x22 revision or occupied slot never starts a child.
+* Verify both key layouts and ring sizes, both matrix patterns, the three PWM channels, battery telemetry and an IR learn/replay cycle. Check the touch modes on the left. Exercise motor stop, servo release and harvest mode with unloaded actuators. Verify all outputs after exit or disconnect. Use a disposable NFC tag to check cancellation, page 4 readback and reader/emulator switching.

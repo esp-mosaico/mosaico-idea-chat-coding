@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "app_runtime.h"
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+#include "app_education.h"
+#include "mosaico_edu.h"
+#endif
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -221,7 +225,12 @@ static esp_err_t create_lua_runtime(app_runtime_handle_t rt)
     config.command_module = APP_LUA_COMMAND_MODULE;
     config.hw_registry = rt->hardware;
     ESP_RETURN_ON_ERROR(claw_lua_runtime_create(&config, &rt->lua), TAG, "Create Lua runtime");
-    const claw_app_service_config_t apps = {.runtime = rt->lua};
+    const claw_app_service_config_t apps = {
+        .runtime = rt->lua,
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+        .hub_id = MOSAICO_EDU_HUB, .on_exit = app_education_exit, .exit_ctx = rt,
+#endif
+    };
     return claw_app_service_create(&apps, &rt->apps);
 }
 

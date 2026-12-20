@@ -8,5 +8,45 @@ targets:
 dependencies:
   mosaico_module_mgr:
     git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
-    version: "aafebfd503b1701584b6e42fae396e9ff551f697"
+    version: "22db95359342b515ef41a12f9f206aaa1062f330"
     path: components/mosaico_module_mgr
+  mosaico_module_key_array:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
+    version: "22db95359342b515ef41a12f9f206aaa1062f330"
+    path: components/mosaico_module_key_array
+  mosaico_module_rotary_knob:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
+    version: "22db95359342b515ef41a12f9f206aaa1062f330"
+    path: components/mosaico_module_rotary_knob
+  mosaico_module_lighting_ctrl_1:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
+    version: "22db95359342b515ef41a12f9f206aaa1062f330"
+    path: components/mosaico_module_lighting_ctrl_1
+  mosaico_module_lighting_ctrl_2:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
+    version: "22db95359342b515ef41a12f9f206aaa1062f330"
+    path: components/mosaico_module_lighting_ctrl_2
+  mosaico_module_side_power:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
+    version: "22db95359342b515ef41a12f9f206aaa1062f330"
+    path: components/mosaico_module_side_power
+  mosaico_module_ir_env:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
+    version: "22db95359342b515ef41a12f9f206aaa1062f330"
+    path: components/mosaico_module_ir_env
+  mosaico_module_motion_ctrl:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
+    version: "22db95359342b515ef41a12f9f206aaa1062f330"
+    path: components/mosaico_module_motion_ctrl
+  mosaico_module_drive_gen:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
+    version: "22db95359342b515ef41a12f9f206aaa1062f330"
+    path: components/mosaico_module_drive_gen
+  mosaico_module_touch_exp:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
+    version: "22db95359342b515ef41a12f9f206aaa1062f330"
+    path: components/mosaico_module_touch_exp
+  mosaico_module_dual_nfc:
+    git: https://github.com/esp-mosaico/esp-mosaico-bsp.git
+    version: "22db95359342b515ef41a12f9f206aaa1062f330"
+    path: components/mosaico_module_dual_nfc

@@ -31,6 +31,11 @@ typedef struct claw_app_service_t *claw_app_service_handle_t;
  */
 typedef struct {
     claw_lua_runtime_handle_t runtime; /*!< Borrowed Lua runtime used to execute App jobs; required */
+    const char *hub_id; /*!< Optional read-only desktop flow entry. Borrowed for the service lifetime. */
+    /** Called after VM cleanup for the hub and its successors. Borrowed arguments.
+     *  Dispatch asynchronously: the executor still owns the display job slot here. */
+    void (*on_exit)(const char *job, bool hub, claw_lua_job_status_t status, const char *json, void *ctx);
+    void *exit_ctx; /*!< Borrowed host context. */
 } claw_app_service_config_t;
 
 /**
@@ -103,6 +108,23 @@ const claw_execution_context_t *claw_app_service_desktop_context(void);
  */
 esp_err_t claw_app_service_start(claw_app_service_handle_t handle, const char *app_id, const char *args_json,
                                  bool replace, const claw_execution_context_t *context, claw_lua_job_id_t out_id);
+
+/**
+ * @brief Submit a firmware-baked foreground successor only if no other App has taken over.
+ *
+ * @param[in] handle App service
+ * @param[in] previous Completed desktop flow job ID
+ * @param[in] app_id Registered destination
+ * @param[in] args_json Optional argument override
+ * @param[out] out_id New instance ID
+ * @return
+ *      - ESP_OK Submitted
+ *      - ESP_ERR_INVALID_STATE Obsolete predecessor, runtime-installed or background target
+ *      - CLAW_LUA_ERR_BUSY Previous task still finishing
+ *      - Others Registry or runtime submission error
+ */
+esp_err_t claw_app_service_start_next(claw_app_service_handle_t handle, const char *previous, const char *app_id,
+                                      const char *args_json, claw_lua_job_id_t out_id);
 
 /**
  * @brief Stop a running App instance owned by the given execution context

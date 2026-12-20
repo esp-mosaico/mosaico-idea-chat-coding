@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "edu_hub",
+  "display_name": "教育子板",
+  "entry": "scripts/main.lua",
+  "visible": true,
+  "allow_voice": false,
+  "order": 15
+}
