@@ -99,7 +99,8 @@ local function setup(ui)
     local function mouse(s,now)
         if s.active==1 then
             if px then
-                local dx,dy=s.x-px,s.y-py
+                -- In the left slot, rows (s.y) decrease to the right and columns (s.x) increase downward.
+                local dx,dy=py-s.y,s.x-px
                 x=math.max(24,math.min(442,x+dx*0.4))
                 y=math.max(195,math.min(310,y+dy*0.2))
                 moved=moved+math.abs(dx)+math.abs(dy)

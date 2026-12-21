@@ -36,11 +36,12 @@ mock.app={
 local function close() closed=closed+1; return true end
 local pixels={edu_keypad=16,edu_knob=6,edu_light_1=16,edu_light_2=256,edu_touch=8}
 local function record(op) operations[op]=(operations[op] or 0)+1 end
-local touchMask,sampler
+local touchMask,sampler,touchPad
 local device={
     connected=function() return step<11 end,
     close=close,
     read=function(_,op,expected)
+        if current=="edu_touch" and touchPad then return touchPad end
         if op then record(op) end
         if op=="write" then assert(uid and uid==expected) end
         return {mask=current=="edu_touch" and touchMask or step%4,down=step%2,position=step,pressed=0,mv=3111,level=70,state="idle",chemistry="Li",
