@@ -103,6 +103,41 @@ else
     end},{"tone","pixels","calibrate"})
     assert(operations.body_sampling==2 and operations.tone==3 and sampler.closed)
     touchMask=nil
+
+    -- Exercise the left-slot pad through the real LVGL cursor, independent of its speed.
+    local box,cursor=Lab.box
+    function Lab:box(x,y,w,h,color,r)
+        local obj=box(self,x,y,w,h,color,r)
+        if color==Lab.colors.mint then cursor=obj end
+        return obj
+    end
+    local function position()
+        assert(cursor and not cursor:has_flag("hidden"),"touchpad cursor not visible")
+        cursor:update_layout()
+        return cursor:get_pos()
+    end
+    local function sign(n) return n==0 and 0 or n>0 and 1 or -1 end
+    local x,y
+    local function moved(dx,dy,direction)
+        local nx,ny=position()
+        assert(sign(nx-x)==dx and sign(ny-y)==dy,"wrong cursor motion: "..direction)
+        x,y=nx,ny
+    end
+    -- The raw x and y fields are column and row positions, respectively.
+    touchPad={mask=0,active=0,x=500,y=500}
+    check("edu_touch",{
+        function() press("触控板"); touchPad.active=1 end,
+        function() x,y=position(); touchPad.y=400 end,
+        function() moved(1,0,"right"); touchPad.y=500 end,
+        function() moved(-1,0,"left"); touchPad.x=600 end,
+        function() moved(0,1,"down"); touchPad.x=500 end,
+        function() moved(0,-1,"up"); touchPad.active=0 end,
+        function() touchPad.active,touchPad.x,touchPad.y=1,200,800 end,
+        function() moved(0,0,"new contact"); touchPad.x,touchPad.y=300,700 end,
+        function() moved(1,1,"down and right") end
+    },{"pixels"})
+    Lab.box,touchPad=box,nil
+
     check("edu_motion",{function() assert(not operations.motor and not operations.servo); press("双电机") end,
         click("正转"),click("制动"),click("舵机 1"),click("摆动"),click("全部停止")},{"motor","brake","servo","stop"},"right")
     check("edu_drive",{click("反转"),function() assert(not operations.drive); press("允许驱动") end,

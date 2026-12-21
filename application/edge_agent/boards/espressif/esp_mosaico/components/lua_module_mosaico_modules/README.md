@@ -140,4 +140,6 @@ A valid supported slot has an `education_app` string in its snapshot, derived fr
 | 0x27 | `edu_drive` | `mv, energy, charge, count, rpm, drive, speed` | `mode` 0 harvest or 1 drive, `drive` signed permille, `brake`, `zero` encoder |
 | 0x28 | `edu_nfc` | `uid` when present or `hit` in emulation. `read("read")` returns `data` for pages 4–7 | `reader`, `emulate` |
 
+For `edu_touch`, `x` reports the touchpad column and `y` reports the row, both from 0 to 1000. With the board in the left slot, swiping right decreases `y` and swiping down increases `x`.
+
 Only use disposable test tags for the NFC write demonstration. After the user confirms, `read("write", uid)` polls again, checks the UID and zero SAK, overwrites page 4 with `EDU2` and returns pages 4–7 for verification. The App cancels the pending confirmation on timeout, removal, UID change or mode change. It never queues writes for future tags.
