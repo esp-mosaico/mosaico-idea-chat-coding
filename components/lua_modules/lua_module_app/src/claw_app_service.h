@@ -31,7 +31,7 @@ typedef struct claw_app_service_t *claw_app_service_handle_t;
  */
 typedef struct {
     claw_lua_runtime_handle_t runtime; /*!< Borrowed Lua runtime used to execute App jobs; required */
-    const char *hub_id; /*!< Optional read-only desktop flow entry. Borrowed for the service lifetime. */
+    const char *hub_id; /*!< Optional read-only hub for desktop and permitted voice launches. Borrowed for the service lifetime. */
     /** Called after VM cleanup for the hub and its successors. Borrowed arguments.
      *  Dispatch asynchronously: the executor still owns the display job slot here. */
     void (*on_exit)(const char *job, bool hub, claw_lua_job_status_t status, const char *json, void *ctx);
@@ -113,7 +113,7 @@ esp_err_t claw_app_service_start(claw_app_service_handle_t handle, const char *a
  * @brief Submit a firmware-baked foreground successor only if no other App has taken over.
  *
  * @param[in] handle App service
- * @param[in] previous Completed desktop flow job ID
+ * @param[in] previous Completed hub or successor job ID
  * @param[in] app_id Registered destination
  * @param[in] args_json Optional argument override
  * @param[out] out_id New instance ID
