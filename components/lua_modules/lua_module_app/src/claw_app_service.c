@@ -377,8 +377,10 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
     if (err == ESP_OK && previous && (instance->background || !entry.readonly)) {
         err = ESP_ERR_INVALID_STATE;
     }
-    // A writable override of a built-in ID never inherits its desktop handoff.
-    if (err == ESP_OK && entry.readonly && context == &s_desktop_context && !voice && !instance->background &&
+    // Voice lookup already checks allow_voice. Only an explicit start may enter the
+    // built-in flow. Commands and writable overrides never acquire a handoff.
+    bool flow_source = voice ? !voice->command : context == &s_desktop_context;
+    if (err == ESP_OK && entry.readonly && flow_source && !instance->background &&
             h->config.hub_id && h->config.on_exit && (previous || !strcmp(id, h->config.hub_id))) {
         exit = calloc(1, sizeof(*exit));
         if (exit) {

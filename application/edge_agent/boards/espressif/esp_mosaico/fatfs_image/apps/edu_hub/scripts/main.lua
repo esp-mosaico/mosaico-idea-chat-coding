@@ -123,4 +123,4 @@ local function setup(ui,opt)
         end
     end
 end
-return Lab.run("edu_hub","教育子板",setup,40)
+return Lab.run("edu_hub","子板实验室",setup,40)

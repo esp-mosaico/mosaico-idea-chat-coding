@@ -116,7 +116,7 @@ local function find_slot(id,opt)
     for _,s in ipairs(slots) do
         if (not opt.slot or opt.slot==s.slot) and s.education_app==id and s.owner=="free" and
             (not opt.generation or s.generation==opt.generation) then
-            if found then return nil,"两侧型号相同，请从教育套件选择" end
+            if found then return nil,"两侧型号相同，请从子板实验室选择" end
             found=s
         end
     end

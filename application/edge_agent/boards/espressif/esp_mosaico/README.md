@@ -84,7 +84,7 @@ All I2C addresses below are 7-bit addresses.
 
 ## Education subboards
 
-Launch **教育子板** (`edu_hub`) to monitor both slots. The hub watches without claiming. After a stable single match it returns the slot and generation to the host, which selects a built-in App from the firmware table. Two boards require an explicit selection. Child Apps run in independent foreground jobs and can also be launched directly with a matching board. A return or disconnect releases the driver before the hub resumes. Stopping the foreground job or launching another App ends the flow.
+Open **子板实验室** (Subboard Lab, `edu_hub`) from the Launcher or ask Xiaozhi to open it. Only the hub is available to voice among the education Apps. The hub watches without claiming. After a stable single match it returns the slot and generation to the host, which selects a built-in App from the firmware table. Two boards require an explicit selection. Child Apps run in independent foreground jobs and can also be launched directly with a matching board. A return or disconnect releases the driver before the hub resumes. Stopping the foreground job or launching another App ends the flow.
 
 The [driver API and board table](components/lua_module_mosaico_modules/README.md#education-subboards) cover ten configurations. The right connector keeps UART0, disabling the key backlight and servos 3–4. Touch expansion requires the left connector.
 
