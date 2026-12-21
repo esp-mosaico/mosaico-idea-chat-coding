@@ -2,11 +2,12 @@ local Lab=require("mosaico_lab")
 local C=Lab.colors
 local time=require("time")
 local function setup(ui)
+    Lab.art.forest(ui,72,84)
     local count,window,last=0,120
     local history={}
-    local stats=ui:label(18,80,444,"读取电池",C.mint,true)
-    local state=ui:label(20,124,440,"",C.muted)
-    local ctx,show=ui:canvas(22,162,436,132)
+    local stats=ui:label(18,80,444,"读取电池",C.amber,true)
+    local state=ui:label(20,118,440,"",C.white)
+    local ctx,show=ui:canvas(22,165,436,132)
     local function plot()
         local lo,hi=math.huge,-math.huge
         local first=math.max(0,count-window)
@@ -14,8 +15,10 @@ local function setup(ui)
             local v=history[i%720+1]
             lo,hi=math.min(lo,v),math.max(hi,v)
         end
-        ctx.fillStyle=C.tile
+        ctx.fillStyle=C.bg
         ctx:fillRect(0,0,436,132)
+        ctx.fillStyle=C.tile
+        ctx:fillRoundRect(0,0,436,132,14)
         ctx.strokeStyle=C.soft
         ctx.lineWidth=1
         for j=1,3 do ctx:line(0,j*33,436,j*33) end
@@ -30,6 +33,8 @@ local function setup(ui)
             if i==first then ctx:moveTo(x,y) else ctx:lineTo(x,y) end
         end
         ctx:stroke()
+        ctx:fillCircle(x,y,6)
+        ctx.fillStyle=C.amber
         ctx:fillCircle(x,y,4)
         show()
         ui:notice(string.format("每 5 秒记录     %d 至 %d mV",lo,hi))

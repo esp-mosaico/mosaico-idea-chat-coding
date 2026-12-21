@@ -5,10 +5,8 @@ local app = require("app")
 local modules = require("mosaico_modules")
 local Lab = {}
 Lab.__index = Lab
-Lab.colors = {
-    bg="#0D151F", tile="#18293A", soft="#233D51", white="#F2F7FA", muted="#A2BED1",
-    mint="#62EDC4", amber="#FFCD77", red="#FF817D", blue="#82C8FF", ink="#0B2331"
-}
+Lab.art = require("mosaico_christmas")
+Lab.colors = Lab.art.colors
 local C = Lab.colors
 
 function Lab:label(x,y,w,caption,color,large)
@@ -22,22 +20,30 @@ function Lab:box(x,y,w,h,color,r)
 end
 
 function Lab:button(x,y,w,h,caption,action,accent)
+    local warning=accent==C.red
+    local dark=not accent or warning or accent==C.berry
     local b = lv.button(self.screen,{x=x,y=y,w=w,h=h,text=caption,unstyled=true,style={
-        main={radius=13,border_width=0,bg_opa=255,bg_color=accent or C.soft,pad=0,
-              text_color=accent and C.ink or C.white},pressed={opa=165}}})
+        main={radius=16,border_width=warning and 2 or (accent and 0 or 1),
+              border_color=warning and C.amber or C.edge,bg_opa=255,bg_color=accent or C.soft,pad=0,
+              text_color=dark and C.white or C.ink},pressed={opa=165}}})
     b:on("clicked",function()
         if not self.done then action(b) end
     end)
     return b
 end
 
+function Lab:select(buttons,n)
+    for i,b in ipairs(buttons) do
+        b:set_style({bg_color=i==n and C.berry or C.soft,text_color=i==n and C.white or C.muted,
+            border_color=i==n and "#EE6973" or C.edge})
+    end
+end
+
 function Lab:choices(y,items,fn,selected)
     local buttons = {}
     local stride = 444 // #items
     local function select(n)
-        for i,b in ipairs(buttons) do
-            b:set_style({bg_color=i==n and C.mint or C.soft,text_color=i==n and C.ink or C.white})
-        end
+        self:select(buttons,n)
     end
     for i,name in ipairs(items) do
         buttons[i]=self:button(22+(i-1)*stride,y,stride-8,46,name,function()
@@ -50,7 +56,7 @@ end
 
 function Lab:notice(msg,bad)
     self.footer:set_text(msg)
-    self.footer:set_style({text_color=bad and C.red or C.muted})
+    self.footer:set_style({text_color=bad and C.error or C.muted})
 end
 
 function Lab:write(...)
@@ -88,7 +94,7 @@ function Lab:__close()
     lv.deinit()
 end
 
-local function make_view(title,auto)
+local function make_view(id,title,auto)
     local self=setmetatable({handles={},result={automatic=auto}},Lab)
     self.body=lv.font_load({size=19,cache_size=110})
     self.title=lv.font_load({size=26,cache_size=50})
@@ -96,8 +102,9 @@ local function make_view(title,auto)
     self.screen=lv.create_screen()
     self.screen:set_style({pad=0,bg_color=C.bg})
     self.screen:set_flag("scrollable",false)
+    Lab.art.frame(self,id=="edu_hub")
     self:button(28,18,82,44,"返回",function() self.done=true end)
-    self:label(114,22,252,title,C.white,true)
+    self:label(114,22,252,title,C.cream,true)
     self.footer=self:label(24,436,432,"",C.muted)
     return self
 end
@@ -120,7 +127,7 @@ end
 function Lab.run(id,title,setup,period)
     local opt=type(args)=="table" and args or {}
     lv.init()
-    local ui <close> = make_view(title,opt.automatic~=false)
+    local ui <close> = make_view(id,title,opt.automatic~=false)
     local tick
     if id=="edu_hub" then
         tick=setup(ui,opt)
@@ -177,7 +184,8 @@ end
 -- External loads stay off until tapped. PWM buttons show the last accepted duty.
 function Lab:lights(color)
     local on=false
-    local voltage=self:label(22,334,436,"",C.muted)
+    Lab.art.trim(self,334)
+    local voltage=self:label(22,334,436,"",C.cream)
     local last
     self.monitor=function(now)
         if last and time.elapsed_ms(last)<1000 then return end
@@ -189,6 +197,7 @@ function Lab:lights(color)
         if self:write("strip",on and 0 or color()) then
             on=not on
             b:set_text(on and "灯带 开" or "灯带 关")
+            b:set_style({bg_color=on and C.amber or C.soft,text_color=on and C.ink or C.white})
         end
     end)
     for i=1,3 do
@@ -199,6 +208,7 @@ function Lab:lights(color)
             if self:write("pwm",i-1,math.floor(nextDuty*255/100)) then
                 duty=nextDuty
                 b:set_text(prefix..duty.."%")
+                b:set_style({bg_color=duty>0 and C.amber or C.soft,text_color=duty>0 and C.ink or C.white})
             end
         end)
     end

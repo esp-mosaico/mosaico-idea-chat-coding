@@ -121,6 +121,8 @@ assert(watcher:close())
 
 ## Education subboards
 
+Use `local Lab = require("mosaico_lab")` for the education App UI and slot lifecycle. It loads `mosaico_christmas` and exposes the shared artwork as `Lab.art` and the palette as `Lab.colors`.
+
 A valid supported slot has an `education_app` string in its snapshot, derived from the EEPROM type and, for lighting boards, the board ID. Right-slot touch expansion and unrecognized lighting variants have no match. Ownership is separate from matching. Check `owner == "free"` before opening.
 
 `mosaico_modules.open_education(slot, app_id, generation)` opens the corresponding BSP driver and returns a device or `nil, {code, message}`. Pass all three values from one snapshot. Do not call `claim` first. The driver takes the lease itself and the binding checks the new generation. `device:connected()` becomes false when the slot changes. `device:close()` releases hardware and the lease. It is safe to close a released device again. Use a local `<close>` variable for early returns.

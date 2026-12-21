@@ -27,7 +27,7 @@ local function setup(ui)
     local function switch(i)
         release()
         mode,lit=i,true
-        for j,b in ipairs(modes) do b:set_style({bg_color=i==j and C.mint or C.soft,text_color=i==j and C.ink or C.white}) end
+        ui:select(modes,i)
         ui:notice(hints[i])
         if (mode==2 or mode==3) and not pcall(sensors) then
             ui:notice("传感器或麦克风不可用",true)
@@ -99,7 +99,7 @@ local function setup(ui)
             frame[i]=n
             shades[n]=shades[n] or string.format("#%02X%02X%02X",n,n,n)
             ctx.fillStyle=shades[n]
-            ctx:fillRect(col*16+1,row*16+1,14,14)
+            ctx:fillRoundRect(col*16+1,row*16+1,14,14,3)
         end
         show()
         ui:write("pixels",frame)

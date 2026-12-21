@@ -10,6 +10,8 @@ local titles = {
 }
 local function setup(ui,opt)
     local watcher=ui:keep(assert(modules.watch({initial=false})))
+    Lab.art.hub(ui)
+    ui:label(112,80,256,"圣诞工坊",C.amber,true)
     local tiles,available={},{}
     local candidate,changed,seen,refresh
     local function installed()
@@ -32,20 +34,19 @@ local function setup(ui,opt)
         candidate,seen=nil,nil
         refresh()
         b:set_text(ui.result.automatic and "自动" or "手动")
-        b:set_style({bg_color=ui.result.automatic and C.mint or C.amber})
+        b:set_style({bg_color=ui.result.automatic and C.berry or C.amber,text_color=ui.result.automatic and C.white or C.ink})
     end
-    ui:button(368,18,84,44,ui.result.automatic and "自动" or "手动",toggle,ui.result.automatic and C.mint or C.amber)
+    ui:button(368,18,84,44,ui.result.automatic and "自动" or "手动",toggle,ui.result.automatic and C.berry or C.amber)
     for i,side in ipairs({"左槽   L","右槽   R"}) do
         local x=22+(i-1)*224
-        ui:box(x,88,212,265)
-        ui:label(x,108,212,side,C.muted)
-        local tile={}
+        local tile={card=ui:box(x,186,212,162,C.tile,20)}
         tiles[i]=tile
-        tile.name=ui:label(x,169,212,"检测中",C.white,true)
-        tile.info=ui:label(x,218,212,"",C.blue)
+        ui:label(x,192,212,side,C.muted)
+        tile.name=ui:label(x,216,212,"检测中",C.cream,true)
+        tile.info=ui:label(x,251,212,"",C.blue)
         tile.button=ui:button(x+17,278,178,54,"等待插入",function() choose(tile.slot) end)
     end
-    ui:button(22,372,436,48,"重新检测",function()
+    ui:button(22,362,436,54,"重新检测",function()
         installed()
         local ok,err=modules.rescan()
         if not ok then ui:notice(err.message,true); return end
@@ -83,7 +84,9 @@ local function setup(ui,opt)
             t.name:set_text(name)
             t.info:set_text(info)
             t.button:set_text(action)
-            t.button:set_style({bg_color=enable and C.mint or C.soft,text_color=enable and C.ink or C.muted})
+            t.card:set_style({border_width=2,border_color=enable and C.amber or C.edge})
+            t.button:set_style({bg_color=enable and C.berry or C.soft,text_color=enable and C.white or C.muted,
+                border_color=enable and "#EE6973" or C.edge})
             t.slot=enable and s or nil
         end
         local single=connected==1 and ready==1 and (tiles[1].slot or tiles[2].slot)

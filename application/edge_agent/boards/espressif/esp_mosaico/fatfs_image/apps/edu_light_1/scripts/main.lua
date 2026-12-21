@@ -11,14 +11,24 @@ local function setup(ui)
             mode,dirty=1,true
             paint[i]=paint[i]==color and 0 or color
         end)
+        cells[i]:set_style({radius=9})
     end
     selectMode=ui:choices(76,{"画笔","彩虹","水波"},function(i) mode,dirty=i,true end)
+    local palette={}
     local function choose(c)
         color=c
+        for rgb,b in pairs(palette) do
+            b:set_style({outline_width=rgb==c and 2 or 0,outline_color=C.cream,outline_pad=1})
+        end
         ui:notice(string.format("画笔 #%06X   再点同色方格可擦除",c))
     end
     for i,c in ipairs({0xFF6040,0xFFCA24,0x28E8A0,0x48ACFF,0xB679FF,0xFFFFFF}) do
-        ui:button(258+(i-1)%3*69,128+(i-1)//3*52,61,46,"",function() choose(c) end,string.format("#%06X",c))
+        local x,y=258+(i-1)%3*69,128+(i-1)//3*52
+        ui:box(x+24,y,13,8,C.amber,2)
+        local b=ui:button(x+10,y+5,41,41,"",function() choose(c) end,string.format("#%06X",c))
+        b:set_style({radius=21})
+        b:set_ext_click_area(5)
+        palette[c]=b
     end
     choose(color)
     ui:button(258,232,199,46,"亮度 50%",function(b)
@@ -41,7 +51,7 @@ local function setup(ui)
             if mode==2 then c=Lab.wheel(now//12+(x+y)*28)
             elseif mode==3 then c=Lab.wheel(now//9-math.floor(65*math.sqrt(x*x+y*y))) end
             frame[i]=scale(c>>16)*65536+scale(c>>8)*256+scale(c)
-            cells[i]:set_style({bg_color=c==0 and C.soft or string.format("#%06X",frame[i])})
+            cells[i]:set_style({bg_color=c==0 and C.tile or string.format("#%06X",frame[i])})
         end
         dirty=not ui:write("pixels",frame)
     end

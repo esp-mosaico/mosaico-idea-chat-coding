@@ -2,6 +2,7 @@
 # without enabling loadfile, changing Lua's sandbox or maintaining copies of the Apps.
 set(board "${CMAKE_CURRENT_LIST_DIR}/../../../../..")
 set(lab "${CMAKE_CURRENT_LIST_DIR}/../../../lib/mosaico_lab.lua")
+set(art "${CMAKE_CURRENT_LIST_DIR}/../../../lib/mosaico_christmas.lua")
 set(font "${board}/../../../fatfs_image/system/fonts/NotoSansSC-Regular-sub.ttf")
 set(harness "${CMAKE_CURRENT_BINARY_DIR}/education.lua")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${lab}" "lua/fixture.lua" "lua/checks.lua")
@@ -16,6 +17,6 @@ foreach(name hub keypad knob light_1 light_2 power ir_env touch motion drive nfc
     string(APPEND source "apps.edu_${name}=function()\n${script}\nend\n")
 endforeach()
 file(WRITE "${harness}" "${source}\n${checks}\n")
-idf_component_register(SRCS "test_education.c" EMBED_TXTFILES "${harness}" EMBED_FILES "${font}"
+idf_component_register(SRCS "test_education.c" EMBED_TXTFILES "${harness}" "${art}" EMBED_FILES "${font}"
     PRIV_REQUIRES claw_test_lua claw_test_runner lua_module_display lua_module_lvgl lua_module_image unity
     WHOLE_ARCHIVE)

@@ -2,12 +2,12 @@ local Lab=require("mosaico_lab")
 local C=Lab.colors
 local time=require("time")
 local function setup(ui)
+    Lab.art.weather(ui)
     local values={}
     for i,name in ipairs({"温度","湿度","光照"}) do
         local x=22+(i-1)*148
-        ui:box(x,81,140,104)
-        ui:label(x,94,140,name,C.muted)
-        values[i]=ui:label(x,131,140,"--",C.mint,true)
+        ui:label(x+49,101,62,name,C.muted)
+        values[i]=ui:label(x,134,140,"--",C.cream,true)
     end
     local recent=ui:label(22,200,436,"等待 NEC 遥控信号",C.blue)
     local learned=ui:label(22,240,436,"尚未学习",C.muted)
@@ -27,7 +27,7 @@ local function setup(ui)
             learn:set_text("取消")
             learned:set_text("请在 10 秒内按遥控器按键")
         end
-    end,C.mint)
+    end,C.berry)
     ui:button(245,288,213,57,"回放",function()
         if not pulses then ui:notice("请先学习红外信号",true)
         elseif ui:write("replay") then ui:notice("已回放") end

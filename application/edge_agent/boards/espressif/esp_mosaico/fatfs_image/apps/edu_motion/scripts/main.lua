@@ -1,6 +1,7 @@
 local Lab=require("mosaico_lab")
 local C=Lab.colors
 local function setup(ui)
+    Lab.art.trim(ui,74)
     local channels=ui.slot=="left" and 4 or 2
     local motor,duty,servo=1,300,1
     local angles={90,90,90,90}
@@ -28,7 +29,7 @@ local function setup(ui)
     for i,name in ipairs({"反转","制动","正转"}) do
         ui:button(22+i*111,166,103,50,name,function() run(i-2) end)
     end
-    local angle=ui:label(135,239,204,"目标 90 度",C.blue)
+    local angle=ui:label(135,239,204,"目标 90 度",C.amber)
     local sweepButton
     local function haltSweep()
         sweep=false
