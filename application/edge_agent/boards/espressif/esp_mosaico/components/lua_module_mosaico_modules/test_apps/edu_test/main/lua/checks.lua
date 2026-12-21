@@ -72,7 +72,15 @@ else
             touchMask=i<8 and 1 << i or 0
         end
     end
-    keys[9]=function() assert(not next(sampler.active)) end
+    keys[9]=function()
+        assert(not next(sampler.active))
+        touchMask=0xff
+    end
+    keys[10]=function()
+        local count=0
+        for _ in pairs(sampler.active) do count=count+1 end
+        assert(count==8,"full chord lost notes")
+    end
     check("edu_touch",keys,{"tone","pixels"})
     assert(sampler.closed)
     -- The sample must contain a single complete cycle rather than silence or an octave.
