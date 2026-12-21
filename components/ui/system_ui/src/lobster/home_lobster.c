@@ -36,6 +36,7 @@
 #define HOME_LOBSTER_SAMPLE_US INT64_C(5000000)
 #define HOME_LOBSTER_NETWORK_MAX_QR_SIDE 192
 #define HOME_LOBSTER_NETWORK_TEXT_LINES 3
+#define HOME_LOBSTER_SETUP_GAP 1
 #define HOME_LOBSTER_WIFI_QR_CAPACITY (sizeof("WIFI:T:nopass;S:;P:;;") + \
                                        2 * (SYSTEM_UI_WIFI_SSID_CAPACITY + SYSTEM_UI_WIFI_PASSWORD_CAPACITY - 2))
 
@@ -56,7 +57,8 @@ struct system_ui_home_lobster_t {
     lv_font_t *network_font;
     uint32_t voice_poll_tick;
 #endif
-    int32_t network_qr_side;
+    int32_t network_qr_space;
+    int32_t network_row_gap;
     char wifi_qr_payload[HOME_LOBSTER_WIFI_QR_CAPACITY];
     lv_timer_t *timer;
     lobster_playback_t playback;
@@ -106,8 +108,15 @@ static bool has_ipv4_address(const char *ip)
 }
 
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-static void fit_network_row(system_ui_home_lobster_handle_t view)
+static void fit_network_row(system_ui_home_lobster_handle_t view, bool station)
 {
+    lv_obj_t *row = lv_obj_get_parent(view->network_name);
+    lv_obj_set_flex_flow(row, station ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
+    if (!station) {
+        lv_obj_set_width(view->network_name, lv_pct(100));
+        lv_obj_set_width(view->network_address, lv_pct(100));
+        return;
+    }
     const lv_font_t *font = lv_obj_get_style_text_font(view->network_address, 0);
     lv_point_t name, address;
     lv_text_get_size(&name, lv_label_get_text(view->network_name), font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
@@ -174,18 +183,54 @@ static void position_status(system_ui_home_lobster_handle_t view, int32_t line_h
 }
 #endif
 
+static void layout_network_page(system_ui_home_lobster_handle_t view, bool station, const char *hint)
+{
+    int32_t side = view->network_qr_space;
+    int32_t limit = HOME_LOBSTER_NETWORK_MAX_QR_SIDE;
+    if (!station) {
+        // The browser address and Basic Settings instruction occupy separate lines.
+        side -= lv_font_get_line_height(lv_obj_get_style_text_font(view->network_address, 0));
+    }
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_wish_mode()) {
+        limit = CHRISTMAS_QR_SIDE;
+    } else
+#endif
+    {
+        // Show the hotspot below the instruction, but the current Wi-Fi before the console link.
+        bool name_first = lv_obj_get_index(view->network_name) < lv_obj_get_index(view->network_hint);
+        if (name_first != station) {
+            lv_obj_swap(view->network_name, view->network_hint);
+        }
+        int32_t gap = station ? view->network_row_gap : HOME_LOBSTER_SETUP_GAP;
+        lv_obj_set_style_pad_row(view->content, gap, 0);
+        side -= HOME_LOBSTER_NETWORK_TEXT_LINES * gap;
+        if (strchr(hint, '\n')) {
+            side -= lv_font_get_line_height(lv_obj_get_style_text_font(view->network_hint, 0));
+        }
+    }
+    side = system_ui_clamp_i32(side, 1, limit);
+    lv_draw_buf_t *buf = lv_canvas_get_draw_buf(view->network_qr);
+    if (!buf || buf->header.w != side) {
+        lv_qrcode_set_size(view->network_qr, side);
+    }
+}
+
 static void update_network_page(system_ui_home_lobster_handle_t view)
 {
     const system_ui_network_snapshot_t *network = &s_ui.network;
     bool full = system_ui_wish_mode();
     lv_result_t result = LV_RESULT_INVALID;
-    const char *hint = "";
     bool station = network->sta_connected && has_ipv4_address(network->sta_ip);
+    const char *hint = station
+                       ? system_ui_caption("用手机相机扫码打开控制台", full ? "Scan to open the web console" : "Scan for the console")
+                       : system_ui_caption(full ? "手机扫码或在手动扫描并连接下方热点" : "手机扫码或在手动扫描\n并连接下方热点",
+                                           full ? "Scan or manually join this hotspot" : "Scan or join manually");
+    layout_network_page(view, station, hint);
     if (station) {
         char url[sizeof("http:///") + SYSTEM_UI_IPV4_CAPACITY - 1];
         snprintf(url, sizeof(url), "http://%s/", network->sta_ip);
         result = lv_qrcode_update(view->network_qr, url, strlen(url));
-        hint = system_ui_caption("用手机相机扫码打开控制台", full ? "Scan to open the web console" : "Scan for the console");
         const char *name = network->sta_ssid[0] ? network->sta_ssid : system_ui_caption("同一 Wi-Fi", "the same Wi-Fi");
         lv_label_set_text_fmt(view->network_name, "%s%s", full ? "" : system_ui_caption("先连 ", "Join "), name);
         lv_label_set_text_fmt(view->network_address, "%s%s", full ? "  ·  " : "", url);
@@ -193,11 +238,11 @@ static void update_network_page(system_ui_home_lobster_handle_t view)
         if (network->ap_credentials_available) {
             result = update_ap_qr(view, network);
         }
-        hint = system_ui_caption("用手机相机扫码连接热点", "Scan to join the hotspot");
-        lv_label_set_text_fmt(view->network_name, "%s%s", full ? "" : system_ui_caption("热点 ", "Hotspot: "),
-                              network->ap_ssid);
-        lv_label_set_text_fmt(view->network_address, "%shttp://%s/", full ? "  ·  " : system_ui_caption("配网 ", "Setup: "),
-                              network->ap_ip);
+        const char *prefix = result == LV_RESULT_OK ? "" : system_ui_caption("热点 ", "Hotspot: ");
+        lv_label_set_text_fmt(view->network_name, "%s%s", prefix, network->ap_ssid);
+        lv_label_set_text_fmt(view->network_address,
+                              system_ui_caption("浏览器输入 http://%s\n并进入基本设置进行配网",
+                                                "Open http://%s\nSet Wi-Fi in Basic Settings"), network->ap_ip);
     } else {
         lv_label_set_text(view->network_name, system_ui_caption("等待网络就绪…", "Waiting for network…"));
         lv_label_set_text(view->network_address, "");
@@ -209,11 +254,9 @@ static void update_network_page(system_ui_home_lobster_handle_t view)
     lv_obj_set_flag(view->network_address, LV_OBJ_FLAG_HIDDEN, !lv_label_get_text(view->network_address)[0]);
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
     if (full) {
-        lv_obj_set_flag(view->network_note, LV_OBJ_FLAG_HIDDEN, result != LV_RESULT_OK);
-        lv_label_set_text(view->network_note, station
-                          ? system_ui_caption("请先让手机连接同一 Wi-Fi", "Join the same Wi-Fi on your phone first")
-                          : system_ui_caption("未弹窗？打开网址，进入「基本设置」配网", "Open Basic Settings at the URL below"));
-        fit_network_row(view);
+        lv_obj_set_flag(view->network_note, LV_OBJ_FLAG_HIDDEN, !station || result != LV_RESULT_OK);
+        lv_label_set_text(view->network_note, system_ui_caption("请先让手机连接同一 Wi-Fi", "Join the same Wi-Fi on your phone first"));
+        fit_network_row(view, station);
     }
 #endif
 }
@@ -248,6 +291,7 @@ static lv_obj_t *create_network_label(lv_obj_t *parent, lv_color_t color)
     if (label) {
         lv_obj_set_width(label, lv_pct(100));
         lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_obj_set_style_text_line_space(label, 0, 0);
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(label, color, 0);
         lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
@@ -272,7 +316,7 @@ static lv_obj_t *network_group(lv_obj_t *parent, int32_t width, lv_flex_flow_t f
 
 static bool create_network_info(system_ui_home_lobster_handle_t view)
 {
-    // Keep all three lines clear of the village in the wallpaper.
+    // Keep the instructions clear of the village in the wallpaper.
     lv_obj_t *info = network_group(view->content, CHRISTMAS_NETWORK_WIDTH, LV_FLEX_FLOW_COLUMN);
     if (!info) {
         return false;
@@ -308,7 +352,7 @@ static bool create_network_info(system_ui_home_lobster_handle_t view)
     int32_t detail_height = lv_font_get_line_height(lv_obj_get_style_text_font(view->network_note, 0));
     int32_t info_height = title_height + 2 * (detail_height + CHRISTMAS_NETWORK_GAP + CHRISTMAS_NETWORK_PAD);
     int32_t available = (int32_t)s_ui.height - CHRISTMAS_CONTENT_INSET - CHRISTMAS_NETWORK_TOP;
-    view->network_qr_side = system_ui_min_i32(CHRISTMAS_QR_SIDE, available - CHRISTMAS_QR_GAP - info_height);
+    view->network_qr_space = available - CHRISTMAS_QR_GAP - info_height;
     return true;
 }
 #endif
@@ -339,11 +383,10 @@ void system_ui_home_lobster_show_network_locked(void)
         view->network_hint = create_network_label(view->content, system_ui_color(SYSTEM_UI_COLOR_TEXT));
         view->network_address = create_network_label(view->content, system_ui_color(SYSTEM_UI_COLOR_MUTED));
     }
-    if (!view->network_qr || !view->network_hint || !view->network_name || !view->network_address || view->network_qr_side <= 0) {
+    if (!view->network_qr || !view->network_hint || !view->network_name || !view->network_address || view->network_qr_space <= 0) {
         show_lobster(view);
         return;
     }
-    lv_qrcode_set_size(view->network_qr, view->network_qr_side);
     lv_qrcode_set_dark_color(view->network_qr, lv_color_black());
     lv_qrcode_set_light_color(view->network_qr, lv_color_white());
     lv_qrcode_set_quiet_zone(view->network_qr, true);
@@ -800,10 +843,10 @@ esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad)
     }
     int32_t content_height = caption_y + line_height - top;
     int32_t row_gap = system_ui_max_i32(pad / 3, 4);
+    view->network_row_gap = row_gap;
     const lv_font_t *network_font = s_ui.launcher_font ? s_ui.launcher_font : font;
     int32_t text_height = HOME_LOBSTER_NETWORK_TEXT_LINES * lv_font_get_line_height(network_font);
-    view->network_qr_side = system_ui_min_i32(HOME_LOBSTER_NETWORK_MAX_QR_SIDE,
-                                              content_height - text_height - HOME_LOBSTER_NETWORK_TEXT_LINES * row_gap);
+    view->network_qr_space = content_height - text_height;
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
     if (system_ui_christmas_full()) {
         int32_t edge = (int32_t)s_ui.height - CHRISTMAS_CONTENT_INSET;
