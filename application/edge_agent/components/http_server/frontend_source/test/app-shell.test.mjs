@@ -564,13 +564,16 @@ test('Mobile edits mount the save bar outside the page scroller', async () => {
 
 test('Web IM keeps ordinary drafts and confirms the current operation by text only', async () => {
   for (const text of ['确认 4821', '取消']) {
-    const app = await setup(390, 'webim', { request_id: 4294967295, code: 4821, api: 'app.remove', arguments: '{"app_id":"weather"}' });
+    const op = text === '取消'
+      ? { api: 'storage.format_data', arguments: '{"data_root":"/data","restart":true}', detail: '/data' }
+      : { api: 'system.restart', arguments: '{"delay_ms":500,"reason":"web test"}', detail: 'web test' };
+    const app = await setup(390, 'webim', { request_id: 4294967295, code: 4821, api: op.api, arguments: op.arguments });
     try {
       if (text === '取消') {
         Object.defineProperty(app.w, 'sessionStorage', { get() { throw new Error('Storage disabled'); } });
       }
       const prompt = () => app.w.document.querySelector('[data-role="approval"]');
-      await until(() => prompt()?.textContent.includes('weather'), 'operation prompt');
+      await until(() => prompt()?.textContent.includes(op.detail), 'operation prompt');
       assert.ok(prompt().textContent.includes('确认 4821'));
       assert.equal(prompt().querySelector('button'), null);
       const input = app.w.document.querySelector('.chat-input');

@@ -263,6 +263,8 @@ TEST_CASE("app commands are bounded per instance and settle when it ends", "[app
     TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_has_active(s_fixture.runtime, &other, NULL, NULL, &active));
     TEST_ASSERT_FALSE(active);
     TEST_ASSERT_EQUAL(CLAW_LUA_ERR_BUSY, claw_app_service_remove(s_fixture.apps, APP_TEST_UI_APP, NULL));
+    const claw_lua_request_t remove_busy = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_UI_APP)};
+    assert_job_value(&remove_busy, &s_agent, "busy");
     TEST_ASSERT_EQUAL(CLAW_LUA_ERR_BUSY, claw_app_service_start(s_fixture.apps, APP_TEST_UI_APP, NULL, false, &s_launch,
                                                                 second));
     TEST_ASSERT_EQUAL(CLAW_LUA_ERR_BUSY, claw_app_service_start(s_fixture.apps, APP_TEST_UI_APP, NULL, true, &other, second));
@@ -287,12 +289,7 @@ TEST_CASE("app commands are bounded per instance and settle when it ends", "[app
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_remove(s_fixture.apps, APP_TEST_PEER_APP, NULL));
 }
 
-static esp_err_t approve_remove(const char *api, const char *args, void *ctx)
-{
-    return api && !strcmp(api, "app.remove") && args && !strcmp(args, "{\"app_id\":\"" APP_TEST_PEER_APP "\"}") ? ESP_OK : ESP_FAIL;
-}
-
-TEST_CASE("agent removal asks for approval only when the App can be removed", "[app][approval]")
+TEST_CASE("Agent removes stopped DATA Apps without approval and leaves SYSTEM Apps intact", "[app][package]")
 {
     char system_root[APP_TEST_PATH_BYTES], system_app[APP_TEST_PATH_BYTES];
     make_dir(claw_test_runner_root(), "system_apps");
@@ -314,9 +311,13 @@ TEST_CASE("agent removal asks for approval only when the App can be removed", "[
     claw_lua_request_t request = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_SYSTEM_APP)};
     assert_job_value(&request, &s_agent, "readonly_app");
     request.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_PEER_APP);
-    assert_job_value(&request, &s_agent, "approval_unavailable");
-    request.on_approval = approve_remove;
+    claw_execution_context_t background = s_agent;
+    background.approval_policy = CLAW_APPROVAL_DENY;
+    assert_job_value(&request, &background, "\"denied\"");
+    assert_job_value(&request, &s_launch, "\"denied\"");
+    assert_job_value(&request, &s_native, "\"denied\"");
     assert_job_value(&request, &s_agent, "removed");
+    assert_job_value(&request, &s_agent, "app_not_found");
 }
 
 TEST_CASE("app_project_example template publishes as a valid package", "[app][example]")
