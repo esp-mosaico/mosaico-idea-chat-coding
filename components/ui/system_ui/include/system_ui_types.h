@@ -149,6 +149,7 @@ typedef struct {
     void *agent_activity_ctx;                       /*!< User context passed to get_agent_activity */
     system_ui_voice_config_t voice;                 /*!< Optional system voice panel and AI key */
     system_ui_language_t language;                  /*!< Initial display language (defaults to Simplified Chinese) */
+    bool show_wifi_setup;                           /*!< Open the network page at startup on homes that support it */
 } system_ui_config_t;
 
 /**

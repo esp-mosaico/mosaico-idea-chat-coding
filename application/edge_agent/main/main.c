@@ -370,7 +370,8 @@ void app_main(void)
         .restart = s_restart,
         .wifi = s_wifi,
     }, &s_runtime));
-    ESP_ERROR_CHECK(app_ui_start(s_runtime, s_settings));
+    // An open network has an SSID but no password.
+    ESP_ERROR_CHECK(app_ui_start(s_runtime, s_settings, s_config->wifi_ssid[0] == '\0'));
 
     ESP_ERROR_CHECK(http_server_init(&(http_server_config_t) {
         .storage_base_path = app_fs_storage_base_path(),
