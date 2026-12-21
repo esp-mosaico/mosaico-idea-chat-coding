@@ -20,7 +20,6 @@ When an Agent invokes any of the following operations inside `lua_exec` (or sync
 
 - `system.restart` (including `sh reboot`)
 - `storage.format_data` (wiping DATA storage)
-- `app.remove` (uninstalling a user App)
 
 Approval rules:
 - **Interaction**: Telegram and Feishu use inline buttons ("Allow once" / "Deny"; Feishu requires `card.action.trigger`). Web IM, WeChat, and QQ require replying with the displayed 4-digit confirmation code (e.g., `Confirm 4821` / `确认 4821`) or cancel in the originating chat/tab.

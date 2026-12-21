@@ -10,7 +10,6 @@ export const en = {
     'Activity preview reached its limit. The answer remains available in history.',
   chatFormatData: 'Erase all DATA files and restart the device?',
   chatRestart: 'Restart the device?',
-  chatRemoveApp: 'Remove this app?',
   chatApprovalHint: 'Reply “确认 {code}” to allow once or “取消” to deny within 60 seconds.',
   chatApprovalFailed: 'The request expired or belongs to a different browser session.',
   chatAwaitingInput: 'Waiting for your approval or reply',

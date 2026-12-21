@@ -7,7 +7,7 @@
 | Function | Purpose |
 | --- | --- |
 | `app.publish(id)` | Publish an existing package; return `{app_id=id}` or `nil, err`. |
-| `app.remove(id)` | Remove a runtime package. Each removal through `lua_exec` requires user confirmation. |
+| `app.remove(id)` | Remove a stopped DATA App without an operation approval prompt. |
 | `app.install_staged(id)` | Install the current job's staged package and return its revision. |
 | `app.staged_revision()` | Return the current job's staged package revision. |
 | `app.list()` | Return installed App registry entries (`app_id`, `display_name`, `manage_mode`, `directory`, `entry`, `run_mode`, `allow_voice`, `visible`, `running`). |
@@ -32,9 +32,10 @@ The target root waits for `"inbox"`, takes `app.receive_command()` and processes
 `app.start(id, opts?)` launches an installed App through the shared desktop Launcher host context (using its manifest default `args` unless `opts.args` overrides them). By default `opts.replace` is `true`, replacing any active foreground desktop App so Agent-opened Apps and touch-launched Apps switch seamlessly; pass `{replace = false}` to fail with `code = "busy"` when a foreground App is already running. `app.stop(id?)` cancels a running desktop App (or the current foreground desktop App when `id` is omitted, returning to home), and `app.status(job_id)` queries a desktop App job's snapshot (including failure details when an App exits with an error). All three return `{...}` or `nil, {code, message}`, require no confirmation prompt, and are rejected with `code = "denied"` from inside running Apps or MCP scripts.
 
 `require("app").publish(id)` validates a complete existing DATA App package and
-refreshes its native registry. `require("app").remove(id)` removes a runtime package and
-refreshes the registry. Firmware-baked SYSTEM packages cannot be removed and return
-`readonly_app` without asking for approval. When the Agent calls `app.remove` through `lua_exec`, the user confirms the app ID for each removal. Background Agent jobs cannot remove apps.
+refreshes its native registry. `require("app").remove(id)` removes a stopped DATA App and
+refreshes the registry immediately. Running Apps return `busy`. Firmware-baked SYSTEM
+Apps return `readonly_app`. Check the target ID before removing an App through
+`lua_exec`. Background jobs, Apps and Router scripts cannot remove packages.
 
 Both functions accept an id matching `[A-Za-z0-9_-]`, 1..63 bytes, and return
 `{app_id=id}` or `nil, {code,message}`. Invalid arguments raise Lua errors.
