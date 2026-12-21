@@ -26,6 +26,11 @@ export const LiveBadge = () => <Badge text="Applies at runtime" variant="success
 
 Connect your computer or phone to the **same LAN** as the device, or connect directly to the device's **SoftAP hotspot** (default SSID `esp-claw-XXXXXX`, where `XXXXXX` is derived from the device MAC).
 
+On devices with the lobster home screen, tap the lobster to see the QR code. Tap again to return home. The code changes with the Wi-Fi connection.
+
+- **Device offline with its hotspot active**. If no Wi-Fi name is configured, this screen opens at startup. Scan with your phone’s camera and confirm that you want to join the device hotspot. If no page opens, enter the displayed URL in your browser. In **Basic Settings**, enter the Wi-Fi name and password and save. Leave the password blank for an open network.
+- **Device connected to Wi-Fi**. Connect your phone to the Wi-Fi network shown on the screen, then scan with the camera to open the Web Console. If the setup screen is still open, the QR code updates automatically when the device connects.
+
 Open in your browser:
 - `http://esp-claw.local/`
 - or `http://<device-ip>/`

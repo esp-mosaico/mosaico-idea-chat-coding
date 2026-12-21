@@ -105,7 +105,13 @@ void system_ui_home_update_locked(void)
 {
     char status[96];
     bool narrow = s_ui.voice.open && s_ui.width < SYSTEM_UI_HOME_VOICE_NARROW_WIDTH;
-    if (s_ui.network.ap_ssid[0]) {
+    bool show_hotspot = s_ui.network.ap_ssid[0] != '\0';
+#if CONFIG_SYSTEM_UI_HOME_LOBSTER
+    // The QR page already shows the network name below the code.
+    show_hotspot = show_hotspot && !system_ui_home_lobster_network_visible_locked();
+    system_ui_home_lobster_refresh_locked();
+#endif
+    if (show_hotspot) {
         const char *wifi = s_ui.network.sta_connected ? system_ui_caption("已连接", "WIFI ON") : system_ui_caption("未连接", "WIFI OFF");
         snprintf(status, sizeof(status), "%s  |  %s %s", wifi, system_ui_caption("热点", "AP"), s_ui.network.ap_ssid);
     } else if (s_ui.network.sta_connected) {
@@ -138,9 +144,6 @@ esp_err_t system_ui_set_language(system_ui_language_t language)
     if (s_ui.language != language) {
         s_ui.language = language;
         system_ui_home_update_locked();
-#if CONFIG_SYSTEM_UI_HOME_LOBSTER
-        system_ui_home_lobster_language_locked();
-#endif
         system_ui_voice_language_locked();
     }
     system_ui_unlock();
@@ -484,7 +487,7 @@ static void invalidate_tile_scroll(lv_event_t *event)
     }
 }
 
-esp_err_t system_ui_create_home_locked(void)
+esp_err_t system_ui_create_home_locked(bool show_network)
 {
     ESP_RETURN_ON_ERROR(system_ui_launcher_load_locked(), SYSTEM_UI_TAG, "load launcher failed");
 
@@ -524,6 +527,11 @@ esp_err_t system_ui_create_home_locked(void)
         }
     }
     lv_tileview_set_tile(s_ui.tileview, s_ui.home_tile, LV_ANIM_OFF);
+#if CONFIG_SYSTEM_UI_HOME_LOBSTER
+    if (show_network) {
+        system_ui_home_lobster_show_network_locked();
+    }
+#endif
     system_ui_load_screen_locked(s_ui.home_screen);
     return ESP_OK;
 }
@@ -561,8 +569,13 @@ esp_err_t system_ui_reload_home(void)
         return ESP_OK;
     }
     s_ui.home_reload_pending = false;
+    // Loading the App registry triggers a reload during boot, after Wi-Fi starts.
+    bool show_network = false;
+#if CONFIG_SYSTEM_UI_HOME_LOBSTER
+    show_network = system_ui_home_lobster_network_visible_locked();
+#endif
     system_ui_delete_home_locked();
-    esp_err_t err = system_ui_create_home_locked();
+    esp_err_t err = system_ui_create_home_locked(show_network);
     if (err == ESP_OK) {
         display_service_set_default_screen_locked(s_ui.home_screen);
     } else {

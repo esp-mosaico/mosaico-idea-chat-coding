@@ -307,7 +307,7 @@ static inline void system_ui_apply_launcher_font(lv_obj_t *obj)
 }
 
 lv_obj_t *system_ui_add_tile_locked(uint8_t column, lv_dir_t dir);
-esp_err_t system_ui_create_home_locked(void);
+esp_err_t system_ui_create_home_locked(bool show_network);
 void system_ui_home_update_locked(void);
 void system_ui_delete_home_locked(void);
 void system_ui_load_screen_locked(lv_obj_t *screen);
@@ -316,8 +316,9 @@ esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad);
 void system_ui_home_lobster_sync_locked(void);
 bool system_ui_home_lobster_scroll_locked(lv_obj_t *child, int32_t dx);
 void system_ui_home_lobster_delete_locked(void);
-void system_ui_home_lobster_update_network_locked(void);
-void system_ui_home_lobster_language_locked(void);
+bool system_ui_home_lobster_network_visible_locked(void);
+void system_ui_home_lobster_show_network_locked(void);
+void system_ui_home_lobster_refresh_locked(void);
 #endif
 
 esp_err_t system_ui_launcher_load_locked(void);

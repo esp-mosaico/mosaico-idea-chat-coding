@@ -60,9 +60,6 @@ static void system_ui_handle_network_status_event(const system_ui_work_event_t *
     if (s_ui.started && event->generation == s_ui.generation) {
         s_ui.network = event->network_status;
         system_ui_home_update_locked();
-#if CONFIG_SYSTEM_UI_HOME_LOBSTER
-        system_ui_home_lobster_update_network_locked();
-#endif
     }
     system_ui_unlock();
 }
@@ -315,7 +312,10 @@ esp_err_t system_ui_start(const system_ui_config_t *config)
 #endif
     system_ui_create_font_locked(config && config->font_path ? config->font_path : SYSTEM_UI_DEFAULT_FONT_PATH,
                                  config ? config->font_size : SYSTEM_UI_DEFAULT_FONT_SIZE);
-    ret = system_ui_create_home_locked();
+    s_ui.network = (system_ui_network_snapshot_t) {
+        0
+    };
+    ret = system_ui_create_home_locked(config && config->show_wifi_setup);
     if (ret == ESP_OK) {
         display_service_set_default_screen_locked(s_ui.home_screen);
     }
