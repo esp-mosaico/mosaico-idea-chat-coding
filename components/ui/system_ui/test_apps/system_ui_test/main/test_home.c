@@ -286,8 +286,11 @@ static void test_network_view(lv_display_t *display)
     lv_area_t name_bounds, ip_bounds;
     lv_obj_get_coords(lv_obj_get_child(labels, 0), &name_bounds);
     lv_obj_get_coords(address, &ip_bounds);
-    TEST_ASSERT_TRUE(name_bounds.x1 >= labels_area.x1 && name_bounds.x2 < ip_bounds.x1);
+    lv_obj_get_coords(hint, &hint_area);
+    TEST_ASSERT_TRUE(hint_area.y2 < name_bounds.y1 && name_bounds.y2 < ip_bounds.y1);
+    TEST_ASSERT_TRUE(name_bounds.x1 >= labels_area.x1 && name_bounds.x2 <= labels_area.x2);
     TEST_ASSERT_TRUE(ip_bounds.x2 <= labels_area.x2);
+    TEST_ASSERT_TRUE(ip_bounds.y2 < (int32_t)s_ui.height - CHRISTMAS_FOOTER);
 #else
     TEST_ASSERT_TRUE(lv_obj_has_flag(caption, LV_OBJ_FLAG_HIDDEN));
     TEST_ASSERT_EQUAL_UINT(4, lv_obj_get_child_count(content));
@@ -425,7 +428,7 @@ static void test_setup_home(void)
     lv_obj_t *image = lv_obj_get_child(s_ui.home_tile, 0);
     lv_obj_t *content = lv_obj_get_child(s_ui.home_tile, 2);
     lv_obj_t *qr = lv_obj_get_child(content, 0);
-    lv_obj_t *hint = system_ui_wish_mode() ? lv_obj_get_child(lv_obj_get_child(content, 1), 0) : lv_obj_get_child(content, 2);
+    lv_obj_t *hint = system_ui_wish_mode() ? lv_obj_get_child(lv_obj_get_child(content, 1), 0) : lv_obj_get_child(content, 1);
     TEST_ASSERT_TRUE(lv_obj_has_flag(image, LV_OBJ_FLAG_HIDDEN));
     TEST_ASSERT_TRUE(lv_obj_check_type(qr, &lv_qrcode_class));
     TEST_ASSERT_TRUE(lv_obj_has_flag(qr, LV_OBJ_FLAG_HIDDEN));
@@ -449,7 +452,7 @@ static void test_setup_home(void)
     qr = lv_obj_get_child(content, 0);
     TEST_ASSERT_NOT_NULL(qr);
     TEST_ASSERT_TRUE(lv_obj_is_visible(qr));
-    hint = system_ui_wish_mode() ? lv_obj_get_child(lv_obj_get_child(content, 1), 0) : lv_obj_get_child(content, 2);
+    hint = system_ui_wish_mode() ? lv_obj_get_child(lv_obj_get_child(content, 1), 0) : lv_obj_get_child(content, 1);
     TEST_ASSERT_TRUE(lv_obj_is_visible(hint));
     TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "join"));
     TEST_ASSERT_TRUE(lv_obj_get_y(qr) >= 0);
@@ -458,12 +461,22 @@ static void test_setup_home(void)
     s_ui.font = (lv_font_t *)lv_font_get_default();
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_ZH_CN));
+    advance(50);
     TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "热点"));
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "手动"));
+    lv_obj_t *labels = system_ui_wish_mode() ? lv_obj_get_child(lv_obj_get_child(content, 1), 2) : content;
+    lv_obj_t *setup = lv_obj_get_child(labels, -1);
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(setup), s_ui.network.ap_ip));
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(setup), "基本设置"));
+    TEST_ASSERT_TRUE(lv_obj_get_y(qr) >= 0);
+    TEST_ASSERT_TRUE(lv_obj_get_scroll_bottom(content) <= 0);
     s_ui.network = (system_ui_network_snapshot_t) {
         .sta_connected = true, .sta_ssid = "Office", .sta_ip = "192.168.1.42",
     };
     system_ui_home_update_locked();
     TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "控制台"));
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(setup), s_ui.network.sta_ip));
+    TEST_ASSERT_NULL(strstr(lv_label_get_text(setup), "基本设置"));
     TEST_ASSERT_TRUE(lv_obj_is_visible(qr));
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
     s_ui.font = NULL;
