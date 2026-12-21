@@ -1,11 +1,12 @@
 local Lab=require("mosaico_lab")
 local C=Lab.colors
 local function setup(ui)
+    Lab.art.forest(ui,72,158)
     local armed,duty=false,300
-    local voltage=ui:label(20,80,440,"读取中",C.mint,true)
-    local energy=ui:label(22,125,436,"",C.muted)
-    local movement=ui:label(20,163,440,"",C.blue)
-    local state=ui:label(20,199,440,"",C.amber)
+    local voltage=ui:label(20,80,440,"读取中",C.amber,true)
+    local energy=ui:label(22,119,436,"",C.white)
+    local movement=ui:label(20,153,440,"",C.muted)
+    local state=ui:label(20,189,440,"",C.amber)
     local selectMode
     local function harvest()
         armed=false

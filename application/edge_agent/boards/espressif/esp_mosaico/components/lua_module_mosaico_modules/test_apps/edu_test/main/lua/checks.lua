@@ -4,6 +4,7 @@ function Lab:button(x,y,w,h,name,action,color)
     local b=button(self,x,y,w,h,name,action,color)
     local click=function() action(b) end
     buttons[name]=click
+    if name=="" and color then buttons[color]=click end
     buttons[x..","..y]=click
     return b
 end
@@ -55,7 +56,11 @@ else
     check("edu_keypad",{},{},"right")
     assert(not operations.pixels)
     check("edu_knob",{click("6 灯"),click("调色"),click("彩虹"),click("归零")},{"ring","zero","pixels"})
-    check("edu_light_1",{click("22,128"),click("彩虹"),click("水波"),click("灯带 关"),click("P1 0%")},{"strip","pwm","pixels"})
+    -- A swatch paints at the selected brightness. A second tap erases the same color.
+    check("edu_light_1",{click("#FFCA24"),click("22,128"),
+        function() assert(firstPixel==0x7F6512); press("22,128") end,
+        function() assert(firstPixel==0); press("彩虹") end,
+        click("水波"),click("灯带 关"),click("P1 0%")},{"strip","pwm","pixels"})
     check("edu_light_2",{click("重力球"),click("蜡烛"),click("文字"),click("画笔"),click("亮度 50%")},{"pixels"})
     check("edu_power",{click("双 AA"),click("60 分钟")},{"chemistry"})
     check("edu_ir_env",{click("学习"),click("回放"),click("发送 10 / 20"),click("回环测试")},{"sensors","learn","replay","send","loopback"})

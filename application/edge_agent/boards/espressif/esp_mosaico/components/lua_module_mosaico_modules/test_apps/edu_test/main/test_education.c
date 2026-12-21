@@ -9,6 +9,7 @@
 #include "unity.h"
 
 CLAW_TEST_LUA_EMBEDDED(education_lua);
+CLAW_TEST_LUA_EMBEDDED(mosaico_christmas_lua);
 CLAW_TEST_LUA_EMBEDDED(NotoSansSC_Regular_sub_ttf);
 
 static esp_err_t install(claw_lua_runtime_handle_t runtime, void *ctx)
@@ -34,9 +35,13 @@ void claw_test_case_setup(void)
     TEST_ASSERT_EQUAL(0, fclose(font));
     TEST_ASSERT_EQUAL(length, written);
 
-    static const claw_test_lua_script_t script = CLAW_TEST_LUA_SCRIPT("education.lua", education_lua);
+    static const claw_test_lua_script_t scripts[] = {
+        CLAW_TEST_LUA_SCRIPT("education.lua", education_lua),
+        CLAW_TEST_LUA_SCRIPT("mosaico_christmas.lua", mosaico_christmas_lua),
+    };
     const claw_test_lua_config_t config = {
-        .scripts = &script, .script_count = 1, .install = install, .job_timeout_ms = 20000, .task_stack_bytes = 24576,
+        .scripts = scripts, .script_count = sizeof(scripts) / sizeof(scripts[0]), .install = install,
+        .job_timeout_ms = 20000, .task_stack_bytes = 24576,
     };
     claw_test_lua_begin(&config);
 }

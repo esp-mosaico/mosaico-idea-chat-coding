@@ -36,7 +36,7 @@ mock.app={
 local function close() closed=closed+1; return true end
 local pixels={edu_keypad=16,edu_knob=6,edu_light_1=16,edu_light_2=256,edu_touch=8}
 local function record(op) operations[op]=(operations[op] or 0)+1 end
-local touchMask,sampler,touchPad
+local touchMask,sampler,touchPad,firstPixel
 local device={
     connected=function() return step<11 end,
     close=close,
@@ -52,6 +52,7 @@ local device={
     write=function(_,op,index,value)
         if op=="pixels" then
             assert(#index==pixels[current])
+            if current=="edu_light_1" then firstPixel=index[1] end
             for _,v in ipairs(index) do
                 assert(math.tointeger(v) and v>=0 and v<=(current=="edu_light_2" and 255 or 0xFFFFFF))
             end

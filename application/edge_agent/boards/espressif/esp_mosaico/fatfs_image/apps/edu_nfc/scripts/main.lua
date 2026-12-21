@@ -2,14 +2,16 @@ local Lab=require("mosaico_lab")
 local C=Lab.colors
 local time=require("time")
 local function setup(ui)
+    Lab.art.card(ui)
     local reader,uid,confirm,at=true
-    local title=ui:label(18,166,444,"请放置卡片",C.mint,true)
-    local first=ui:label(22,230,436,"",C.blue)
+    local title=ui:label(18,192,444,"请放置卡片",C.cream,true)
+    local first=ui:label(22,233,436,"",C.blue)
     local second=ui:label(22,264,436,"",C.blue)
     local write
     local function clear()
         confirm,at=nil,nil
         write:set_text("写第 4 页")
+        write:set_style({bg_color=C.amber,text_color=C.ink})
     end
     local function display(s)
         if s and s.data then
@@ -28,6 +30,7 @@ local function setup(ui)
         if confirm~=uid or time.elapsed_ms(at)>=4000 then
             confirm,at=uid,time.millis()
             write:set_text("确认覆盖")
+            write:set_style({bg_color=C.red,text_color=C.white})
             ui:notice("将用 EDU2 覆盖第 4 页，4 秒内确认",true)
             return
         end
