@@ -34,8 +34,8 @@ The target root waits for `"inbox"`, takes `app.receive_command()` and processes
 `require("app").publish(id)` validates a complete existing DATA App package and
 refreshes its native registry. `require("app").remove(id)` removes a stopped DATA App and
 refreshes the registry immediately. Running Apps return `busy`. Firmware-baked SYSTEM
-Apps return `readonly_app`. Check the target ID before removing an App through
-`lua_exec`. Background jobs, Apps and Router scripts cannot remove packages.
+Apps return `readonly_app`. Any Lua script with access to this module can call
+`app.publish` and `app.remove` without a confirmation prompt. Check the target ID first.
 
 Both functions accept an id matching `[A-Za-z0-9_-]`, 1..63 bytes, and return
 `{app_id=id}` or `nil, {code,message}`. Invalid arguments raise Lua errors.

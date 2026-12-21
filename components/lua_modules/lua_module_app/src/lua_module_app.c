@@ -66,11 +66,6 @@ static int package_publish(lua_State *L)
 
 static int package_remove(lua_State *L)
 {
-    // Keep the host's existing caller restrictions without requesting a decision.
-    const claw_execution_context_t *context = claw_lua_runtime_context(L);
-    if (!context || (context->approval_policy != CLAW_APPROVAL_ASK && context->approval_policy != CLAW_APPROVAL_ALLOW)) {
-        return claw_lua_module_error(L, "denied", "App removal requires an interactive or trusted caller");
-    }
     return package_change(L, true);
 }
 

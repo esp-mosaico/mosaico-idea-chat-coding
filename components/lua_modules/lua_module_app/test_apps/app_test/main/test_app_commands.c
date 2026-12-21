@@ -33,6 +33,7 @@
 #define APP_TEST_EXAMPLE_APP     "hello_app"
 #define APP_TEST_EXAMPLE_FILE    "app_project_example.lua"
 #define APP_TEST_SYSTEM_APP      "system_test"
+#define APP_TEST_MANAGER_APP     "package_manager_test"
 #define APP_TEST_REMOVE_SCRIPT(id) "local ok, err = require('app').remove('" id "'); return ok and 'removed' or err.code"
 
 // Symbols come from target_add_binary_data() in main/CMakeLists.txt.
@@ -311,11 +312,6 @@ TEST_CASE("Agent removes stopped DATA Apps without approval and leaves SYSTEM Ap
     claw_lua_request_t request = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_SYSTEM_APP)};
     assert_job_value(&request, &s_agent, "readonly_app");
     request.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_PEER_APP);
-    claw_execution_context_t background = s_agent;
-    background.approval_policy = CLAW_APPROVAL_DENY;
-    assert_job_value(&request, &background, "\"denied\"");
-    assert_job_value(&request, &s_launch, "\"denied\"");
-    assert_job_value(&request, &s_native, "\"denied\"");
     assert_job_value(&request, &s_agent, "removed");
     assert_job_value(&request, &s_agent, "app_not_found");
 }
@@ -487,6 +483,28 @@ static void stage_flow_app(const char *root, const char *id, bool visible, const
     write_file(dir, &(app_test_file_t) {
         "main.lua", (const uint8_t *)entry, (const uint8_t *)entry + strlen(entry)
     });
+}
+
+TEST_CASE("background jobs, Router scripts and Apps can remove stopped DATA Apps", "[app][package]")
+{
+    claw_execution_context_t background = s_agent;
+    background.approval_policy = CLAW_APPROVAL_DENY;
+    const claw_lua_request_t remove_ui = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_UI_APP)};
+    assert_job_value(&remove_ui, &background, "removed");
+    assert_job_value(&remove_ui, &background, "app_not_found");
+
+    stage_flow_app(s_fixture.apps_root, APP_TEST_MANAGER_APP, false,
+                   "local app = require('app'); local r = assert(app.remove('" APP_TEST_PEER_APP "')); "
+                   "assert(r.app_id == '" APP_TEST_PEER_APP "'); return true");
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_publish(s_fixture.apps, APP_TEST_MANAGER_APP));
+    claw_lua_job_id_t job;
+    const claw_execution_context_t *desktop = claw_app_service_desktop_context();
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(s_fixture.apps, APP_TEST_MANAGER_APP, desktop, job));
+    assert_job_status_for(job, desktop, CLAW_LUA_JOB_DONE);
+
+    const claw_lua_request_t remove_caller = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_MANAGER_APP)};
+    assert_job_value(&remove_caller, &s_native, "removed");
+    assert_job_value(&remove_caller, &s_native, "app_not_found");
 }
 
 static void wait_flow(const char *job, int expected)

@@ -58,7 +58,7 @@ apps/
 return require("app").publish("light_switch")
 ```
 
-使用 `app.remove(id)` 卸载已停止的 DATA App。Agent 通过 `lua_exec` 调用时无需二次确认，请先核对应用 ID。后台任务、App 和 Router 脚本无权卸载应用。运行中的 App 返回 `busy`，固件内置的 SYSTEM App 返回 `readonly_app`。
+使用 `app.remove(id)` 卸载已停止的 DATA App。与 `app.publish(id)` 一样，所有能使用 `app` 模块的 Lua 脚本都可以直接调用它，无需二次确认。卸载前请核对应用 ID。运行中的 App 返回 `busy`，固件内置的 SYSTEM App 返回 `readonly_app`。
 
 ## 方式二：通过 MCP 从外部 IDE 远程开发 App
 

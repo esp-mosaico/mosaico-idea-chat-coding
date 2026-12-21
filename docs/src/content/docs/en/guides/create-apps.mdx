@@ -58,7 +58,7 @@ Key constraints:
 return require("app").publish("light_switch")
 ```
 
-Use `app.remove(id)` to uninstall a stopped DATA App. Check the App ID first because `lua_exec` removes the App without a confirmation prompt. Background jobs, Apps and Router scripts cannot uninstall Apps. Running Apps return `busy` and built-in SYSTEM Apps return `readonly_app`.
+Use `app.remove(id)` to uninstall a stopped DATA App. Any Lua script with access to the `app` module can call `app.publish(id)` and `app.remove(id)` without a confirmation prompt. Check the App ID before removing it. Running Apps return `busy` and built-in SYSTEM Apps return `readonly_app`.
 
 ## Method 2: Remote App Development via MCP
 
