@@ -7,12 +7,13 @@
 | Function | Purpose |
 | --- | --- |
 | `app.publish(id)` | Publish an existing package; return `{app_id=id}` or `nil, err`. |
-| `app.remove(id)` | Remove a runtime package. Each removal through `lua_exec` requires user confirmation. |
+| `app.remove(id)` | Remove a stopped DATA App without an operation approval prompt. |
 | `app.install_staged(id)` | Install the current job's staged package and return its revision. |
 | `app.staged_revision()` | Return the current job's staged package revision. |
 | `app.list()` | Return installed App registry entries (`app_id`, `display_name`, `manage_mode`, `directory`, `entry`, `run_mode`, `allow_voice`, `visible`, `running`). |
 | `app.start(id, opts?)` | Launch an installed App with the desktop Launcher lifecycle; return `{app_id, job_id, status="accepted"}` or `nil, err`. |
 | `app.stop(id?)` | Stop a running desktop App (`id`, or the active foreground App when omitted); return `{app_id, status="stopping"}` or `nil, err`. |
+| `app.status(job_id)` | Return a desktop App job's status and terminal result/error snapshot (`job_id` from `app.start`), or `nil, err`. |
 | `app.ready()` | Signal that the App root is ready to receive commands. |
 | `app.revision(id)` | Return a package's published revision. |
 | `app.send_command(target_id, command, payload?, opts?)` | Send a command and return an admission receipt. |
@@ -28,12 +29,13 @@ The target root waits for `"inbox"`, takes `app.receive_command()` and processes
 
 `app.list()` returns an array of `{app_id, display_name, manage_mode, directory, entry, run_mode, allow_voice, visible, running}` where `manage_mode` is `"runtime"` or `"readonly"`, `run_mode` is `"foreground"` or `"background"`, and `running` indicates whether an instance is currently active. Store Apps are installed, updated and removed through the [`pkg` module](../lua_module_pkg/README.md).
 
-`app.start(id, opts?)` launches an installed App through the shared desktop Launcher host context (using its manifest default `args` unless `opts.args` overrides them). By default `opts.replace` is `true`, replacing any active foreground desktop App so Agent-opened Apps and touch-launched Apps switch seamlessly; pass `{replace = false}` to fail with `code = "busy"` when a foreground App is already running. `app.stop(id?)` cancels a running desktop App (or the current foreground desktop App when `id` is omitted, returning to home). Both functions return `{app_id, ...}` or `nil, {code, message}`, require no confirmation prompt, and are rejected with `code = "denied"` from inside running Apps or MCP scripts.
+`app.start(id, opts?)` launches an installed App through the shared desktop Launcher host context (using its manifest default `args` unless `opts.args` overrides them). By default `opts.replace` is `true`, replacing any active foreground desktop App so Agent-opened Apps and touch-launched Apps switch seamlessly; pass `{replace = false}` to fail with `code = "busy"` when a foreground App is already running. `app.stop(id?)` cancels a running desktop App (or the current foreground desktop App when `id` is omitted, returning to home), and `app.status(job_id)` queries a desktop App job's snapshot (including failure details when an App exits with an error). All three return `{...}` or `nil, {code, message}`, require no confirmation prompt, and are rejected with `code = "denied"` from inside running Apps or MCP scripts.
 
 `require("app").publish(id)` validates a complete existing DATA App package and
-refreshes its native registry. `require("app").remove(id)` removes a runtime package and
-refreshes the registry. Firmware-baked SYSTEM packages cannot be removed and return
-`readonly_app` without asking for approval. When the Agent calls `app.remove` through `lua_exec`, the user confirms the app ID for each removal. Background Agent jobs cannot remove apps.
+refreshes its native registry. `require("app").remove(id)` removes a stopped DATA App and
+refreshes the registry immediately. Running Apps return `busy`. Firmware-baked SYSTEM
+Apps return `readonly_app`. Any Lua script with access to this module can call
+`app.publish` and `app.remove` without a confirmation prompt. Check the target ID first.
 
 Both functions accept an id matching `[A-Za-z0-9_-]`, 1..63 bytes, and return
 `{app_id=id}` or `nil, {code,message}`. Invalid arguments raise Lua errors.

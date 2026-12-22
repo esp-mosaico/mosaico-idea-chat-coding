@@ -900,6 +900,7 @@ export const SetupWizardPage: Component<SetupWizardPageProps> = (props) => {
                         onInput={(event) => setLlmForm('llm_api_key', event.currentTarget.value)}
                       />
                     </Show>
+
                     <Show when={provider() === 'openai'}>
                       <TextInput
                         label={t('llmReasoningEffort')}

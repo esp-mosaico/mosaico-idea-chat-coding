@@ -32,8 +32,11 @@
 #define HOME_LOBSTER_BORDER 1
 #define HOME_LOBSTER_CAPTION_INSET_PCT 12
 #define HOME_LOBSTER_CAPTION_MAX_WIDTH 400
+#define HOME_LOBSTER_CAPTION_CAPACITY 48
 #define HOME_LOBSTER_SAMPLE_US INT64_C(5000000)
 #define HOME_LOBSTER_NETWORK_MAX_QR_SIDE 192
+#define HOME_LOBSTER_NETWORK_TEXT_LINES 3
+#define HOME_LOBSTER_SETUP_GAP 1
 #define HOME_LOBSTER_WIFI_QR_CAPACITY (sizeof("WIFI:T:nopass;S:;P:;;") + \
                                        2 * (SYSTEM_UI_WIFI_SSID_CAPACITY + SYSTEM_UI_WIFI_PASSWORD_CAPACITY - 2))
 
@@ -45,16 +48,21 @@ struct system_ui_home_lobster_t {
     lv_obj_t *caption;
     lv_obj_t *content;
     lv_obj_t *network_qr;
+    lv_obj_t *network_hint;
     lv_obj_t *network_name;
     lv_obj_t *network_address;
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
     lv_obj_t *dot;
+    lv_obj_t *network_note;
+    lv_font_t *network_font;
     uint32_t voice_poll_tick;
 #endif
-    int32_t network_qr_side;
+    int32_t network_qr_space;
+    int32_t network_row_gap;
     char wifi_qr_payload[HOME_LOBSTER_WIFI_QR_CAPACITY];
     lv_timer_t *timer;
     lobster_playback_t playback;
+    size_t caption_subagents;
     // Updated only under the LVGL lock, from the timer and display refresh callbacks.
     lv_display_t *display;
     int64_t frame_start_us, render_us, refresh_start_us, next_frame_us;
@@ -100,33 +108,64 @@ static bool has_ipv4_address(const char *ip)
 }
 
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-static void fit_network_row(system_ui_home_lobster_handle_t view)
+static void fit_network_row(system_ui_home_lobster_handle_t view, bool station)
 {
-    const lv_font_t *font = s_ui.font ? s_ui.font : lv_font_get_default();
+    lv_obj_t *row = lv_obj_get_parent(view->network_name);
+    lv_obj_set_flex_flow(row, station ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
+    if (!station) {
+        lv_obj_set_width(view->network_name, lv_pct(100));
+        lv_obj_set_width(view->network_address, lv_pct(100));
+        return;
+    }
+    const lv_font_t *font = lv_obj_get_style_text_font(view->network_address, 0);
     lv_point_t name, address;
     lv_text_get_size(&name, lv_label_get_text(view->network_name), font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     lv_text_get_size(&address, lv_label_get_text(view->network_address), font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     // Only the SSID scrolls. Keep the complete address still and readable.
-    int32_t available = (int32_t)s_ui.width - 2 * CHRISTMAS_MARGIN - address.x;
+    int32_t available = CHRISTMAS_NETWORK_WIDTH - 2 * CHRISTMAS_NETWORK_PAD - address.x;
     lv_obj_set_width(view->network_name, system_ui_clamp_i32(name.x, 1, system_ui_max_i32(1, available)));
     lv_obj_set_width(view->network_address, address.x);
 }
+#endif
 
 static void set_network_view(system_ui_home_lobster_handle_t view, bool network)
 {
-    lv_obj_set_flag(s_ui.time_label, LV_OBJ_FLAG_HIDDEN, network);
-    if (s_ui.date_label) {
-        lv_obj_set_flag(s_ui.date_label, LV_OBJ_FLAG_HIDDEN, network);
+    const lv_font_t *font = s_ui.font ? s_ui.font : lv_font_get_default();
+    if (network && s_ui.launcher_font) {
+        font = s_ui.launcher_font;
     }
-    int32_t top = network ? CHRISTMAS_NETWORK_TOP : CHRISTMAS_IMAGE_TOP;
-    lv_obj_set_y(view->content, top);
-    lv_obj_set_height(view->content, (int32_t)s_ui.height - CHRISTMAS_CONTENT_INSET - top);
+    lv_obj_set_style_text_font(s_ui.status_label, font, 0);
+    lv_obj_set_flag(view->image, LV_OBJ_FLAG_HIDDEN, network);
+    lv_obj_set_flag(view->caption, LV_OBJ_FLAG_HIDDEN, network && !system_ui_wish_mode());
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_christmas_full()) {
+        int32_t line = lv_font_get_line_height(font);
+        lv_obj_set_style_text_font(view->caption, font, 0);
+        lv_obj_set_height(view->caption, line);
+        lv_obj_set_y(view->caption, CHRISTMAS_STATUS_Y - line / 2);
+        lv_obj_set_flag(s_ui.time_label, LV_OBJ_FLAG_HIDDEN, network);
+        if (s_ui.date_label) {
+            lv_obj_set_flag(s_ui.date_label, LV_OBJ_FLAG_HIDDEN, network);
+        }
+        int32_t top = network ? CHRISTMAS_NETWORK_TOP : CHRISTMAS_IMAGE_TOP;
+        lv_obj_set_y(view->content, top);
+        lv_obj_set_height(view->content, (int32_t)s_ui.height - CHRISTMAS_CONTENT_INSET - top);
+    } else
+#endif
+    {
+        lv_obj_set_height(s_ui.status_label, network ? LV_SIZE_CONTENT : lv_pct(100));
+    }
+    system_ui_home_update_locked();
+    lv_obj_invalidate(view->content);
+    system_ui_home_lobster_sync_locked();
 }
 
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
 static void position_status(system_ui_home_lobster_handle_t view, int32_t line_height)
 {
     lv_obj_align(view->caption, LV_ALIGN_TOP_LEFT, CHRISTMAS_MARGIN, CHRISTMAS_STATUS_Y - line_height / 2);
     lv_obj_set_width(view->caption, (int32_t)s_ui.width / 2);
+    lv_label_set_long_mode(view->caption, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(view->caption, LV_TEXT_ALIGN_LEFT, 0);
     lv_obj_set_style_text_color(view->caption, system_ui_color(SYSTEM_UI_COLOR_TEXT), 0);
     view->dot = lv_obj_create(view->caption);
@@ -144,61 +183,106 @@ static void position_status(system_ui_home_lobster_handle_t view, int32_t line_h
 }
 #endif
 
-void system_ui_home_lobster_update_network_locked(void)
+static void layout_network_page(system_ui_home_lobster_handle_t view, bool station, const char *hint)
 {
-    system_ui_home_lobster_handle_t view = s_ui.home_lobster;
-    if (!view || !view->network_qr) {
-        return;
+    int32_t side = view->network_qr_space;
+    int32_t limit = HOME_LOBSTER_NETWORK_MAX_QR_SIDE;
+    if (!station) {
+        // The browser address and Basic Settings instruction occupy separate lines.
+        side -= lv_font_get_line_height(lv_obj_get_style_text_font(view->network_address, 0));
     }
-
-    const system_ui_network_snapshot_t *network = &s_ui.network;
-    bool inline_address = false;
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-    inline_address = system_ui_christmas_full();
+    if (system_ui_wish_mode()) {
+        limit = CHRISTMAS_QR_SIDE;
+    } else
 #endif
+    {
+        // Show the hotspot below the instruction, but the current Wi-Fi before the console link.
+        bool name_first = lv_obj_get_index(view->network_name) < lv_obj_get_index(view->network_hint);
+        if (name_first != station) {
+            lv_obj_swap(view->network_name, view->network_hint);
+        }
+        int32_t gap = station ? view->network_row_gap : HOME_LOBSTER_SETUP_GAP;
+        lv_obj_set_style_pad_row(view->content, gap, 0);
+        side -= HOME_LOBSTER_NETWORK_TEXT_LINES * gap;
+        if (strchr(hint, '\n')) {
+            side -= lv_font_get_line_height(lv_obj_get_style_text_font(view->network_hint, 0));
+        }
+    }
+    side = system_ui_clamp_i32(side, 1, limit);
+    lv_draw_buf_t *buf = lv_canvas_get_draw_buf(view->network_qr);
+    if (!buf || buf->header.w != side) {
+        lv_qrcode_set_size(view->network_qr, side);
+    }
+}
+
+static void update_network_page(system_ui_home_lobster_handle_t view)
+{
+    const system_ui_network_snapshot_t *network = &s_ui.network;
+    bool full = system_ui_wish_mode();
     lv_result_t result = LV_RESULT_INVALID;
-    if (network->sta_connected && has_ipv4_address(network->sta_ip)) {
+    bool station = network->sta_connected && has_ipv4_address(network->sta_ip);
+    const char *hint = station
+                       ? system_ui_caption("用手机相机扫码打开控制台", full ? "Scan to open the web console" : "Scan for the console")
+                       : system_ui_caption(full ? "手机扫码或在手动扫描并连接下方热点" : "手机扫码或在手动扫描\n并连接下方热点",
+                                           full ? "Scan or manually join this hotspot" : "Scan or join manually");
+    layout_network_page(view, station, hint);
+    if (station) {
         char url[sizeof("http:///") + SYSTEM_UI_IPV4_CAPACITY - 1];
         snprintf(url, sizeof(url), "http://%s/", network->sta_ip);
         result = lv_qrcode_update(view->network_qr, url, strlen(url));
-        const char *name = network->sta_ssid[0] ? network->sta_ssid : system_ui_caption("已连接", "Connected");
-        lv_label_set_text_fmt(view->network_name, "%s%s", inline_address ? "" : "Wi-Fi: ", name);
-        lv_label_set_text_fmt(view->network_address, "%s%s", inline_address ? "  ·  " : "IP: ", network->sta_ip);
+        const char *name = network->sta_ssid[0] ? network->sta_ssid : system_ui_caption("同一 Wi-Fi", "the same Wi-Fi");
+        lv_label_set_text_fmt(view->network_name, "%s%s", full ? "" : system_ui_caption("先连 ", "Join "), name);
+        lv_label_set_text_fmt(view->network_address, "%s%s", full ? "  ·  " : "", url);
     } else if (network->ap_ssid[0] && has_ipv4_address(network->ap_ip)) {
         if (network->ap_credentials_available) {
             result = update_ap_qr(view, network);
         }
-        lv_label_set_text_fmt(view->network_name, "%s %s", system_ui_caption("热点", "Hotspot:"), network->ap_ssid);
-        lv_label_set_text_fmt(view->network_address, "%shttp://%s/", inline_address ? "  ·  " : "", network->ap_ip);
+        const char *prefix = result == LV_RESULT_OK ? "" : system_ui_caption("热点 ", "Hotspot: ");
+        lv_label_set_text_fmt(view->network_name, "%s%s", prefix, network->ap_ssid);
+        lv_label_set_text_fmt(view->network_address,
+                              system_ui_caption("浏览器输入 http://%s\n并进入基本设置进行配网",
+                                                "Open http://%s\nSet Wi-Fi in Basic Settings"), network->ap_ip);
     } else {
-        lv_label_set_text(view->network_name, system_ui_caption("等待连接 Wi-Fi", "Waiting for Wi-Fi"));
+        lv_label_set_text(view->network_name, system_ui_caption("等待网络就绪…", "Waiting for network…"));
         lv_label_set_text(view->network_address, "");
     }
 
     lv_obj_set_flag(view->network_qr, LV_OBJ_FLAG_HIDDEN, result != LV_RESULT_OK);
+    lv_obj_set_flag(view->network_hint, LV_OBJ_FLAG_HIDDEN, result != LV_RESULT_OK);
+    lv_label_set_text(view->network_hint, hint);
     lv_obj_set_flag(view->network_address, LV_OBJ_FLAG_HIDDEN, !lv_label_get_text(view->network_address)[0]);
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-    if (inline_address) {
-        fit_network_row(view);
+    if (full) {
+        lv_obj_set_flag(view->network_note, LV_OBJ_FLAG_HIDDEN, !station || result != LV_RESULT_OK);
+        lv_label_set_text(view->network_note, system_ui_caption("请先让手机连接同一 Wi-Fi", "Join the same Wi-Fi on your phone first"));
+        fit_network_row(view, station);
     }
+#endif
+}
+
+static void clear_network_page(system_ui_home_lobster_handle_t view)
+{
+    lv_obj_clean(view->content);
+    view->network_qr = NULL;
+    view->network_hint = NULL;
+    view->network_name = NULL;
+    view->network_address = NULL;
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    view->network_note = NULL;
+#if LV_USE_TINY_TTF
+    if (view->network_font) {
+        lv_tiny_ttf_destroy(view->network_font);
+        view->network_font = NULL;
+    }
+#endif
 #endif
 }
 
 static void show_lobster(system_ui_home_lobster_handle_t view)
 {
-    lv_obj_clean(view->content);
-    view->network_qr = NULL;
-    view->network_name = NULL;
-    view->network_address = NULL;
-#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-    if (system_ui_christmas_full()) {
-        set_network_view(view, false);
-    }
-#endif
-    lv_obj_remove_flag(view->image, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_remove_flag(view->caption, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_invalidate(view->content);
-    system_ui_home_lobster_sync_locked();
+    clear_network_page(view);
+    set_network_view(view, false);
 }
 
 static lv_obj_t *create_network_label(lv_obj_t *parent, lv_color_t color)
@@ -207,12 +291,108 @@ static lv_obj_t *create_network_label(lv_obj_t *parent, lv_color_t color)
     if (label) {
         lv_obj_set_width(label, lv_pct(100));
         lv_label_set_long_mode(label, LV_LABEL_LONG_SCROLL_CIRCULAR);
+        lv_obj_set_style_text_line_space(label, 0, 0);
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(label, color, 0);
         lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        system_ui_apply_font(label);
+        system_ui_apply_launcher_font(label);
     }
     return label;
+}
+
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+static lv_obj_t *network_group(lv_obj_t *parent, int32_t width, lv_flex_flow_t flow)
+{
+    lv_obj_t *group = lv_obj_create(parent);
+    if (group) {
+        lv_obj_remove_style_all(group);
+        lv_obj_remove_flag(group, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(group, width, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(group, flow);
+        lv_obj_set_flex_align(group, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    }
+    return group;
+}
+
+static bool create_network_info(system_ui_home_lobster_handle_t view)
+{
+    // Keep the instructions clear of the village in the wallpaper.
+    lv_obj_t *info = network_group(view->content, CHRISTMAS_NETWORK_WIDTH, LV_FLEX_FLOW_COLUMN);
+    if (!info) {
+        return false;
+    }
+    lv_obj_set_style_bg_color(info, system_ui_color(SYSTEM_UI_COLOR_SURFACE), 0);
+    lv_obj_set_style_bg_opa(info, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(info, CHRISTMAS_NETWORK_RADIUS, 0);
+    lv_obj_set_style_pad_all(info, CHRISTMAS_NETWORK_PAD, 0);
+    lv_obj_set_style_pad_row(info, CHRISTMAS_NETWORK_GAP, 0);
+    view->network_hint = create_network_label(info, system_ui_color(SYSTEM_UI_COLOR_TEXT));
+    view->network_note = create_network_label(info, system_ui_color(SYSTEM_UI_COLOR_MUTED));
+    lv_obj_t *row = network_group(info, lv_pct(100), LV_FLEX_FLOW_ROW);
+    if (!view->network_hint || !view->network_note || !row) {
+        return false;
+    }
+    view->network_name = create_network_label(row, system_ui_color(CHRISTMAS_MINT));
+    view->network_address = create_network_label(row, system_ui_color(SYSTEM_UI_COLOR_MUTED));
+    if (!view->network_name || !view->network_address) {
+        return false;
+    }
+#if LV_USE_TINY_TTF
+    if (s_ui.font_data) {
+        view->network_font = lv_tiny_ttf_create_data_ex(s_ui.font_data, s_ui.font_data_size, CHRISTMAS_NETWORK_FONT_SIZE,
+                                                        LV_FONT_KERNING_NORMAL, CHRISTMAS_NETWORK_FONT_CACHE);
+        if (view->network_font) {
+            lv_obj_set_style_text_font(view->network_note, view->network_font, 0);
+            lv_obj_set_style_text_font(view->network_name, view->network_font, 0);
+            lv_obj_set_style_text_font(view->network_address, view->network_font, 0);
+        }
+    }
+#endif
+    int32_t title_height = lv_font_get_line_height(lv_obj_get_style_text_font(view->network_hint, 0));
+    int32_t detail_height = lv_font_get_line_height(lv_obj_get_style_text_font(view->network_note, 0));
+    int32_t info_height = title_height + 2 * (detail_height + CHRISTMAS_NETWORK_GAP + CHRISTMAS_NETWORK_PAD);
+    int32_t available = (int32_t)s_ui.height - CHRISTMAS_CONTENT_INSET - CHRISTMAS_NETWORK_TOP;
+    view->network_qr_space = available - CHRISTMAS_QR_GAP - info_height;
+    return true;
+}
+#endif
+
+bool system_ui_home_lobster_network_visible_locked(void)
+{
+    return s_ui.home_lobster && s_ui.home_lobster->network_qr;
+}
+
+void system_ui_home_lobster_show_network_locked(void)
+{
+    system_ui_home_lobster_handle_t view = s_ui.home_lobster;
+    if (!view || view->network_qr) {
+        return;
+    }
+
+    view->network_qr = lv_qrcode_create(view->content);
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (system_ui_christmas_full()) {
+        if (!create_network_info(view)) {
+            show_lobster(view);
+            return;
+        }
+    } else
+#endif
+    {
+        view->network_name = create_network_label(view->content, system_ui_color(SYSTEM_UI_COLOR_MUTED));
+        view->network_hint = create_network_label(view->content, system_ui_color(SYSTEM_UI_COLOR_TEXT));
+        view->network_address = create_network_label(view->content, system_ui_color(SYSTEM_UI_COLOR_MUTED));
+    }
+    if (!view->network_qr || !view->network_hint || !view->network_name || !view->network_address || view->network_qr_space <= 0) {
+        show_lobster(view);
+        return;
+    }
+    lv_qrcode_set_dark_color(view->network_qr, lv_color_black());
+    lv_qrcode_set_light_color(view->network_qr, lv_color_white());
+    lv_qrcode_set_quiet_zone(view->network_qr, true);
+    lv_obj_remove_flag(view->network_qr, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    set_network_view(view, true);
 }
 
 static void toggle_home_content(lv_event_t *event)
@@ -227,48 +407,7 @@ static void toggle_home_content(lv_event_t *event)
         return;
     }
 
-    view->network_qr = lv_qrcode_create(view->content);
-    lv_obj_t *labels = view->content;
-#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-    if (system_ui_christmas_full()) {
-        labels = lv_obj_create(view->content);
-        if (!labels) {
-            show_lobster(view);
-            return;
-        }
-        lv_obj_remove_style_all(labels);
-        lv_obj_set_style_bg_color(labels, system_ui_color(SYSTEM_UI_COLOR_BG), 0);
-        lv_obj_set_style_bg_opa(labels, LV_OPA_COVER, 0);
-        lv_obj_remove_flag(labels, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_size(labels, lv_pct(100), LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(labels, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(labels, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    }
-#endif
-    view->network_name = create_network_label(labels, system_ui_color(SYSTEM_UI_COLOR_TEXT));
-    view->network_address = create_network_label(labels, system_ui_color(SYSTEM_UI_COLOR_MUTED));
-    if (!view->network_qr || !view->network_name || !view->network_address) {
-        show_lobster(view);
-        return;
-    }
-    lv_qrcode_set_size(view->network_qr, view->network_qr_side);
-    lv_qrcode_set_dark_color(view->network_qr, lv_color_black());
-    lv_qrcode_set_light_color(view->network_qr, lv_color_white());
-    lv_qrcode_set_quiet_zone(view->network_qr, true);
-    lv_obj_remove_flag(view->network_qr, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_add_flag(view->image, LV_OBJ_FLAG_HIDDEN);
-#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-    if (system_ui_christmas_full()) {
-        set_network_view(view, true);
-    }
-    lv_obj_set_flag(view->caption, LV_OBJ_FLAG_HIDDEN, !system_ui_christmas_full());
-#else
-    lv_obj_add_flag(view->caption, LV_OBJ_FLAG_HIDDEN);
-#endif
-    system_ui_home_lobster_update_network_locked();
-    lv_obj_invalidate(view->content);
-    system_ui_home_lobster_sync_locked();
+    system_ui_home_lobster_show_network_locked();
 }
 
 static const char *activity_caption(lobster_caption_t state)
@@ -276,6 +415,9 @@ static const char *activity_caption(lobster_caption_t state)
     bool wish = system_ui_wish_mode();
     switch (state) {
     case LOBSTER_CAPTION_IDLE:
+        if (wish && !s_ui.network.sta_connected) {
+            return system_ui_caption("等待联网", "Waiting for Wi-Fi");
+        }
         return wish ? system_ui_caption("小虾就位", "Claw is ready") : system_ui_caption("空闲中", "Agent idle");
     case LOBSTER_CAPTION_WORKING:
         return wish ? system_ui_caption("努力中…", "Working on it") : system_ui_caption("处理中", "Agent working");
@@ -294,12 +436,41 @@ static const char *activity_caption(lobster_caption_t state)
     }
 }
 
-void system_ui_home_lobster_language_locked(void)
+static void set_caption(system_ui_home_lobster_handle_t view, lobster_caption_t caption, size_t active_subagents)
+{
+#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
+    if (view->dot) {
+        uint32_t color = CHRISTMAS_GOLD;
+        if (caption == LOBSTER_CAPTION_FAILED) {
+            color = CHRISTMAS_ALERT;
+        } else if ((caption == LOBSTER_CAPTION_IDLE && s_ui.network.sta_connected) || caption == LOBSTER_CAPTION_SUCCEEDED) {
+            color = CHRISTMAS_MINT;
+        }
+        lv_obj_set_style_bg_color(view->dot, system_ui_color(color), 0);
+    }
+#endif
+    if (caption == LOBSTER_CAPTION_WORKING && active_subagents > 0) {
+        char text[HOME_LOBSTER_CAPTION_CAPACITY];
+        if (system_ui_use_chinese()) {
+            snprintf(text, sizeof(text), "处理中（%u 个子任务）", (unsigned)active_subagents);
+        } else {
+            snprintf(text, sizeof(text), "Working (%u %s)", (unsigned)active_subagents,
+                     active_subagents == 1 ? "subagent" : "subagents");
+        }
+        lv_label_set_text(view->caption, text);
+        return;
+    }
+    lv_label_set_text(view->caption, activity_caption(caption));
+}
+
+void system_ui_home_lobster_refresh_locked(void)
 {
     system_ui_home_lobster_handle_t view = s_ui.home_lobster;
     if (view) {
-        lv_label_set_text(view->caption, activity_caption(view->playback.caption));
-        system_ui_home_lobster_update_network_locked();
+        set_caption(view, view->playback.caption, view->caption_subagents);
+        if (view->network_qr) {
+            update_network_page(view);
+        }
     }
 }
 
@@ -519,20 +690,10 @@ static void render_frame(lv_timer_t *timer)
         int64_t previous_start = view->playback.started_at_us;
 #endif
         lobster_playback_update(&view->playback, &activity, now_us, esp_random);
-        if (entering || previous_caption != view->playback.caption) {
-            lv_label_set_text(view->caption, activity_caption(view->playback.caption));
-#if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
-            if (view->dot) {
-                lobster_caption_t caption = view->playback.caption;
-                uint32_t color = CHRISTMAS_MINT;
-                if (caption == LOBSTER_CAPTION_FAILED) {
-                    color = CHRISTMAS_ALERT;
-                } else if (caption != LOBSTER_CAPTION_IDLE && caption != LOBSTER_CAPTION_SUCCEEDED) {
-                    color = CHRISTMAS_GOLD;
-                }
-                lv_obj_set_style_bg_color(view->dot, system_ui_color(color), 0);
-            }
-#endif
+        size_t shown_subagents = (view->playback.caption == LOBSTER_CAPTION_WORKING) ? activity.active_subagents : 0;
+        if (entering || previous_caption != view->playback.caption || view->caption_subagents != shown_subagents) {
+            set_caption(view, view->playback.caption, shown_subagents);
+            view->caption_subagents = shown_subagents;
         }
 #if CONFIG_APP_AGENT_EVENT_LOG
         if (entering || previous_pose != view->playback.pose || previous_start != view->playback.started_at_us) {
@@ -575,6 +736,7 @@ void system_ui_home_lobster_delete_locked(void)
         lv_obj_delete(view->caption);
     }
     if (view->content) {
+        clear_network_page(view);
         lv_obj_delete(view->content);
     }
     if (view->image) {
@@ -681,14 +843,15 @@ esp_err_t system_ui_home_lobster_create_locked(int32_t top, int32_t pad)
     }
     int32_t content_height = caption_y + line_height - top;
     int32_t row_gap = system_ui_max_i32(pad / 3, 4);
-    view->network_qr_side = system_ui_min_i32(HOME_LOBSTER_NETWORK_MAX_QR_SIDE, content_height - 2 * (line_height + row_gap));
+    view->network_row_gap = row_gap;
+    const lv_font_t *network_font = s_ui.launcher_font ? s_ui.launcher_font : font;
+    int32_t text_height = HOME_LOBSTER_NETWORK_TEXT_LINES * lv_font_get_line_height(network_font);
+    view->network_qr_space = content_height - text_height;
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS
     if (system_ui_christmas_full()) {
         int32_t edge = (int32_t)s_ui.height - CHRISTMAS_CONTENT_INSET;
         content_height = edge - top;
         row_gap = CHRISTMAS_QR_GAP;
-        view->network_qr_side = system_ui_min_i32(CHRISTMAS_QR_SIDE,
-                                                  edge - CHRISTMAS_NETWORK_TOP - row_gap - line_height);
         position_status(view, line_height);
     }
 #endif

@@ -51,4 +51,6 @@
 
 ## 了解更多
 
-[网页配置与语音](./docs/src/content/docs/zh-cn/tutorial/web-config.mdx) · [主板与扩展模块](./application/edge_agent/boards/espressif/esp_mosaico/README.md) · [像素工坊源码](./application/edge_agent/boards/espressif/esp_mosaico/fatfs_image/apps/pixel_studio/) · [Apache-2.0 许可证](./LICENSE)
+[网页配置与语音](./docs/src/content/docs/zh-cn/guides/web-console.mdx) · [主板与扩展模块](./application/edge_agent/boards/espressif/esp_mosaico/README.md) · [像素工坊源码](./application/edge_agent/boards/espressif/esp_mosaico/fatfs_image/apps/pixel_studio/) · [Apache-2.0 许可证](./LICENSE)
+
+[使用文档](https://esp-claw.com/zh-cn/get-started/) · [从源码构建](https://esp-claw.com/zh-cn/develop/build-from-source/) · [贡献指南](./CONTRIBUTING.md) · [安全政策](./SECURITY.md)

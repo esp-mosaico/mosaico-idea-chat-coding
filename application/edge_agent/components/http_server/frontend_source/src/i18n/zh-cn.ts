@@ -11,7 +11,6 @@ export const zhCn: Dict = {
   chatProcessTruncated: '过程预览已达上限，完整答案仍可通过历史查看。',
   chatFormatData: '清空 DATA 的全部文件并重启设备？',
   chatRestart: '重启设备？',
-  chatRemoveApp: '删除这个应用？',
   chatApprovalHint: '请在 60 秒内回复「确认 {code}」或「取消」。',
   chatApprovalFailed: '审批已失效或当前浏览器不是发起方。',
   chatAwaitingInput: '等待你的授权或回复',
@@ -207,7 +206,8 @@ export const zhCn: Dict = {
   sectionLlm: 'LLM 设置',
   llmProvider: 'LLM 提供商',
   llmProviderTrial: 'Trial (OpenAI + Qwen)',
-  llmTrialInfo: '使用设备认证访问 device-chat，无需填写 API 密钥。保存 Trial 配置将清除之前填写的密钥。',
+  llmTrialInfo:
+    '使用设备认证访问 device-chat，无需填写 API 密钥。保存 Trial 配置将清除之前填写的密钥。',
   llmProviderOpenai: 'OpenAI',
   llmProviderQwen: 'Qwen 兼容',
   llmProviderDeepSeek: 'DeepSeek',

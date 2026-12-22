@@ -51,4 +51,6 @@ Apps run on the board. Code generation uses your configured model service. The b
 
 ## Learn more
 
-[Web and voice settings](./docs/src/content/docs/en/tutorial/web-config.mdx) · [Board and expansion modules](./application/edge_agent/boards/espressif/esp_mosaico/README.md) · [Pixel Studio source](./application/edge_agent/boards/espressif/esp_mosaico/fatfs_image/apps/pixel_studio/) · [Apache-2.0 license](./LICENSE)
+[Web and voice settings](./docs/src/content/docs/en/guides/web-console.mdx) · [Board and expansion modules](./application/edge_agent/boards/espressif/esp_mosaico/README.md) · [Pixel Studio source](./application/edge_agent/boards/espressif/esp_mosaico/fatfs_image/apps/pixel_studio/) · [Apache-2.0 license](./LICENSE)
+
+[Docs](https://esp-claw.com/en/get-started/) · [Build from Source](https://esp-claw.com/en/develop/build-from-source/) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)

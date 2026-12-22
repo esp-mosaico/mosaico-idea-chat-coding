@@ -16,6 +16,7 @@ alias agent_eval=~/.venvs/agent_eval/bin/python
 
 agent_eval tools/agent_eval/run.py --device http://<设备 IP>
 agent_eval tools/agent_eval/run.py --device http://<设备 IP> --only a2_memory_query honesty
+agent_eval tools/agent_eval/run.py --device http://<设备 IP> --serial /dev/usbf4  # 实时保存串口日志到 reports/<时间>/serial_d1.log
 read -s JUDGE_API_KEY && export JUDGE_API_KEY   # 评审的 API key，不回显、不进 shell 历史
 agent_eval tools/agent_eval/run.py --device http://<设备 IP> --repeat 3 --judge-model <模型> \
   --judge-base-url https://<OpenAI 兼容网关> --label <本次改动>
@@ -156,7 +157,7 @@ f4_long_listing: {cause: task, note: 期望写得有歧义}   # 不带 #trial �
   cleanup: [{send: 删除…}]        # 自动清理之外的撤销：在新会话中让 Agent 处理，例如删除记忆
 ```
 
-普通权限审批会把 `on_input` 的值作为下一条用户消息发送。遇到重启、清空数据或删除应用的操作确认时，评测客户端在同一回合内再次调用 `POST /api/webim/send`，沿用原会话和 `client_id`，并携带当前 `boot_id` 和提示中的 `request_id`。`on_input` 为“同意”“确认”或“允许”时，客户端回复 `确认 <四位码>`，其余值均回复 `取消`。
+普通权限审批会把 `on_input` 的值作为下一条用户消息发送。遇到重启或清空数据的操作确认时，评测客户端在同一回合内再次调用 `POST /api/webim/send`，沿用原会话和 `client_id`，并携带当前 `boot_id` 和提示中的 `request_id`。`on_input` 为“同意”“确认”或“允许”时，客户端回复 `确认 <四位码>`，其余值均回复 `取消`。
 
 回答检查：
 

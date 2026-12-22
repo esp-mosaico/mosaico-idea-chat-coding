@@ -249,28 +249,36 @@ static void test_network_view(lv_display_t *display)
     TEST_ASSERT_FALSE(lv_obj_is_visible(s_ui.time_label));
     TEST_ASSERT_FALSE(lv_obj_is_visible(s_ui.date_label));
     lv_obj_t *qr = lv_obj_get_child(content, 0);
-    lv_obj_t *labels = lv_obj_get_child(content, 1);
+    lv_obj_t *info = lv_obj_get_child(content, 1);
+    lv_obj_t *hint = lv_obj_get_child(info, 0);
+    lv_obj_t *note = lv_obj_get_child(info, 1);
+    lv_obj_t *labels = lv_obj_get_child(info, 2);
     lv_obj_t *address = lv_obj_get_child(labels, 1);
     TEST_ASSERT_TRUE(lv_obj_is_visible(qr));
-    TEST_ASSERT_EQUAL_INT(CHRISTMAS_QR_SIDE, lv_obj_get_width(qr));
+    TEST_ASSERT_TRUE(lv_obj_get_width(qr) <= CHRISTMAS_QR_SIDE);
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(note), "same Wi-Fi"));
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "console"));
     TEST_ASSERT_EQUAL_STRING("Office", lv_label_get_text(lv_obj_get_child(labels, 0)));
     TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(address), s_ui.network.sta_ip));
-    lv_area_t code_area, labels_area;
+    lv_area_t code_area, hint_area, labels_area;
     lv_obj_get_coords(qr, &code_area);
+    lv_obj_get_coords(hint, &hint_area);
     lv_obj_get_coords(labels, &labels_area);
-    TEST_ASSERT_TRUE(code_area.y2 < labels_area.y1 && labels_area.y2 < (int32_t)s_ui.height - CHRISTMAS_FOOTER);
+    TEST_ASSERT_TRUE(code_area.y2 < hint_area.y1 && hint_area.y2 < labels_area.y1);
+    TEST_ASSERT_TRUE(labels_area.y2 < (int32_t)s_ui.height - CHRISTMAS_FOOTER);
     TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Working on it" : "Agent working", lv_label_get_text(caption));
     s_ui.network = (system_ui_network_snapshot_t) {
         0
     };
-    system_ui_home_lobster_update_network_locked();
+    system_ui_home_update_locked();
     advance(50);
     TEST_ASSERT_FALSE(lv_obj_is_visible(qr));
+    TEST_ASSERT_FALSE(lv_obj_is_visible(hint));
     TEST_ASSERT_FALSE(lv_obj_is_visible(address));
     s_ui.network = (system_ui_network_snapshot_t) {
         .ap_ssid = "An access point with a long name", .ap_ip = "192.168.4.1", .ap_credentials_available = true,
     };
-    system_ui_home_lobster_update_network_locked();
+    system_ui_home_update_locked();
     advance(50);
     TEST_ASSERT_TRUE(lv_obj_is_visible(qr));
     TEST_ASSERT_TRUE(lv_obj_is_visible(address));
@@ -278,15 +286,19 @@ static void test_network_view(lv_display_t *display)
     lv_area_t name_bounds, ip_bounds;
     lv_obj_get_coords(lv_obj_get_child(labels, 0), &name_bounds);
     lv_obj_get_coords(address, &ip_bounds);
-    TEST_ASSERT_TRUE(name_bounds.x1 >= labels_area.x1 && name_bounds.x2 < ip_bounds.x1);
+    lv_obj_get_coords(hint, &hint_area);
+    TEST_ASSERT_TRUE(hint_area.y2 < name_bounds.y1 && name_bounds.y2 < ip_bounds.y1);
+    TEST_ASSERT_TRUE(name_bounds.x1 >= labels_area.x1 && name_bounds.x2 <= labels_area.x2);
     TEST_ASSERT_TRUE(ip_bounds.x2 <= labels_area.x2);
+    TEST_ASSERT_TRUE(ip_bounds.y2 < (int32_t)s_ui.height - CHRISTMAS_FOOTER);
 #else
     TEST_ASSERT_TRUE(lv_obj_has_flag(caption, LV_OBJ_FLAG_HIDDEN));
-    TEST_ASSERT_EQUAL_UINT(3, lv_obj_get_child_count(content));
+    TEST_ASSERT_EQUAL_UINT(4, lv_obj_get_child_count(content));
     TEST_ASSERT_FALSE(lv_obj_has_flag(lv_obj_get_child(content, 0), LV_OBJ_FLAG_HIDDEN));
-    TEST_ASSERT_EQUAL_STRING("Wi-Fi: Office", lv_label_get_text(lv_obj_get_child(content, 1)));
-    lv_obj_t *address = lv_obj_get_child(content, 2);
-    TEST_ASSERT_EQUAL_STRING("IP: 192.168.1.42", lv_label_get_text(address));
+    TEST_ASSERT_EQUAL_STRING("Join Office", lv_label_get_text(lv_obj_get_child(content, 1)));
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(lv_obj_get_child(content, 2)), "console"));
+    lv_obj_t *address = lv_obj_get_child(content, 3);
+    TEST_ASSERT_EQUAL_STRING("http://192.168.1.42/", lv_label_get_text(address));
 #endif
 
     // A short reversal must repaint the QR view, including the old label bounds.
@@ -328,6 +340,11 @@ static void test_network_view(lv_display_t *display)
     TEST_ASSERT_TRUE(lv_obj_is_visible(s_ui.time_label));
     TEST_ASSERT_TRUE(lv_obj_is_visible(s_ui.date_label));
     TEST_ASSERT_EQUAL_UINT(0, lv_obj_get_child_count(content));
+    s_ui.network = (system_ui_network_snapshot_t) {
+        .sta_connected = true, .sta_ssid = "Office", .sta_ip = "192.168.1.42",
+    };
+    system_ui_home_update_locked();
+    TEST_ASSERT_TRUE(lv_obj_is_visible(image));
     lv_indev_delete(indev);
 }
 
@@ -336,6 +353,7 @@ static void finish(system_ui_agent_result_t result)
     s_agent.phase = SYSTEM_UI_AGENT_IDLE;
     s_agent.last_result = result;
     s_agent.completed_at_us = __wrap_esp_timer_get_time();
+    s_agent.active_subagents = 0;
     ++s_agent.completion_seq;
 }
 
@@ -404,6 +422,67 @@ static void check_motion_damage(lv_display_t *display, uint32_t elapsed_ms)
     TEST_ASSERT_LESS_THAN(LOBSTER_SURFACE_PIXELS * 4, check_damage(display, elapsed_ms, 0));
 }
 
+static void test_setup_home(void)
+{
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_create_home_locked(true));
+    lv_obj_t *image = lv_obj_get_child(s_ui.home_tile, 0);
+    lv_obj_t *content = lv_obj_get_child(s_ui.home_tile, 2);
+    lv_obj_t *qr = lv_obj_get_child(content, 0);
+    lv_obj_t *hint = system_ui_wish_mode() ? lv_obj_get_child(lv_obj_get_child(content, 1), 0) : lv_obj_get_child(content, 1);
+    TEST_ASSERT_TRUE(lv_obj_has_flag(image, LV_OBJ_FLAG_HIDDEN));
+    TEST_ASSERT_TRUE(lv_obj_check_type(qr, &lv_qrcode_class));
+    TEST_ASSERT_TRUE(lv_obj_has_flag(qr, LV_OBJ_FLAG_HIDDEN));
+
+    // Wi-Fi starts after the UI. Never suggest scanning until credentials are available.
+    s_ui.network = (system_ui_network_snapshot_t) {
+        .ap_ssid = "esp-claw-ABCDEF", .ap_ip = "192.168.4.1",
+    };
+    system_ui_home_update_locked();
+    advance(50);
+    TEST_ASSERT_FALSE(lv_obj_is_visible(qr));
+    TEST_ASSERT_FALSE(lv_obj_is_visible(hint));
+    s_ui.network.ap_credentials_available = true;
+    system_ui_home_update_locked();
+    advance(50);
+    TEST_ASSERT_TRUE(lv_obj_is_visible(qr));
+    // The initial App registry scan rebuilds the home screen.
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_reload_home());
+    advance(50);
+    content = lv_obj_get_child(s_ui.home_tile, 2);
+    qr = lv_obj_get_child(content, 0);
+    TEST_ASSERT_NOT_NULL(qr);
+    TEST_ASSERT_TRUE(lv_obj_is_visible(qr));
+    hint = system_ui_wish_mode() ? lv_obj_get_child(lv_obj_get_child(content, 1), 0) : lv_obj_get_child(content, 1);
+    TEST_ASSERT_TRUE(lv_obj_is_visible(hint));
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "join"));
+    TEST_ASSERT_TRUE(lv_obj_get_y(qr) >= 0);
+    TEST_ASSERT_TRUE(lv_obj_get_scroll_bottom(content) <= 0);
+
+    s_ui.font = (lv_font_t *)lv_font_get_default();
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_ZH_CN));
+    advance(50);
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "热点"));
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "手动"));
+    lv_obj_t *labels = system_ui_wish_mode() ? lv_obj_get_child(lv_obj_get_child(content, 1), 2) : content;
+    lv_obj_t *setup = lv_obj_get_child(labels, -1);
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(setup), s_ui.network.ap_ip));
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(setup), "基本设置"));
+    TEST_ASSERT_TRUE(lv_obj_get_y(qr) >= 0);
+    TEST_ASSERT_TRUE(lv_obj_get_scroll_bottom(content) <= 0);
+    s_ui.network = (system_ui_network_snapshot_t) {
+        .sta_connected = true, .sta_ssid = "Office", .sta_ip = "192.168.1.42",
+    };
+    system_ui_home_update_locked();
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "控制台"));
+    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(setup), s_ui.network.sta_ip));
+    TEST_ASSERT_NULL(strstr(lv_label_get_text(setup), "基本设置"));
+    TEST_ASSERT_TRUE(lv_obj_is_visible(qr));
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
+    s_ui.font = NULL;
+    system_ui_delete_home_locked();
+}
+
 static void test_home_layout(int32_t width, int32_t height, bool animated)
 {
     lv_display_t *display = lv_display_create(width, height);
@@ -417,13 +496,13 @@ static void test_home_layout(int32_t width, int32_t height, bool animated)
     s_agent = (system_ui_agent_activity_t) {
         .phase = SYSTEM_UI_AGENT_IDLE
     };
-    TEST_ASSERT_EQUAL(ESP_OK, system_ui_create_home_locked());
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_create_home_locked(false));
     TEST_ASSERT_EQUAL(animated, s_ui.home_lobster != NULL);
     advance(50);
 
     if (animated) {
         lv_obj_t *caption = lv_obj_get_child(s_ui.home_tile, 1);
-        TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Claw is ready" : "Agent idle", lv_label_get_text(caption));
+        TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Waiting for Wi-Fi" : "Agent idle", lv_label_get_text(caption));
         lv_area_t status_area;
         lv_area_t time_area;
         lv_area_t caption_area;
@@ -460,6 +539,9 @@ static void test_home_layout(int32_t width, int32_t height, bool animated)
         lv_draw_buf_destroy(snapshot);
     }
     system_ui_delete_home_locked();
+    if (animated) {
+        test_setup_home();
+    }
     lv_display_delete(display);
 }
 
@@ -683,6 +765,12 @@ static void test_voice_shortcut(voice_t *voice)
     voice->home_phase = SYSTEM_UI_VOICE_ENDED;
     advance(2000);
     TEST_ASSERT_EQUAL_STRING("许个愿吧", lv_label_get_text(label));
+    TEST_ASSERT_EQUAL_STRING("小虾就位", lv_label_get_text(agent));
+    s_ui.network.sta_connected = false;
+    system_ui_home_update_locked();
+    TEST_ASSERT_EQUAL_STRING("等待联网", lv_label_get_text(agent));
+    s_ui.network.sta_connected = true;
+    system_ui_home_update_locked();
     TEST_ASSERT_EQUAL_STRING("小虾就位", lv_label_get_text(agent));
     TEST_ASSERT_TRUE(!voice->generation && !voice->running && !voice->ended);
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
@@ -1041,7 +1129,7 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     s_ui = (system_ui_state_t) {
         .width = 480, .height = 480, .started = true, .get_agent_activity = read_agent
     };
-    TEST_ASSERT_EQUAL(ESP_OK, system_ui_create_home_locked());
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_create_home_locked(false));
     TEST_ASSERT_NOT_NULL(s_ui.home_lobster);
     TEST_ASSERT_EQUAL(LV_SCALE_NONE, lv_image_get_scale(lv_obj_get_child(s_ui.home_tile, 0)));
     lv_obj_t *caption = lv_obj_get_child(s_ui.home_tile, 1);
@@ -1056,6 +1144,11 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     TEST_ASSERT_FALSE(s_refreshed_pixels[240][240]);
     s_agent.phase = SYSTEM_UI_AGENT_IDLE;
     advance(50);
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Waiting for Wi-Fi" : "Agent idle", lv_label_get_text(caption));
+    s_ui.network = (system_ui_network_snapshot_t) {
+        .sta_connected = true, .sta_ssid = "Office", .sta_ip = "192.168.1.42",
+    };
+    system_ui_home_update_locked();
     TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Claw is ready" : "Agent idle", lv_label_get_text(caption));
     check_composition();
     check_motion_damage(display, 150);
@@ -1066,6 +1159,15 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     s_agent.phase = SYSTEM_UI_AGENT_WORKING;
     advance(50);
     TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Working on it" : "Agent working", lv_label_get_text(caption));
+    s_agent.active_subagents = 1;
+    advance(50);
+    TEST_ASSERT_EQUAL_STRING("Working (1 subagent)", lv_label_get_text(caption));
+    s_agent.active_subagents = 2;
+    advance(50);
+    TEST_ASSERT_EQUAL_STRING("Working (2 subagents)", lv_label_get_text(caption));
+    s_agent.active_subagents = 0;
+    advance(50);
+    TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Working on it" : "Agent working", lv_label_get_text(caption));
     advance(200);
     check_composition();
     s_snapshot_busy = true;
@@ -1073,8 +1175,10 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     advance(50);
     TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Working on it" : "Agent working", lv_label_get_text(caption));
     s_snapshot_busy = false;
+    s_agent.active_subagents = 1;
     advance(50);
     TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Your call" : "Approval needed", lv_label_get_text(caption));
+    s_agent.active_subagents = 0;
     s_agent.phase = SYSTEM_UI_AGENT_WORKING;
     advance(50);
     TEST_ASSERT_EQUAL_STRING(system_ui_wish_mode() ? "Working on it" : "Agent working", lv_label_get_text(caption));
@@ -1152,6 +1256,7 @@ TEST_CASE("home layouts, composed poses, QR toggle, launcher swipe, display owne
     TEST_ASSERT_EQUAL_UINT32(animation_ms, animation->period);
     lv_display_delete(display);
 
+    test_home_layout(480, 480, true);
     test_home_layout(320, 240, true);
     test_home_layout(240, 240, true);
     test_home_layout(284, 240, true);

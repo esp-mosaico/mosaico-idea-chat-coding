@@ -61,6 +61,8 @@ struct claw_app_service_t {
     command_reply_t *replies;
     uint64_t next_id;
     atomic_bool voice_busy;
+    claw_app_service_config_t config;
+    claw_lua_job_id_t flow_job; // Protected by the lifecycle lock. Any new foreground invalidates its predecessor.
     char outgoing[CLAW_APP_COMMAND_BYTES + 1]; // Owned by commands_lock, including the encoder's NUL.
 };
 static app_instance_t *find_instance(claw_app_service_handle_t h, const char *id, bool by_job);
@@ -68,7 +70,7 @@ typedef struct {
     const char *id;
     char *directory, *entry, *args;
     app_instance_t *instance;
-    bool voice_only;
+    bool voice_only, readonly;
 } app_lookup_t;
 static void instance_free(app_instance_t *instance)
 {
@@ -174,6 +176,7 @@ static esp_err_t lookup(const app_registry_entry_t *entry, void *ctx)
     if (strcmp(result->id, entry->app_id) || (result->voice_only && !entry->allow_voice)) {
         return ESP_OK;
     }
+    result->readonly = entry->manage_mode == APP_REGISTRY_MANAGE_MODE_READONLY;
     result->directory = strdup(entry->app_dir);
     result->entry = strdup(entry->entry);
     result->args = strdup(entry->args_json);
@@ -226,6 +229,7 @@ esp_err_t claw_app_service_create(const claw_app_service_config_t *config, claw_
     }
     atomic_init(&h->voice_busy, false);
     h->runtime = config->runtime;
+    h->config = *config;
     h->lock = xSemaphoreCreateMutex();
     h->commands_lock = xSemaphoreCreateMutex();
     if (!h->lock || !h->commands_lock) {
@@ -320,15 +324,43 @@ esp_err_t claw_app_service_list(claw_app_service_handle_t h, char **out_json)
     return err;
 }
 
+typedef struct {
+    claw_app_service_handle_t service;
+    bool hub;
+} flow_exit_t;
+
+// The runtime pins the terminal result during this callback, even for a one-line script.
+static void flow_complete(const char *job, claw_lua_job_status_t status, void *ctx)
+{
+    flow_exit_t *exit = ctx;
+    claw_app_service_handle_t h = exit->service;
+    if (status != CLAW_LUA_JOB_STOPPED) {
+        claw_result_handle_t result = NULL;
+        const char *json = NULL;
+        if (status == CLAW_LUA_JOB_DONE &&
+                claw_lua_runtime_acquire_result(h->runtime, job, &s_desktop_context, &result) == ESP_OK &&
+                claw_result_kind(result) == CLAW_RESULT_VALUE) {
+            json = claw_result_data(result);
+        }
+        h->config.on_exit(job, exit->hub, status, json, h->config.exit_ctx);
+        claw_result_release(result);
+    }
+    free(exit);
+}
+
 static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *args_json, bool replace,
                        const claw_execution_context_t *context, claw_lua_job_id_t out_id, app_voice_launch_t *voice,
-                       bool from_launcher)
+                       bool from_launcher, const char *previous)
 {
     if (!h || !app_registry_id_is_valid(id) || !context || !out_id) {
         return ESP_ERR_INVALID_ARG;
     }
     if (xSemaphoreTake(h->lock, pdMS_TO_TICKS(APP_SERVICE_LOCK_MS)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
+    }
+    if (previous && (!*previous || strcmp(previous, h->flow_job))) {
+        xSemaphoreGive(h->lock);
+        return ESP_ERR_INVALID_STATE;
     }
     app_instance_t *instance = calloc(1, sizeof(*instance));
     if (instance) {
@@ -340,6 +372,23 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
     esp_err_t err = (instance && instance->principal) ? app_registry_foreach(lookup, &entry) : ESP_ERR_NO_MEM;
     if (err == ESP_OK && !entry.entry) {
         err = ESP_ERR_NOT_FOUND;
+    }
+    flow_exit_t *exit = NULL;
+    if (err == ESP_OK && previous && (instance->background || !entry.readonly)) {
+        err = ESP_ERR_INVALID_STATE;
+    }
+    // Voice lookup already checks allow_voice. Only an explicit start may enter the
+    // built-in flow. Commands and writable overrides never acquire a handoff.
+    bool flow_source = voice ? !voice->command : context == &s_desktop_context;
+    if (err == ESP_OK && entry.readonly && flow_source && !instance->background &&
+            h->config.hub_id && h->config.on_exit && (previous || !strcmp(id, h->config.hub_id))) {
+        exit = calloc(1, sizeof(*exit));
+        if (exit) {
+            exit->service = h;
+            exit->hub = !strcmp(id, h->config.hub_id);
+        } else {
+            err = ESP_ERR_NO_MEM;
+        }
     }
     bool auto_start = true;
     if (err == ESP_OK && voice && voice->command) {
@@ -360,7 +409,8 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
         const claw_lua_request_t request = {.path = entry.entry, .args_json = args_json ? args_json : entry.args,
                                             .name = strlen(id) + 5 <= sizeof(name) ? name : NULL,
                                             .exclusive = instance->background ? NULL : "display", .replace = replace && !instance->background,
-                                            .timeout_set = true, .timeout_ms = 0
+                                            .timeout_set = true, .timeout_ms = 0,
+                                            .on_complete = exit ? flow_complete : NULL, .completion_ctx = exit
                                            };
         const claw_lua_ipc_config_t ipc = {.app_id = id, .background = instance->background,
                                            .depth = instance->commands ? CLAW_IPC_DEFAULT_DEPTH : 0,
@@ -426,6 +476,14 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
                 err = claw_lua_ipc_submit(h->runtime, &request, &launch, &ipc, out_id, &instance->endpoint);
             }
             if (err == ESP_OK) {
+                if (!instance->background) {
+                    if (request.on_complete) {
+                        memcpy(h->flow_job, out_id, sizeof(h->flow_job));
+                    } else {
+                        h->flow_job[0] = '\0';
+                    }
+                }
+                exit = NULL; // Successful submission transferred cleanup to the runtime.
                 memcpy(instance->job, out_id, sizeof(instance->job));
                 instance->next = h->instances;
                 h->instances = instance;
@@ -438,6 +496,7 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
             vTaskDelay(pdMS_TO_TICKS(20));
         } while (esp_timer_get_time() < deadline);
     }
+    free(exit);
     instance_free(instance);
     lookup_free(&entry);
     xSemaphoreGive(h->lock);
@@ -491,22 +550,52 @@ esp_err_t claw_app_service_stop(claw_app_service_handle_t h, const char *id,
     return err;
 }
 
+esp_err_t claw_app_service_status(claw_app_service_handle_t h, const char *job_id,
+                                  const claw_execution_context_t *context, char **out_json)
+{
+    if (!h || !job_id || !job_id[0] || !context || !out_json) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_json = NULL;
+    claw_lua_job_snapshot_t snapshot = {0};
+    esp_err_t err = claw_lua_runtime_get(h->runtime, job_id, context, &snapshot);
+    if (err != ESP_OK) {
+        return err;
+    }
+    char *copy = snapshot.json ? strdup(snapshot.json) : NULL;
+    claw_lua_runtime_snapshot_free(&snapshot);
+    if (!copy) {
+        return ESP_ERR_NO_MEM;
+    }
+    *out_json = copy;
+    return ESP_OK;
+}
+
 esp_err_t claw_app_service_start(claw_app_service_handle_t h, const char *id, const char *args_json,
                                  bool replace, const claw_execution_context_t *context, claw_lua_job_id_t out_id)
 {
-    return start(h, id, args_json, replace, context, out_id, NULL, false);
+    return start(h, id, args_json, replace, context, out_id, NULL, false, NULL);
+}
+
+esp_err_t claw_app_service_start_next(claw_app_service_handle_t h, const char *previous, const char *id,
+                                      const char *args_json, claw_lua_job_id_t out_id)
+{
+    if (!previous) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return start(h, id, args_json, false, &s_desktop_context, out_id, NULL, true, previous);
 }
 
 esp_err_t claw_app_service_open_from_launcher(claw_app_service_handle_t h, const char *id,
                                               const claw_execution_context_t *context, claw_lua_job_id_t out_id)
 {
-    return start(h, id, NULL, true, context, out_id, NULL, true);
+    return start(h, id, NULL, true, context, out_id, NULL, true, NULL);
 }
 
 esp_err_t app_voice_launch(claw_app_service_handle_t h, const char *id, app_voice_launch_t *voice,
                            claw_lua_job_id_t job)
 {
-    return start(h, id, NULL, false, voice->request->execution, job, voice, false);
+    return start(h, id, NULL, false, voice->request->execution, job, voice, false, NULL);
 }
 
 esp_err_t claw_app_service_publish(claw_app_service_handle_t h, const char *id)

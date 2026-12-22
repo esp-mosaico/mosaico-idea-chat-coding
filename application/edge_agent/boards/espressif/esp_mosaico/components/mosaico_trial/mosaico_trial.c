@@ -118,9 +118,12 @@ static esp_err_t post(const char *base, const char *path, const char *device, co
                        cJSON_AddStringToObject(payload, "signature", signature)));
     char *json = ok ? cJSON_PrintUnformatted(payload) : NULL;
     cJSON_Delete(payload);
+    payload = NULL;
     esp_err_t err = json ? request(url, json, body) : ESP_ERR_NO_MEM;
     cJSON_free(json);
+    json = NULL;
     free(url);
+    url = NULL;
     if (err == ESP_OK) {
         *reply = claw_json_parse_bounded(body->data, body->used, RESPONSE_LIMIT);
         if (!*reply) {
@@ -142,6 +145,7 @@ static esp_err_t sign_challenge(const char *id, const char *nonce, const char *d
     uint8_t digest[HMAC_BYTES];
     esp_err_t err = esp_hmac_calculate(DEVICE_KEY, message, strlen(message), digest);
     free(message);
+    message = NULL;
     if (err != ESP_OK) {
         return err;
     }
@@ -230,7 +234,10 @@ esp_err_t mosaico_trial_fetch(mosaico_trial_credentials_t *out)
         err = parse_credentials(base, reply, out);
     }
     cJSON_Delete(reply);
+    reply = NULL;
     cJSON_Delete(challenge);
+    challenge = NULL;
     free(body);
+    body = NULL;
     return err;
 }

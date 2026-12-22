@@ -1,0 +1,160 @@
+---
+title: 自动化规则与定时任务
+description: 使用 Event Router 规则、自定义事件发布与 Scheduler 定时调度实现本地与云边协同自动化。
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import { Code } from 'starlight-theme-nova/components';
+import LinkToSource from '@/components/LinkToSource.astro';
+import RouterRulesSchema from '@/assets/router_rules.schema.json?raw';
+
+ESP-Claw 通过 **Event Router** 处理所有入站消息、定时器触发、Wi‑Fi 状态变化与自定义事件：命中确定性规则可直接执行本地 Lua 脚本，无需唤醒大模型；其余消息则交给 Agent 处理并回传 IM。
+
+## 规则文件与默认行为
+
+规则保存在 DATA 的 `router_rules/router_rules.json`（有序 JSON 数组）。若文件缺失，系统启动时从只读恢复种子 <LinkToSource relativePath="application/edge_agent/fatfs_image/system/.recovery/router_rules/router_rules.json" /> 复制默认规则；若文件损坏，启动会将其移至 `router_rules.json.corrupt` 并恢复默认规则，而 `router --reload` 会拒绝加载并保留当前规则。
+
+默认规则完成三件事：消费 `/session` 命令（运行 `/system/router_scripts/im_session_command.lua`）、将普通 IM 消息送入 `agent_input`、以及将 Agent 完整输出（`source="agent"`, `event_type="out_message"`）通过 `im_send` 发回原聊天。
+
+```json
+{
+  "id": "agent_out_message",
+  "enabled": true,
+  "consume_on_match": true,
+  "match": { "source": "agent", "event_type": "out_message" },
+  "actions": [{ "type": "im_send", "input": { "message": "{{event.text}}" } }]
+}
+```
+
+## 编写匹配条件与动作
+
+### 规则字段与匹配规则
+
+- **必填字段**：`id` 与非空 `actions` 数组。
+- **可选字段**：`description`、`enabled`（默认 `true`）、`consume_on_match`（默认 `false`，为 `true` 时执行完本规则即停止向下匹配）、`ack`（仅诊断文本，不发送消息）、`vars`、`match`。
+- **匹配字段**：`event_type`、`event_key`、`source`、`channel`、`chat_id`、`content_type`、`text`、`text_match_rule`。省略或空字符串表示通配；message 事件的 `event_key` 为 `text`，其他事件取 `message_id` 或 `event_id`。
+- **文本匹配模式**：`text_match_rule` 默认为 `exact`；设为 `prefix` 时会跳过开头空白并要求前缀后为空白或结束，同时通过 `{{match.remainder}}` 暴露剩余文本（例如 `/session` 不会误匹配 `/sessionnew`）。
+
+### 支持的动作类型
+
+| 动作 `type` | 输入字段与行为 |
+| --- | --- |
+| `agent_input` | `{text, session_id?, request_id?}`；默认使用宿主上下文，以 Rust actor 接纳为完成 |
+| `im_send` | `{message, channel?, chat_id?, message_id?, event_type?, link_url?, link_label?}` |
+| `run_script` | `{path,args?,timeout_ms?}`；超时为正，至多 30 秒。动作可设顶层 `reply=true` |
+| `emit_event` | 类型化事件，必须包含 `source` 与 `event_type` |
+| `drop` | 无输入，立即丢弃并终止事件处理 |
+
+- 动作按顺序执行，任一动作失败会停止后续动作（除非显式设置 `"fail_open": true`）。
+- 模板可引用 `event.*`、`vars.*`、`rule.id`、`match.text`、`match.rule` 与 `match.remainder`：整值占位符（如 `"{{event.payload}}"`）保留 JSON 类型，拼接字符串仅接受标量。
+
+## 通过 Lua 管理规则与发布事件
+
+### 动态增删改查规则
+
+```lua
+local router = require("router")
+return router.list()
+```
+
+常用操作包括 `list`、`get`、`add`、`insert_before(rule, before_rule_id)`、`update`、`remove`、`reload`、`snapshot` / `replace`（基于 revision 的乐观并发替换）以及 `result(event_id)`。修改后立即持久化，无需重启。
+
+### 发布自定义事件
+
+```lua
+local receipt, err = require("event_publisher").publish({
+  source = "sensor",
+  event_type = "sample",
+  message_id = "temperature",
+  payload = { celsius = 23.5 },
+})
+if not receipt then return nil, err end
+return receipt -- { status = "accepted", event_id = ... }
+```
+
+- 除自定义事件外，Wi‑Fi 站点连上网络时系统会自动发布 `source="wifi", event_type="connected"`（载荷 `{ssid, ip}`），断开时发布一次 `event_type="disconnected"`（载荷 `{reason}`），`event_key` 均为 `sta`。
+- Agent 桥为工具回执和结果发布 `agent_stage`。载荷中的 `background=true` 表示工具仍在后台执行，收到 `background=false` 时再按 `ok` 判断执行是否成功。生命周期和用量事件使用 `agent_event`。可添加显式 Lua 规则处理它们。完整助手输出、错误和输入请求文本通过 `out_message` 发送，部分 token 保留在内部。
+
+`router` 提供 `list/get/add/insert_before/update/remove/reload/cancel/purge/last_result/result/reply_result`，以及 `snapshot/replace/stats`。规则支持 `agent_input`、`im_send`、`run_script`、`emit_event` 和 `drop`；Agent／IM 转发使用原生动作，有依赖的业务逻辑使用 Lua。
+
+## 等待脚本结果
+
+只需触发动作时用 `event_publisher.publish(event)`。调用方需要返回值时，在一个 `run_script` 动作上设置顶层 `reply = true`，然后调用 `request`。下例使用系统自带的设备状态脚本。只需保存一次规则。
+
+```lua
+return require("router").add {
+  id = "read_status",
+  match = {source = "diagnostics", event_type = "read", event_key = "status"},
+  actions = {{type = "run_script", reply = true, input = {
+    path = "/system/router_scripts/xiaozhi_device_status.lua",
+    args = "{{event.payload}}"
+  }}}
+}
+```
+
+```lua
+local result, err = require("event_publisher").request({
+  source = "diagnostics", event_type = "read", message_id = "status",
+  payload = {include_memory = true}
+}, {yield_time_ms = 3000, timeout_ms = 10000})
+if not result then return nil, err end
+return result
+```
+
+请求沿用 `event_id`。前台默认等待 3000 毫秒，`yield_time_ms=0` 会等到结束或期限到达。`timeout_ms` 默认 10000 毫秒，允许 1 至 120000 毫秒，同时受宿主和 Router 期限限制。在 Router 启动的脚本内发起请求会立即得到 `running`，同一会话的子请求可在当前动作结束后执行。
+
+| 返回结果 | 调用方的处理方式 |
+| --- | --- |
+| `nil, err` | 检查参数、容量和期限。`busy` 表示没有接纳。 |
+| `running` | 保留 `event_id`，稍后用 `router.reply_result(event_id)` 查询，或用 `router.cancel(event_id)` 取消。请勿重复提交。 |
+| `done` | 读取 `value`，较大的结果使用 `result_ref`。 |
+| `failed`、`timeout`、`cancelled` | 检查 `error`。大型业务错误也可能返回 `result_ref`。 |
+
+Router 在同一规则快照上检查可达动作。没有匹配、没有回复动作或多个动作可回复时，分别返回 `no_match`、`no_reply` 或 `duplicate_reply`，不会执行任何动作。所有动作结束后才交付结果。后续辅助动作失败时，已取得的脚本结果仍可读取，路由错误可通过 `router.result(event_id)` 查询。普通发布会忽略回复标记。
+
+`reply_result` 只允许原宿主身份、Agent 和会话读取。未结束返回 `pending`，未知、越权、过期或淘汰返回 `not_found`。默认保留 8 条请求记录，共用 32 KiB，完成后最多保留 300 秒。单个脚本结果默认内联上限为 4 KiB，另受 Lua 配置限制。`router.stats()` 的 `reply_count` 和 `reply_bytes` 报告占用量。重启会清空记录。
+
+小智取走查询命令的应答后，Router 会在回调和等待读取结束时释放这条应答。路由回执仍按自己的保留规则回收。
+
+## 小智工具路由
+
+小智通过 `agent` 工具的 `ask` 操作 将复杂任务的完整目标发给本机 Claw。IM Gateway 把请求作为 `source="xiaozhi"`、`event_type="message"`、`event_key="text"` 的消息交给 Event Router。默认规则 `im_any_message_agent` 通过 `agent_input` 提交任务，`agent_out_message` 通过 `im_send` 将结果送回原语音会话。
+
+小智提供 `agent` 和 `apps` 两个工具。`agent` 的每次调用都需要指定 `action`。例如，使用 `{"action":"get_result","task_id":12}` 查询编号为 12 的任务。下列操作都有默认处理程序。自定义规则匹配 `source="xiaozhi"`、`event_type="tool"` 和表中的 `event_key`。
+
+| MCP 工具和操作 | Router 的 `event_key` | `event.payload` |
+| --- | --- | --- |
+| `agent` 的 `get_result` | `get_agent_result` | 可选 `task_id`，省略时查询最近的任务 |
+| `agent` 的 `cancel_task` | `cancel_agent_task` | 必填 `task_id` |
+| `agent` 的 `list_sessions`、`create_session`、`select_session` | `agent_sessions` | `action` 依次为 `list`、`create`、`select`，其余参数不变 |
+| `apps` 的所有操作 | `apps` | 原始参数，包含 `action` |
+
+已配置 `desktop_apps` 自定义规则的设备，升级前请将应用规则的 `event_key` 改为 `apps`，并将脚本中的 `open` 和 `close` 操作改为 `start` 和 `stop`。旧键无法拦截新请求。
+
+在网页规则编辑器中为一个运行脚本动作开启“将脚本结果返回给请求方”即可接管工具调用。仅在确实需要替换工具时开启。普通辅助动作会先执行，若仍允许继续匹配且没有显式回复动作，Router 执行原工具。语音端仅接收可内联的结果。详见[等待脚本结果](#等待脚本结果)。
+
+## 定时任务调度（Scheduler）
+
+`require("scheduler")` 管理持久化的定时任务（保存在 DATA `scheduler/schedules.json`，检查点保存在 NVS），到期后向 Event Router 发布 `source="scheduler"` 事件：
+
+```lua
+return require("scheduler").add({
+  id = "heartbeat",
+  kind = "interval",
+  interval_ms = 60000,
+  event_type = "schedule",
+  text = "Check sensors",
+  max_runs = 10,
+})
+```
+
+- **支持三种调度类型**：`once`（单次时间戳）、`interval`（固定毫秒间隔）与五字段 `cron`（支持列表 `0,30`、步长 `*/15`、范围 `9-17/2`、英文缩写 `mon-fri` 及 `@daily`/`@hourly` 等宏，按设备本地时区计算）。
+- 错过的 tick 在重启后不会自动补跑；不确定结果的任务记为错误，需显式手动 `trigger` 或更新。
+
+<Aside type="tip">
+  调试规则时可在串口使用 `router --rules`、`router --last`、`router --emit-message` 与 `router --emit-trigger`，详见 [Console CLI](@lang/reference/console-cli)。底层容量限制与安全隔离请看 [事件总线与路由引擎](@lang/develop/architecture/event-router)。
+</Aside>
+
+## Router Rules JSON Schema
+
+<Code code={RouterRulesSchema} lang="json" />

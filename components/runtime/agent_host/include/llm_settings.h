@@ -28,6 +28,30 @@ typedef struct {
  */
 extern const settings_schema_t llm_settings_schema;
 
+#define CLAW_LLM_TRIAL_DEVICE_NAME "llm_trial"
+
+/**
+ * @brief Callbacks supplied by runtime to a device-authenticated LLM provider
+ */
+typedef struct {
+    void *ctx;
+    bool (*online)(void *ctx);
+    esp_err_t (*publish)(void *ctx, const llm_settings_t *settings, const claw_agent_api_config_t *api);
+} claw_llm_trial_callbacks_t;
+
+/**
+ * @brief Board-provided device-authenticated LLM provider handle
+ *
+ * Exposed through esp_board_manager as a custom device named CLAW_LLM_TRIAL_DEVICE_NAME.
+ */
+typedef struct {
+    esp_err_t (*enable)(void *ctx, const claw_llm_trial_callbacks_t *callbacks,
+                        const llm_settings_t *settings, bool at_boot);
+    void (*pause)(void *ctx);
+    esp_err_t (*stop)(void *ctx, uint32_t timeout_ms);
+    void *ctx;
+} claw_llm_trial_provider_t;
+
 /**
  * @brief Check whether device authentication supplies the endpoint and credentials
  *

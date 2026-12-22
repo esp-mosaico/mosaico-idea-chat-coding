@@ -13,6 +13,7 @@ pub type ToolCompletionFuture =
 pub type DetachedToolFuture<'a> =
     Pin<Box<dyn Future<Output = ToolResult<DetachedTool>> + Send + 'a>>;
 pub type ToolResult<T> = Result<T, ToolInvokeError>;
+pub(crate) type DeliveryAck = Box<dyn FnOnce() + Send + 'static>;
 
 /// A tool may finish during its foreground wait or return a receipt and
 /// transfer its single remaining completion to the owning Agent.
@@ -21,6 +22,7 @@ pub enum DetachedTool {
     Running {
         accepted: ToolOutput,
         completion: ToolCompletionFuture,
+        on_delivered: Option<DeliveryAck>,
     },
 }
 
@@ -29,7 +31,19 @@ impl DetachedTool {
         Self::Running {
             accepted,
             completion,
+            on_delivered: None,
         }
+    }
+
+    /// Register a callback for delivery of a background result into context.
+    pub fn with_on_delivered(mut self, on_delivered: impl FnOnce() + Send + 'static) -> Self {
+        if let Self::Running {
+            on_delivered: ack, ..
+        } = &mut self
+        {
+            *ack = Some(Box::new(on_delivered));
+        }
+        self
     }
 }
 

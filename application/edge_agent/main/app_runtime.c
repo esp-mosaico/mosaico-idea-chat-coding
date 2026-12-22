@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "app_runtime.h"
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+#include "app_education.h"
+#include "mosaico_edu.h"
+#endif
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -22,6 +26,8 @@
 #include "claw_mcp_service.h"
 #include "claw_paths.h"
 #include "claw_time_sync_service.h"
+#include "esp_board_manager.h"
+#include "esp_board_manager_includes.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "feishu_settings.h"
@@ -39,9 +45,6 @@
 #include "time_sync_settings.h"
 #include "wechat_settings.h"
 #include "xiaozhi_settings.h"
-#if CONFIG_LLM_TRIAL_ENABLE
-#include "app_trial.h"
-#endif
 #if CONFIG_APP_XIAOZHI
 #include "claw_xiaozhi_service.h"
 #endif
@@ -116,7 +119,7 @@ struct app_runtime_t {
     app_pkg_handle_t pkg;
     app_lua_modules_handle_t modules;
 #if CONFIG_LLM_TRIAL_ENABLE
-    app_trial_handle_t trial;
+    const claw_llm_trial_provider_t *trial;
 #endif
     app_cli_handle_t cli;
     http_server_runtime_t http; // Filled before admission opens
@@ -222,7 +225,12 @@ static esp_err_t create_lua_runtime(app_runtime_handle_t rt)
     config.command_module = APP_LUA_COMMAND_MODULE;
     config.hw_registry = rt->hardware;
     ESP_RETURN_ON_ERROR(claw_lua_runtime_create(&config, &rt->lua), TAG, "Create Lua runtime");
-    const claw_app_service_config_t apps = {.runtime = rt->lua};
+    const claw_app_service_config_t apps = {
+        .runtime = rt->lua,
+#if CONFIG_ESP_BOARD_ESP_MOSAICO
+        .hub_id = MOSAICO_EDU_HUB, .on_exit = app_education_exit, .exit_ctx = rt,
+#endif
+    };
     return claw_app_service_create(&apps, &rt->apps);
 }
 
@@ -393,13 +401,32 @@ static bool trial_online(void *ctx)
     return wifi_manager_wait_connected(rt->core.wifi, 0) == ESP_OK;
 }
 
+static const claw_llm_trial_provider_t *find_trial_provider(void)
+{
+    if (!esp_board_manager_check_name(CLAW_LLM_TRIAL_DEVICE_NAME)) {
+        return NULL;
+    }
+    claw_llm_trial_provider_t *provider = NULL;
+    esp_err_t err = esp_board_device_get_handle(CLAW_LLM_TRIAL_DEVICE_NAME, (void **)&provider);
+    if (err != ESP_OK || !provider || !provider->enable) {
+        ESP_LOGW(TAG, "Trial LLM provider unavailable (%s)", esp_err_to_name(err));
+        return NULL;
+    }
+    return provider;
+}
+
 static esp_err_t enable_trial(app_runtime_handle_t rt, const llm_settings_t *llm, bool at_boot)
 {
     if (!rt->trial) {
-        const app_trial_config_t config = {.ctx = rt, .online = trial_online, .publish = publish_llm};
-        ESP_RETURN_ON_ERROR(app_trial_create(&config, &rt->trial), TAG, "Create Trial provider");
+        rt->trial = find_trial_provider();
+        if (!rt->trial) {
+            return ESP_ERR_NOT_SUPPORTED;
+        }
     }
-    return app_trial_enable(rt->trial, llm, at_boot);
+    const claw_llm_trial_callbacks_t callbacks = {
+        .ctx = rt, .online = trial_online, .publish = publish_llm
+    };
+    return rt->trial->enable(rt->trial->ctx, &callbacks, llm, at_boot);
 }
 #endif
 
@@ -674,8 +701,8 @@ static esp_err_t drain(void *ctx, int64_t deadline)
     ESP_RETURN_ON_ERROR(app_config_set_runtime_ready(rt->settings, false), TAG, "Close live settings");
 #define REMAINING() claw_lifecycle_remaining_ms(deadline)
 #if CONFIG_LLM_TRIAL_ENABLE
-    if (rt->trial) {
-        ESP_RETURN_ON_ERROR(app_trial_delete(rt->trial, REMAINING()), TAG, "Drain Trial provider");
+    if (rt->trial && rt->trial->stop) {
+        ESP_RETURN_ON_ERROR(rt->trial->stop(rt->trial->ctx, REMAINING()), TAG, "Drain Trial provider");
         rt->trial = NULL;
     }
 #endif
@@ -816,8 +843,8 @@ static esp_err_t configure_llm(app_runtime_handle_t rt, const llm_settings_t *ll
     if (llm_settings_is_trial(llm)) {
         return enable_trial(rt, llm, false);
     }
-    if (rt->trial) {
-        app_trial_pause(rt->trial);
+    if (rt->trial && rt->trial->pause) {
+        rt->trial->pause(rt->trial->ctx);
     }
 #endif
     claw_agent_api_config_t api;

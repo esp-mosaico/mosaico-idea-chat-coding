@@ -1,57 +1,108 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
-"""Board-local pinned tools. Setup never touches a device; writes remain explicit."""
+"""Board-local Iris tools and release build wrapper. Standard builds use idf.py directly."""
 from pathlib import Path
+import argparse
 import json
+import os
+import shutil
 import subprocess
 import sys
 
 BOARD = Path(__file__).resolve().parent
+APP_DIR = BOARD.parents[2]
+DEFAULT_BUILD_DIR = APP_DIR / 'build_mosaico'
+BMGR_DEFAULTS = APP_DIR / 'components/gen_bmgr_codes/board_manager.defaults'
+TARGET = 'esp32s31'
+BOARD_NAME = 'esp_mosaico'
 UTILS = BOARD / '.deps/esp-mosaico-utils'
-BSP = BOARD / '.deps/esp-mosaico-bsp'
 HOST_PYTHON = BOARD / '.deps/host-env/bin/python'
 LOCK = json.loads((BOARD / 'utils.lock.json').read_text())
 
 
-def checkout_revision(path):
-    if not (path / '.git').exists():
+def check_utils():
+    if not (UTILS / '.git').exists():
         raise SystemExit("Run this board's mosaico.py setup first")
-    return subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'], text=True).strip()
-
-
-def check_checkout(path, spec):
-    if checkout_revision(path) != spec['commit']:
-        raise SystemExit(f"{path.name} revision mismatch; expected {spec['commit']}")
-
-
-def setup_checkout(path, spec):
-    git = ['git', '-C', str(path)]
-    commit = spec['commit']
-    if path.exists():
-        if checkout_revision(path) == commit:
-            return
-        if subprocess.check_output([*git, 'status', '--porcelain'], text=True).strip():
-            raise SystemExit(f"{path.name} has local changes; save them before running setup")
-    else:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(['git', 'clone', spec['url'], str(path)], check=True)
-    if subprocess.run([*git, 'cat-file', '-e', f'{commit}^{{commit}}'],
-                      stderr=subprocess.DEVNULL).returncode != 0:
-        subprocess.run([*git, 'fetch', '--no-tags', spec['url'], commit], check=True)
-    subprocess.run([*git, 'checkout', '--detach', commit], check=True)
-    check_checkout(path, spec)
+    revision = subprocess.check_output(['git', '-C', str(UTILS), 'rev-parse', 'HEAD'], text=True).strip()
+    if revision != LOCK['commit']:
+        raise SystemExit('Utils revision mismatch; expected ' + LOCK['commit'])
 
 
 def setup():
-    setup_checkout(UTILS, LOCK)
-    setup_checkout(BSP, LOCK['bsp'])
+    if not UTILS.exists():
+        UTILS.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['git', 'clone', '--no-checkout', LOCK['url'], str(UTILS)], check=True)
+        subprocess.run(['git', '-C', str(UTILS), 'checkout', '--detach', LOCK['commit']], check=True)
+    check_utils()
     if not HOST_PYTHON.exists():
         subprocess.run([sys.executable, '-m', 'venv', str(HOST_PYTHON.parent.parent)], check=True)
     subprocess.run([str(HOST_PYTHON), '-m', 'pip', 'install', '-r',
-                    str(UTILS / 'ESP-Iris/components/esp_iris/tools/requirements.txt'),
-                    'littlefs-python==0.15.0'], check=True)
+                    str(UTILS / 'ESP-Iris/components/esp_iris/tools/requirements.txt')], check=True)
     print('Mosaico dependencies ready; no device was accessed')
+
+
+def ensure_setup():
+    if (UTILS / '.git').exists() and HOST_PYTHON.exists():
+        check_utils()
+        return
+    setup()
+
+
+def board_selected():
+    if not BMGR_DEFAULTS.exists():
+        return False
+    return f'CONFIG_ESP_BOARD_NAME="{BOARD_NAME}"' in BMGR_DEFAULTS.read_text()
+
+
+def build(argv):
+    parser = argparse.ArgumentParser(prog='mosaico.py build')
+    parser.add_argument('--build-dir', default=str(DEFAULT_BUILD_DIR),
+                        help='Isolated CMake build directory (default: application/edge_agent/build_mosaico)')
+    parser.add_argument('--bundle', choices=('update', 'install', 'all'), default=None,
+                        help='Also build Iris update/install .irisfw bundles')
+    parser.add_argument('--bmgr', action='store_true',
+                        help='Regenerate Board Manager files even if esp_mosaico is already selected')
+    parser.add_argument('--reconfigure', action='store_true',
+                        help='Force idf.py reconfigure before building')
+    args = parser.parse_args(argv)
+
+    if not shutil.which('idf.py') or not os.environ.get('IDF_PATH'):
+        raise SystemExit('Source ESP-IDF export.sh before running mosaico.py build')
+
+    ensure_setup()
+
+    env = os.environ.copy()
+    # Allow managed component extensions (esp_board_manager / esp_iris) during Iris builds.
+    env['IDF_EXTENSION_ALLOW_UNTRUSTED'] = '1'
+
+    ran_bmgr = False
+    if args.bmgr or not board_selected():
+        subprocess.run(['idf.py', 'bmgr', '-c', './boards', '-b', BOARD_NAME],
+                       cwd=APP_DIR, env=env, check=True)
+        ran_bmgr = True
+
+    build_dir = Path(args.build_dir).resolve()
+    sdkconfig = build_dir / 'sdkconfig'
+    idf_base = [
+        'idf.py',
+        '-B', str(build_dir),
+        '-DMOSAICO_IRIS=1',
+        f'-DIDF_TARGET={TARGET}',
+        f'-DSDKCONFIG={sdkconfig}',
+    ]
+
+    # Force reconfigure when switching boards over an existing build_dir so managed dependencies refresh.
+    if args.reconfigure or (ran_bmgr and sdkconfig.exists()):
+        subprocess.run([*idf_base, 'reconfigure'], cwd=APP_DIR, env=env, check=True)
+
+    targets = ['build']
+    if args.bundle in ('update', 'all'):
+        targets.append('system-update-bundle')
+    if args.bundle in ('install', 'all'):
+        targets.append('mosaico-install-bundle')
+
+    subprocess.run([*idf_base, *targets], cwd=APP_DIR, env=env, check=True)
 
 
 def main():
@@ -59,7 +110,10 @@ def main():
     if args == ['setup']:
         setup()
         return 0
-    check_checkout(UTILS, LOCK)
+    if args and args[0] == 'build':
+        build(args[1:])
+        return 0
+    check_utils()
     if not HOST_PYTHON.exists():
         raise SystemExit("Run this board's mosaico.py setup to prepare host dependencies")
     # Workspace is selected explicitly, so calling from another cwd cannot

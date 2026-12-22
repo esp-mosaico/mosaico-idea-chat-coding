@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "edu_ir_env",
+  "display_name": "环境与红外",
+  "entry": "scripts/main.lua",
+  "visible": false,
+  "allow_voice": false,
+  "order": 21
+}

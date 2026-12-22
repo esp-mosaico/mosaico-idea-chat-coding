@@ -81,7 +81,8 @@ Rules:
 - Hardware examples must include cleanup logic and release opened resources.
 - Report failure instead of printing and returning normally: raise with `error()` or `assert()`, or return `nil, err` where the README asks to pass structured errors back.
 - When the module's test app can provide what an example needs, the test app embeds and runs it.
-- Scripts that only validate the module belong in its test app. Board bring-up, measurement and jumper loopback scripts may stay here; their header comment states the board or wiring.
+- Strictly separate examples from tests: `examples/` is exclusively for LLM-readable usage references. All unit tests, contract tests, smoke tests, regression suites, benchmarks, hardware bring-up checks, and jumper/optical loopback scripts MUST live under `test_apps/<name>_test/main/lua/`, even if they require specific hardware or manual execution.
+- Never name an example `test_*`, `*_test.lua`, `*_smoke.lua`, `*_loopback.lua`, or `*_benchmark.lua`, and never put test-runner boilerplate (`assert_true`, `rejects()`, `SKIP`/`PASS` banners, or assertions on internal error text/cache hit ratios) inside `examples/`.
 
 ## test_apps Directory
 
@@ -122,7 +123,7 @@ Rules:
 - C-backed modules export one `claw_lua_module_desc_t` from their header. Stateless modules use `CLAW_LUA_MODULE_DEFINE`; modules needing a service handle document the context the application must pass when adding the descriptor.
 - Blocking waits and sleeps on the Lua job task must use `claw_lua_wait.h` (`claw_lua_sleep_ms`/`claw_lua_sleep_until`, `claw_lua_wait_one`/`claw_lua_wait_any`, `claw_lua_event_queue`) instead of raw `vTaskDelay`/`xQueueReceive`/`xSemaphoreTake` polling loops. Modules that feed an event queue from hardware ISRs or background tasks must quiesce the producer before deleting the queue (for example by attaching a LIFO `claw_lua_guard_t` after queue creation).
 - C code must avoid dangling pointers and must clearly define resource ownership.
-- Before a critical operation such as a restart, storage format, or app removal, validate arguments and read-only restrictions. Push a table of the actual operation parameters without credentials, call `claw_lua_runtime_require_approval(L, "module.function")`, and return any nonzero result immediately.
+- Before a critical operation (`system.restart` or `storage.format_data`), validate arguments and read-only restrictions. Push a table of the actual operation parameters without credentials, call `claw_lua_runtime_require_approval(L, "module.function")`, and return any nonzero result immediately.
 - Hold no locks or service leases while waiting. Recheck mutable preconditions before performing the approved operation once. Extend existing tests to verify the displayed arguments, single execution, and absence of side effects on denial, cancellation, or timeout. See the [runtime approval policy](../../components/runtime/claw_lua_runtime/README.md#critical-operations).
 - Critical error paths should have concise log entries.
 - Developer documentation for native services, their C API and build configuration lives in `src/native.md` (or `src/native_<part>.md` for several services). It is not synced into the firmware.

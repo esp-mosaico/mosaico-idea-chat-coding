@@ -4,12 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <stdint.h>
+#include <stdatomic.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
 #include "cJSON.h"
+#include "app_voice_internal.h"
 #include "claw_app_service.h"
 #include "claw_lua_value.h"
 #include "claw_paths.h"
@@ -29,6 +33,7 @@
 #define APP_TEST_EXAMPLE_APP     "hello_app"
 #define APP_TEST_EXAMPLE_FILE    "app_project_example.lua"
 #define APP_TEST_SYSTEM_APP      "system_test"
+#define APP_TEST_MANAGER_APP     "package_manager_test"
 #define APP_TEST_REMOVE_SCRIPT(id) "local ok, err = require('app').remove('" id "'); return ok and 'removed' or err.code"
 
 // Symbols come from target_add_binary_data() in main/CMakeLists.txt.
@@ -103,6 +108,15 @@ static void install_fixture(const char *dir, const char *app_id)
     }, &result));
 }
 
+static atomic_int s_flow_result;
+
+static void flow_exit(const char *job, bool hub, claw_lua_job_status_t status, const char *json, void *ctx)
+{
+    bool valid = ctx == &s_fixture && job && status == CLAW_LUA_JOB_DONE && json &&
+                 strstr(json, hub ? "left" : "returned");
+    atomic_store(&s_flow_result, valid ? (hub ? 1 : 2) : -1);
+}
+
 void claw_test_case_setup(void)
 {
     const char *root = claw_test_runner_root();
@@ -128,7 +142,7 @@ void claw_test_case_setup(void)
     TEST_ASSERT_EQUAL(ESP_OK, app_registry_add_directory(s_fixture.apps_root));
     TEST_ASSERT_EQUAL(ESP_OK, app_registry_reload());
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_create(&(claw_app_service_config_t) {
-        .runtime = s_fixture.runtime
+        .runtime = s_fixture.runtime, .hub_id = "test_hub", .on_exit = flow_exit, .exit_ctx = &s_fixture
     }, &s_fixture.apps));
     TEST_ASSERT_EQUAL(ESP_OK, lua_module_runtime_register(s_fixture.runtime));
     TEST_ASSERT_EQUAL(ESP_OK, lua_module_thread_register(s_fixture.runtime));
@@ -250,6 +264,8 @@ TEST_CASE("app commands are bounded per instance and settle when it ends", "[app
     TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_has_active(s_fixture.runtime, &other, NULL, NULL, &active));
     TEST_ASSERT_FALSE(active);
     TEST_ASSERT_EQUAL(CLAW_LUA_ERR_BUSY, claw_app_service_remove(s_fixture.apps, APP_TEST_UI_APP, NULL));
+    const claw_lua_request_t remove_busy = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_UI_APP)};
+    assert_job_value(&remove_busy, &s_agent, "busy");
     TEST_ASSERT_EQUAL(CLAW_LUA_ERR_BUSY, claw_app_service_start(s_fixture.apps, APP_TEST_UI_APP, NULL, false, &s_launch,
                                                                 second));
     TEST_ASSERT_EQUAL(CLAW_LUA_ERR_BUSY, claw_app_service_start(s_fixture.apps, APP_TEST_UI_APP, NULL, true, &other, second));
@@ -274,12 +290,7 @@ TEST_CASE("app commands are bounded per instance and settle when it ends", "[app
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_remove(s_fixture.apps, APP_TEST_PEER_APP, NULL));
 }
 
-static esp_err_t approve_remove(const char *api, const char *args, void *ctx)
-{
-    return api && !strcmp(api, "app.remove") && args && !strcmp(args, "{\"app_id\":\"" APP_TEST_PEER_APP "\"}") ? ESP_OK : ESP_FAIL;
-}
-
-TEST_CASE("agent removal asks for approval only when the App can be removed", "[app][approval]")
+TEST_CASE("Agent removes stopped DATA Apps without approval and leaves SYSTEM Apps intact", "[app][package]")
 {
     char system_root[APP_TEST_PATH_BYTES], system_app[APP_TEST_PATH_BYTES];
     make_dir(claw_test_runner_root(), "system_apps");
@@ -301,9 +312,8 @@ TEST_CASE("agent removal asks for approval only when the App can be removed", "[
     claw_lua_request_t request = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_SYSTEM_APP)};
     assert_job_value(&request, &s_agent, "readonly_app");
     request.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_PEER_APP);
-    assert_job_value(&request, &s_agent, "approval_unavailable");
-    request.on_approval = approve_remove;
     assert_job_value(&request, &s_agent, "removed");
+    assert_job_value(&request, &s_agent, "app_not_found");
 }
 
 TEST_CASE("app_project_example template publishes as a valid package", "[app][example]")
@@ -401,4 +411,218 @@ TEST_CASE("agent can start, switch and stop desktop Apps cleanly", "[app][deskto
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_stop(s_fixture.apps, APP_TEST_UI_APP, &mcp, stopped_id, sizeof(stopped_id)));
     TEST_ASSERT_EQUAL_STRING(APP_TEST_UI_APP, stopped_id);
     assert_job_status_for(mcp_job, &mcp, CLAW_LUA_JOB_STOPPED);
+
+    // Agent can inspect failed desktop App jobs with app.status(job_id); running Apps and MCP scripts get denied.
+    const char *fail_app = "fail_status_test";
+    char fail_dir[APP_TEST_PATH_BYTES];
+    make_dir(s_fixture.apps_root, fail_app);
+    join_path(fail_dir, s_fixture.apps_root, fail_app);
+    static const char fail_manifest[] = "{\"schema_version\":1,\"id\":\"fail_status_test\",\"display_name\":\"Fail Test\",\"entry\":\"main.lua\"}";
+    static const char fail_entry[] = "error('boom_status_err')";
+    write_file(fail_dir, &(app_test_file_t) {
+        "launcher.json", (const uint8_t *)fail_manifest, (const uint8_t *)fail_manifest + strlen(fail_manifest)
+    });
+    write_file(fail_dir, &(app_test_file_t) {
+        "main.lua", (const uint8_t *)fail_entry, (const uint8_t *)fail_entry + strlen(fail_entry)
+    });
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_publish(s_fixture.apps, fail_app));
+
+    claw_lua_request_t agent_status_check = {
+        .code = "local app = require('app')\n"
+        "local s = assert(app.start('fail_status_test'))\n"
+        "local st\n"
+        "for _ = 1, 50 do\n"
+        "    st = assert(app.status(s.job_id))\n"
+        "    if st.status ~= 'queued' and st.status ~= 'running' then break end\n"
+        "    require('thread').ipc.wait({'cancel'}, 20)\n"
+        "end\n"
+        "assert(st.status == 'failed' and st.error and type(st.error.message) == 'string' and st.error.message:find('boom_status_err', 1, true))\n"
+        "local ok, err = app.status('missing_job')\n"
+        "assert(not ok and err.code == 'not_found')\n"
+        "return 'ok'",
+    };
+    assert_job_value(&agent_status_check, &s_agent, "\"ok\"");
+
+    claw_lua_request_t mcp_status_denied = {
+        .code = "local ok, err = require('app').status('any_job'); return ok and 'ok' or err.code",
+    };
+    assert_job_value(&mcp_status_denied, &mcp, "\"denied\"");
+
+    const char *denied_app = "status_denied_test";
+    char denied_dir[APP_TEST_PATH_BYTES];
+    make_dir(s_fixture.apps_root, denied_app);
+    join_path(denied_dir, s_fixture.apps_root, denied_app);
+    static const char denied_manifest[] = "{\"schema_version\":1,\"id\":\"status_denied_test\",\"display_name\":\"Denied Test\",\"entry\":\"main.lua\"}";
+    static const char denied_entry[] = "local ok, err = require('app').status('any_job'); assert(not ok and err.code == 'denied'); return 'denied_ok'";
+    write_file(denied_dir, &(app_test_file_t) {
+        "launcher.json", (const uint8_t *)denied_manifest, (const uint8_t *)denied_manifest + strlen(denied_manifest)
+    });
+    write_file(denied_dir, &(app_test_file_t) {
+        "main.lua", (const uint8_t *)denied_entry, (const uint8_t *)denied_entry + strlen(denied_entry)
+    });
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_publish(s_fixture.apps, denied_app));
+    claw_lua_job_id_t denied_job;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start(s_fixture.apps, denied_app, NULL, true, desktop, denied_job));
+    assert_job_status_for(denied_job, desktop, CLAW_LUA_JOB_DONE);
+
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_remove(s_fixture.apps, fail_app, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_remove(s_fixture.apps, denied_app, NULL));
+}
+
+static void stage_flow_app(const char *root, const char *id, bool visible, const char *entry)
+{
+    char dir[APP_TEST_PATH_BYTES], manifest[APP_TEST_PATH_BYTES];
+    make_dir(root, id);
+    join_path(dir, root, id);
+    snprintf(manifest, sizeof(manifest),
+             "{\"schema_version\":1,\"id\":\"%s\",\"display_name\":\"Flow\",\"entry\":\"main.lua\",\"visible\":%s}",
+             id, visible ? "true" : "false");
+    write_file(dir, &(app_test_file_t) {
+        "launcher.json", (const uint8_t *)manifest, (const uint8_t *)manifest + strlen(manifest)
+    });
+    write_file(dir, &(app_test_file_t) {
+        "main.lua", (const uint8_t *)entry, (const uint8_t *)entry + strlen(entry)
+    });
+}
+
+TEST_CASE("background jobs, Router scripts and Apps can remove stopped DATA Apps", "[app][package]")
+{
+    claw_execution_context_t background = s_agent;
+    background.approval_policy = CLAW_APPROVAL_DENY;
+    const claw_lua_request_t remove_ui = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_UI_APP)};
+    assert_job_value(&remove_ui, &background, "removed");
+    assert_job_value(&remove_ui, &background, "app_not_found");
+
+    stage_flow_app(s_fixture.apps_root, APP_TEST_MANAGER_APP, false,
+                   "local app = require('app'); local r = assert(app.remove('" APP_TEST_PEER_APP "')); "
+                   "assert(r.app_id == '" APP_TEST_PEER_APP "'); return true");
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_publish(s_fixture.apps, APP_TEST_MANAGER_APP));
+    claw_lua_job_id_t job;
+    const claw_execution_context_t *desktop = claw_app_service_desktop_context();
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(s_fixture.apps, APP_TEST_MANAGER_APP, desktop, job));
+    assert_job_status_for(job, desktop, CLAW_LUA_JOB_DONE);
+
+    const claw_lua_request_t remove_caller = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_MANAGER_APP)};
+    assert_job_value(&remove_caller, &s_native, "removed");
+    assert_job_value(&remove_caller, &s_native, "app_not_found");
+}
+
+static void wait_flow(const char *job, int expected)
+{
+    assert_job_status_for(job, claw_app_service_desktop_context(), CLAW_LUA_JOB_DONE);
+    for (int i = 0; i < 50 && !atomic_load(&s_flow_result); ++i) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    TEST_ASSERT_EQUAL(expected, atomic_exchange(&s_flow_result, 0));
+}
+
+static void stage_builtin_flow(void)
+{
+    char system_root[APP_TEST_PATH_BYTES];
+    make_dir(claw_test_runner_root(), "system_apps");
+    join_path(system_root, claw_test_runner_root(), "system_apps");
+    stage_flow_app(system_root, "test_hub", true, "return {slot='left',generation=7}");
+    stage_flow_app(system_root, "test_child", false, "assert(args.slot=='left'); local ok,err=require('app').start('test_hub'); "
+                     "assert(not ok and err.code=='denied'); return 'returned'");
+    TEST_ASSERT_EQUAL(ESP_OK, app_registry_add_directory(system_root));
+    TEST_ASSERT_EQUAL(ESP_OK, app_registry_reload());
+}
+
+static bool voice_cancelled(void *ctx)
+{
+    (void)ctx;
+    return false;
+}
+
+static cJSON *voice_request(const char *arguments, esp_err_t expected)
+{
+    const claw_execution_context_t caller = {.source = CLAW_EXECUTION_MCP, .principal = "xiaozhi", .session_id = 7};
+    const claw_app_voice_request_t request = {
+        .execution = &caller, .arguments = arguments, .stop_requested = voice_cancelled,
+    };
+    claw_result_handle_t result = NULL;
+    esp_err_t err = app_voice_execute(s_fixture.apps, &request, &result);
+    cJSON *reply = result ? cJSON_Parse(claw_result_data(result)) : NULL;
+    claw_result_release(result);
+    TEST_ASSERT_EQUAL(expected, err);
+    TEST_ASSERT_NOT_NULL(reply);
+    return reply;
+}
+
+static void voice_start_hub(claw_lua_job_id_t job)
+{
+    cJSON *reply = voice_request("{\"action\":\"start\",\"app_id\":\"test_hub\"}", ESP_OK);
+    const char *hub = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(reply, "job_id"));
+    TEST_ASSERT_NOT_NULL(hub);
+    TEST_ASSERT_TRUE(strlcpy(job, hub, CLAW_LUA_JOB_ID_SIZE) < CLAW_LUA_JOB_ID_SIZE);
+    cJSON_Delete(reply);
+}
+
+TEST_CASE("voice can open the built-in hub without direct access to its child", "[app][voice]")
+{
+    atomic_store(&s_flow_result, 0);
+    stage_builtin_flow();
+    cJSON *list = voice_request("{\"action\":\"list\"}", ESP_OK);
+    cJSON *item;
+    bool found_hub = false;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(list, "apps")) {
+        const char *id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "app_id"));
+        TEST_ASSERT_NOT_NULL(id);
+        TEST_ASSERT_NOT_EQUAL(0, strcmp(id, "test_child"));
+        found_hub |= !strcmp(id, "test_hub");
+    }
+    cJSON_Delete(list);
+    TEST_ASSERT_TRUE(found_hub);
+    cJSON_Delete(voice_request("{\"action\":\"start\",\"app_id\":\"test_child\"}", ESP_ERR_NOT_FOUND));
+
+    claw_lua_job_id_t hub, child, next;
+    voice_start_hub(hub);
+    wait_flow(hub, 1);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start_next(s_fixture.apps, hub, "test_child", "{\"slot\":\"left\"}", child));
+    wait_flow(child, 2);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start_next(s_fixture.apps, child, "test_hub", NULL, next));
+    wait_flow(next, 1);
+}
+
+TEST_CASE("only the current desktop flow can hand off to a foreground successor", "[app][desktop]")
+{
+    const claw_execution_context_t *desktop = claw_app_service_desktop_context();
+    claw_app_service_handle_t apps = s_fixture.apps;
+    claw_lua_job_id_t hub, child, next;
+    atomic_store(&s_flow_result, 0);
+    stage_flow_app(s_fixture.apps_root, "test_other", true, "return true");
+    stage_builtin_flow();
+
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(apps, "test_hub", desktop, hub));
+    wait_flow(hub, 1);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(apps, hub, APP_TEST_PEER_APP, NULL, child));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(apps, hub, "test_other", NULL, child));
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_app_service_start_next(apps, hub, "missing", NULL, child));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start_next(apps, hub, "test_child", "{\"slot\":\"left\"}", child));
+    wait_flow(child, 2);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(apps, hub, "test_hub", NULL, next));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start_next(apps, child, "test_hub", NULL, hub));
+    wait_flow(hub, 1);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(apps, "test_other", desktop, next));
+    assert_job_status_for(next, desktop, CLAW_LUA_JOB_DONE);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(apps, hub, "test_child", NULL, child));
+    TEST_ASSERT_EQUAL(0, atomic_load(&s_flow_result));
+}
+
+TEST_CASE("a writable package with the hub id cannot hand off from desktop or voice", "[app][desktop][voice]")
+{
+    const claw_execution_context_t *desktop = claw_app_service_desktop_context();
+    claw_lua_job_id_t job, next;
+    atomic_store(&s_flow_result, 0);
+    stage_flow_app(s_fixture.apps_root, "test_hub", true, "return {slot='left',generation=7}");
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_publish(s_fixture.apps, "test_hub"));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(s_fixture.apps, "test_hub", desktop, job));
+    assert_job_status_for(job, desktop, CLAW_LUA_JOB_DONE);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(s_fixture.apps, job, "test_hub", NULL, next));
+    TEST_ASSERT_EQUAL(0, atomic_load(&s_flow_result));
+
+    voice_start_hub(job);
+    assert_job_status_for(job, desktop, CLAW_LUA_JOB_DONE);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(s_fixture.apps, job, "test_hub", NULL, next));
+    TEST_ASSERT_EQUAL(0, atomic_load(&s_flow_result));
 }

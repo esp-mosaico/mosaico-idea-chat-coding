@@ -298,11 +298,6 @@ static void memory_monitor_task(void *arg)
 }
 #endif
 
-/* Board-local components may override this to start services before the runtime. */
-__attribute__((weak)) void edge_agent_board_start(void)
-{
-}
-
 /* Boards with a recovery firmware can handle a failed filesystem startup. */
 __attribute__((weak)) void edge_agent_board_storage_failed(esp_err_t error)
 {
@@ -311,7 +306,6 @@ __attribute__((weak)) void edge_agent_board_storage_failed(esp_err_t error)
 
 void app_main(void)
 {
-    edge_agent_board_start();
     esp_log_level_set("esp-x509-crt-bundle", ESP_LOG_WARN);
     esp_log_level_set("http_reuse", ESP_LOG_WARN);
 
@@ -376,7 +370,8 @@ void app_main(void)
         .restart = s_restart,
         .wifi = s_wifi,
     }, &s_runtime));
-    ESP_ERROR_CHECK(app_ui_start(s_runtime, s_settings));
+    // An open network has an SSID but no password.
+    ESP_ERROR_CHECK(app_ui_start(s_runtime, s_settings, s_config->wifi_ssid[0] == '\0'));
 
     ESP_ERROR_CHECK(http_server_init(&(http_server_config_t) {
         .storage_base_path = app_fs_storage_base_path(),

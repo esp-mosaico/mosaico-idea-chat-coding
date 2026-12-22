@@ -24,7 +24,6 @@ import { MarkdownMessage, loadMarkdownRuntime } from '../components/webim/Markdo
 function operationDetails(op: WebImApproval): string {
   try {
     const args = JSON.parse(op.arguments);
-    if (op.api === 'app.remove' && typeof args.app_id === 'string') return args.app_id;
     if (op.api === 'storage.format_data' && args.restart === true && typeof args.data_root === 'string') return args.data_root;
     if (op.api === 'system.restart' && typeof args.delay_ms === 'number' && typeof args.reason === 'string') {
       return [args.delay_ms + ' ms', args.reason].filter(Boolean).join(' · ');
@@ -375,7 +374,7 @@ export const WebImPage: Component = () => {
             <Show when={chat.thread().approval}>
               {(op) => (
                 <article class="chat-message chat-message-assistant whitespace-pre-wrap break-all" data-role="approval" role="status">
-                  <strong>{op().api === 'storage.format_data' ? t('chatFormatData') : op().api === 'system.restart' ? t('chatRestart') : op().api === 'app.remove' ? t('chatRemoveApp') : op().api}</strong>
+                  <strong>{op().api === 'storage.format_data' ? t('chatFormatData') : op().api === 'system.restart' ? t('chatRestart') : op().api}</strong>
                   <div>{operationDetails(op())}</div>
                   <div>{t('chatApprovalHint').replace('{code}', String(op().code))}</div>
                 </article>

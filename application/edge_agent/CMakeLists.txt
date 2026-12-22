@@ -58,7 +58,7 @@ add_custom_target(edge_agent_prepare_system_fs_image ALL
 )
 
 if(EDGE_AGENT_USE_NAND_STORAGE)
-    mosaico_create_system_image("${EDGE_AGENT_FATFS_SYSTEM_BUILD_ROOT}")
+    littlefs_create_partition_image(system "${EDGE_AGENT_FATFS_SYSTEM_BUILD_ROOT}" FLASH_IN_PROJECT)
     set(edge_agent_system_image_target littlefs_system_bin)
 else()
     fatfs_create_rawflash_image(system "${EDGE_AGENT_FATFS_SYSTEM_BUILD_ROOT}" FLASH_IN_PROJECT)

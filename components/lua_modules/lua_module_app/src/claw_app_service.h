@@ -31,6 +31,11 @@ typedef struct claw_app_service_t *claw_app_service_handle_t;
  */
 typedef struct {
     claw_lua_runtime_handle_t runtime; /*!< Borrowed Lua runtime used to execute App jobs; required */
+    const char *hub_id; /*!< Optional read-only hub for desktop and permitted voice launches. Borrowed for the service lifetime. */
+    /** Called after VM cleanup for the hub and its successors. Borrowed arguments.
+     *  Dispatch asynchronously: the executor still owns the display job slot here. */
+    void (*on_exit)(const char *job, bool hub, claw_lua_job_status_t status, const char *json, void *ctx);
+    void *exit_ctx; /*!< Borrowed host context. */
 } claw_app_service_config_t;
 
 /**
@@ -105,6 +110,23 @@ esp_err_t claw_app_service_start(claw_app_service_handle_t handle, const char *a
                                  bool replace, const claw_execution_context_t *context, claw_lua_job_id_t out_id);
 
 /**
+ * @brief Submit a firmware-baked foreground successor only if no other App has taken over.
+ *
+ * @param[in] handle App service
+ * @param[in] previous Completed hub or successor job ID
+ * @param[in] app_id Registered destination
+ * @param[in] args_json Optional argument override
+ * @param[out] out_id New instance ID
+ * @return
+ *      - ESP_OK Submitted
+ *      - ESP_ERR_INVALID_STATE Obsolete predecessor, runtime-installed or background target
+ *      - CLAW_LUA_ERR_BUSY Previous task still finishing
+ *      - Others Registry or runtime submission error
+ */
+esp_err_t claw_app_service_start_next(claw_app_service_handle_t handle, const char *previous, const char *app_id,
+                                      const char *args_json, claw_lua_job_id_t out_id);
+
+/**
  * @brief Stop a running App instance owned by the given execution context
  *
  *        When app_id is NULL, stops the currently running foreground App owned by context.
@@ -124,6 +146,23 @@ esp_err_t claw_app_service_start(claw_app_service_handle_t handle, const char *a
  */
 esp_err_t claw_app_service_stop(claw_app_service_handle_t handle, const char *app_id,
                                 const claw_execution_context_t *context, char *stopped_id, size_t stopped_size);
+
+/**
+ * @brief Query a desktop App job snapshot JSON by job identifier
+ *
+ * @param[in]  handle    App service handle
+ * @param[in]  job_id    Submitted App job identifier
+ * @param[in]  context   Trusted execution context that owns the App job
+ * @param[out] out_json  Caller-owned JSON snapshot string; release with free()
+ *
+ * @return
+ *       - ESP_OK               On success
+ *       - ESP_ERR_INVALID_ARG  handle, job_id, context, or out_json is NULL/empty
+ *       - ESP_ERR_NOT_FOUND    Matching job not visible in context
+ *       - ESP_ERR_NO_MEM       Out of memory
+ */
+esp_err_t claw_app_service_status(claw_app_service_handle_t handle, const char *job_id,
+                                  const claw_execution_context_t *context, char **out_json);
 
 /**
  * @brief Open an installed App from the Launcher using its manifest arguments

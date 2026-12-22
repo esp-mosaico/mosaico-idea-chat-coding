@@ -373,7 +373,7 @@ static size_t display_align_scan_rects(const display_service_info_t *info, const
     return merged;
 }
 
-/* With a presenter this returns once the rectangles are queued behind the last frame. */
+/* Copy the drawn rectangles to the panel; with a presenter this returns once they are queued behind the last frame. */
 static esp_err_t display_submit(display_handle_t handle, const display_dirty_rect_t *rects, size_t count)
 {
     const size_t bpp = display_bytes_per_pixel(handle->config.pixel_format);
@@ -391,7 +391,7 @@ static esp_err_t display_submit(display_handle_t handle, const display_dirty_rec
             .x_start = rect->x, .y_start = rect->y, .x_end = rect->x + rect->width, .y_end = rect->y + rect->height,
             .frame_buffer = handle->draw + (size_t)rect->y * stride + (size_t)rect->x * bpp,
             .stride_bytes = stride, .wait = true,
-            .starts_frame = i == 0,
+            .starts_frame = (i == 0),
         };
         handle->stats.submitted_bytes += (size_t)rect->width * rect->height * bpp;
     }

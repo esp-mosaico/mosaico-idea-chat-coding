@@ -338,11 +338,13 @@ fn a_user_turn_can_run_while_a_background_subagent_is_still_working() {
         .new_session(claw_agent::SessionPersistence::Persistent)
         .unwrap();
     let (control, mut events) = system.open_session(session).unwrap();
+    assert_eq!(system.active_subagents(), 0);
 
     block_on(control.append(Message::text("start background work"))).unwrap();
     let delegated = drain_until_turn_ended(&mut events);
     assert_turn(&delegated, TurnId(1), TurnOrigin::User, "background");
     wait_until_control_worker_is_pending("background");
+    assert_eq!(system.active_subagents(), 1);
 
     block_on(control.append(Message::text("answer while it runs"))).unwrap();
     let concurrent = drain_until_turn_ended(&mut events);
@@ -351,6 +353,7 @@ fn a_user_turn_can_run_while_a_background_subagent_is_still_working() {
         output_fragments(&concurrent),
         vec!["root stayed responsive"]
     );
+    assert_eq!(system.active_subagents(), 1);
 
     RELEASE_HELD_WORKER.store(true, Ordering::SeqCst);
     let delivered = drain_until_turn_ended(&mut events);
@@ -366,10 +369,11 @@ fn a_user_turn_can_run_while_a_background_subagent_is_still_working() {
         Some(SessionEvent::Turn(TurnEvent::Ended { turn: TurnId(3) }))
     ));
     assert_eq!(output_fragments(&delivered), vec!["background delivered"]);
+    assert_eq!(system.active_subagents(), 0);
 }
 
 #[test]
-fn completed_background_child_is_removed_before_its_detached_result_enters_context() {
+fn completed_background_child_stays_pending_delivery_until_result_enters_context() {
     let _lock = SUBAGENT_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -392,7 +396,11 @@ fn completed_background_child_is_removed_before_its_detached_result_enters_conte
     assert_turn(&turn, TurnId(1), TurnOrigin::User, "pending delivery");
     assert_eq!(
         tools_events(&turn),
-        vec!["subagent_spawn".to_owned(), "subagent".to_owned()]
+        vec![
+            "subagent_spawn".to_owned(),
+            "subagent".to_owned(),
+            "subagent".to_owned(),
+        ]
     );
     assert_eq!(output_fragments(&turn), vec!["detached result observed"]);
 }
@@ -1126,8 +1134,8 @@ fn pending_delivery_inspection_root_response(
             assert!(
                 tool_message_content(body)
                     .join("\n")
-                    .contains("No subagent"),
-                "completed child remained in the graph: {body}"
+                    .contains("completed_pending_delivery"),
+                "completed child missing pending delivery state before entering context: {body}"
             );
             let child = state.child_id.as_deref().expect("spawn returned child id");
             assert!(
@@ -1148,6 +1156,19 @@ fn pending_delivery_inspection_root_response(
                                 .is_some_and(|content| content.starts_with("[subagent]"))
                     }),
                 "background result was rendered as a user message: {body}"
+            );
+            assistant_tool_calls(vec![tool_call(
+                "call_list_after_delivery",
+                "subagent",
+                json!({ "action": "list" }),
+            )])
+        }
+        3 => {
+            assert!(
+                tool_message_content(body)
+                    .join("\n")
+                    .contains("\"subagents\":[]"),
+                "delivered child remained in the graph after entering context: {body}"
             );
             assistant_text("detached result observed")
         }

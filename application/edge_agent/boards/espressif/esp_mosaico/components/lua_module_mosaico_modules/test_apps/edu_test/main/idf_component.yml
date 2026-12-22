@@ -1,0 +1,5 @@
+dependencies:
+  lua_module_display:
+    path: ../../../../../../../../../../components/lua_modules/lua_module_display
+  lua_module_lvgl:
+    path: ../../../../../../../../../../components/lua_modules/lua_module_lvgl

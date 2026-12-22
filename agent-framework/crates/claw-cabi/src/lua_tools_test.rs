@@ -361,6 +361,7 @@ fn foreground_budget_transfers_the_original_job_and_cancellation_guard() {
         let DetachedTool::Running {
             accepted,
             completion,
+            ..
         } = block_on(tool.exec(&call)).unwrap()
         else {
             panic!("job should have yielded");

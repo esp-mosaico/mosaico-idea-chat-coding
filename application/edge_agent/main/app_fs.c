@@ -6,29 +6,25 @@
 #include "app_fs.h"
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <stdbool.h>
 #include <string.h>
 #include <errno.h>
 #include <dirent.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 #include "ramfs.h"
+#include "wear_levelling.h"
+#include "esp_vfs_fat.h"
+#ifdef CONFIG_ESP_BOARD_ESP_MOSAICO
+#include "esp_littlefs.h"
+#endif
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_check.h"
 #include "nvs.h"
-#include "sdkconfig.h"
-
-#ifdef CONFIG_ESP_BOARD_ESP_MOSAICO
-#include "esp_littlefs.h"
-#include "mosaico_nand_storage.h"
-#else
-#include "esp_vfs_fat.h"
+#include "claw_paths.h"
+#include "esp_board_manager.h"
 #include "esp_board_manager_includes.h"
-#include "wear_levelling.h"
-#endif
 
 #define APP_FS_SYSTEM_PARTITION_LABEL   "system"
 #define APP_FS_STORAGE_PARTITION_LABEL  "storage"
@@ -42,23 +38,32 @@
 static const char *TAG = "app_fs";
 
 static const char *const s_system_base_path = "/system";
+static const char *const s_flash_storage_base_path = "/fatfs";
 static const char *const s_ramfs_base_path = "/ramfs";
 static const char *const s_recovery_dir_name = ".recovery";
 
-#ifdef CONFIG_ESP_BOARD_ESP_MOSAICO
-#define APP_FS_NAND_MOUNT_PATH         "/nand"
-#define APP_FS_NAND_LEGACY_RESET_PATH  APP_FS_NAND_MOUNT_PATH "/.claw-reset"
-#define APP_FS_NAND_TRASH_PATH         APP_FS_NAND_MOUNT_PATH "/.claw-trash"
-#define APP_FS_NAND_RESET_TEMPLATE     APP_FS_NAND_TRASH_PATH "/reset-XXXXXX"
-
-static const char s_storage_base_path[] = APP_FS_NAND_MOUNT_PATH "/claw";
-#else
-static const char *const s_flash_storage_base_path = "/fatfs";
 static wl_handle_t s_wl_handle = WL_INVALID_HANDLE;
+static const claw_board_storage_handle_t *s_board_storage = NULL;
 
-// Resolved once at boot from the board's SD card or flash storage.
+static const claw_board_storage_handle_t *storage_board_handle(void)
+{
+    if (!esp_board_manager_check_name(CLAW_BOARD_STORAGE_DEVICE_NAME)) {
+        return NULL;
+    }
+
+    claw_board_storage_handle_t *handle = NULL;
+    esp_err_t err = esp_board_device_get_handle(CLAW_BOARD_STORAGE_DEVICE_NAME, (void **)&handle);
+    if (err != ESP_OK || handle == NULL || !handle->mount_point || !handle->mount_point[0]) {
+        ESP_LOGW(TAG, "Board storage device unavailable (%s), falling back to SD/flash", esp_err_to_name(err));
+        return NULL;
+    }
+    return handle;
+}
+
+// Active mount point of the writable storage: the flash fatfs partition by
+// default, or the SD card's own mount point (taken from the device handle)
+// when an SD card is in use. Exposed through app_fs_storage_base_path().
 static char s_storage_base_path[32] = "/fatfs";
-#endif
 
 // Dot-prefixed by convention so storage list_dir hides the seed tree from the LLM.
 static esp_err_t build_recovery_path(char *path, size_t path_size)
@@ -68,7 +73,6 @@ static esp_err_t build_recovery_path(char *path, size_t path_size)
     return ESP_OK;
 }
 
-#ifndef CONFIG_ESP_BOARD_ESP_MOSAICO
 static void log_fatfs_info(const char *base_path)
 {
     uint64_t total = 0;
@@ -83,7 +87,6 @@ static void log_fatfs_info(const char *base_path)
                  (unsigned int)(total - free_bytes));
     }
 }
-#endif
 
 static esp_err_t copy_file(const char *src_path, const char *dst_path)
 {
@@ -110,8 +113,8 @@ cleanup:
     return ret;
 }
 
-// Restore files from src_dir (e.g. /system/.recovery) into DATA, copying only
-// entries that are missing in dst_dir. Existing files
+// Restore files from src_dir (e.g. /system/.recovery) into dst_dir (the fatfs
+// partition), copying only entries that are missing in dst_dir. Existing files
 // are left untouched regardless of whether their content is intact - this both
 // re-seeds a freshly formatted partition and patches up partial data loss.
 // Missing source dir is not an error; there is simply nothing to recover.
@@ -192,13 +195,6 @@ esp_err_t app_fs_request_storage_format(void *ctx)
     return ESP_OK;
 }
 
-static esp_err_t clear_storage_format_request(nvs_handle_t nvs)
-{
-    ESP_RETURN_ON_ERROR(nvs_erase_key(nvs, APP_FS_NVS_FORMAT_KEY), TAG, "Failed to erase format request");
-    return nvs_commit(nvs);
-}
-
-#ifndef CONFIG_ESP_BOARD_ESP_MOSAICO
 // Consume a pending format request. The request is erased before formatting so
 // one request destroys DATA at most once; if it cannot be erased, nothing is formatted.
 static bool take_storage_format_request(void)
@@ -210,7 +206,10 @@ static bool take_storage_format_request(void)
     }
     esp_err_t err = nvs_get_u8(nvs, APP_FS_NVS_FORMAT_KEY, &requested);
     if (err == ESP_OK) {
-        err = clear_storage_format_request(nvs);
+        err = nvs_erase_key(nvs, APP_FS_NVS_FORMAT_KEY);
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Failed to consume format request, skipping format: %s", esp_err_to_name(err));
         }
@@ -218,9 +217,8 @@ static bool take_storage_format_request(void)
     nvs_close(nvs);
     return err == ESP_OK && requested;
 }
-#endif
 
-#if !defined(CONFIG_ESP_BOARD_ESP_MOSAICO) && defined(CONFIG_ESP_BOARD_DEV_FS_FAT_SUPPORT)
+#if defined(CONFIG_ESP_BOARD_DEV_FS_FAT_SUPPORT)
 // Return the SD card device that the board manager mounted, or NULL when there
 // is no usable SD card. The mount point is taken from the device handle
 // (board_devices.yaml decides where the card lives) rather than assumed.
@@ -262,154 +260,52 @@ static esp_err_t app_fs_init_system(void)
     esp_err_t err = esp_vfs_fat_spiflash_mount_ro(s_system_base_path,
                                                   APP_FS_SYSTEM_PARTITION_LABEL,
                                                   &mount_config);
-    ESP_RETURN_ON_ERROR(err, TAG, "Failed to mount system FATFS: %s", esp_err_to_name(err));
+    ESP_RETURN_ON_ERROR(err, TAG, "Failed to mount SYSTEM: %s", esp_err_to_name(err));
 
     log_fatfs_info(s_system_base_path);
     return ESP_OK;
 #endif
 }
 
-#ifdef CONFIG_ESP_BOARD_ESP_MOSAICO
-// Walk the private LittleFS tree using one open directory and a growable path.
-static int remove_reset_tree(const char *root)
+static esp_err_t app_fs_init_storage(void)
 {
-    const size_t root_len = strlen(root);
-    size_t capacity = root_len + 1;
-    char *path = strdup(root);
-    if (!path) {
-        return ENOMEM;
-    }
-    int error = 0;
-    while (error == 0) {
-        DIR *dir = opendir(path);
-        if (!dir) {
-            error = errno;
-            if (error == ENOTDIR) {
-                error = unlink(path) == 0 ? 0 : errno;
-            } else if (error == ENOENT) {
-                error = 0;
-            }
-        } else {
-            struct dirent *entry;
-            do {
-                errno = 0;
-                entry = readdir(dir);
-            } while (entry && (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0));
-            bool descend = entry != NULL;
-            if (descend) {
-                size_t parent_len = strlen(path);
-                size_t name_len = strlen(entry->d_name);
-                size_t needed = parent_len + name_len + 2;
-                if (needed > capacity) {
-                    char *grown = realloc(path, needed);
-                    if (grown) {
-                        path = grown;
-                        capacity = needed;
-                    } else {
-                        error = ENOMEM;
-                    }
-                }
-                if (error == 0) {
-                    path[parent_len] = '/';
-                    memcpy(path + parent_len + 1, entry->d_name, name_len + 1);
-                }
-            } else {
-                error = errno;
-            }
-            if (closedir(dir) != 0 && error == 0) {
-                error = errno;
-            }
-            if (descend) {
-                continue;
-            }
-            if (error == 0 && rmdir(path) != 0) {
-                error = errno;
-            }
-        }
-        if (strlen(path) == root_len) {
-            break;
-        }
-        *strrchr(path, '/') = '\0';
-    }
-    free(path);
-    return error;
-}
-
-static void cleanup_reset_tree(const char *path)
-{
-    int error = remove_reset_tree(path);
-    if (error != 0) {
-        ESP_LOGW(TAG, "DATA reset cleanup of %s will retry at boot: %s", path, strerror(error));
-    }
-}
-
-static esp_err_t move_nand_data_aside(char *reset_dir)
-{
-    struct stat st;
-    if (stat(s_storage_base_path, &st) != 0) {
-        ESP_RETURN_ON_FALSE(errno == ENOENT, ESP_FAIL, TAG, "Failed to check DATA: %s", strerror(errno));
-        reset_dir[0] = '\0';
-        return ESP_OK;
-    }
-    ESP_RETURN_ON_FALSE(mkdir(APP_FS_NAND_TRASH_PATH, 0700) == 0 || errno == EEXIST,
-                        ESP_FAIL, TAG, "Failed to create DATA reset directory: %s", strerror(errno));
-    ESP_RETURN_ON_FALSE(mkdtemp(reset_dir), ESP_FAIL, TAG, "Failed to reserve DATA reset directory: %s", strerror(errno));
-    const char suffix[] = "/data";
-    char reset_data[sizeof(APP_FS_NAND_RESET_TEMPLATE) + sizeof(suffix) - 1];
-    snprintf(reset_data, sizeof(reset_data), "%s%s", reset_dir, suffix);
-    ESP_RETURN_ON_FALSE(rename(s_storage_base_path, reset_data) == 0,
-                        ESP_FAIL, TAG, "Failed to move DATA for reset: %s", strerror(errno));
-    return ESP_OK;
-}
-
-static esp_err_t apply_nand_reset(void)
-{
-    nvs_handle_t nvs;
-    ESP_RETURN_ON_ERROR(nvs_open(APP_FS_NVS_NAMESPACE, NVS_READWRITE, &nvs), TAG, "Failed to open format request");
-    uint8_t requested = 0;
-    esp_err_t err = nvs_get_u8(nvs, APP_FS_NVS_FORMAT_KEY, &requested);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        err = ESP_OK;
-    }
-    char reset_dir[] = APP_FS_NAND_RESET_TEMPLATE;
-    if (err == ESP_OK && requested) {
-        err = move_nand_data_aside(reset_dir);
-        if (err == ESP_OK) {
-            // A reboot before this commit sees DATA absent and completes the same reset.
-            err = clear_storage_format_request(nvs);
-        }
-    }
-    nvs_close(nvs);
-    if (err == ESP_OK && requested && reset_dir[0] != '\0') {
-        cleanup_reset_tree(reset_dir);
-    }
-    return err;
-}
-
-static esp_err_t app_fs_mount_storage(void)
-{
-    mosaico_nand_storage_config_t config = MOSAICO_NAND_STORAGE_DEFAULT_CONFIG();
-    config.base_path = APP_FS_NAND_MOUNT_PATH;
-    ESP_RETURN_ON_ERROR(mosaico_nand_storage_mount(&config), TAG, "Failed to mount NAND LittleFS");
-
-    // The volume is shared with Vibe Mode. Only Claw's private trees are removed.
-    cleanup_reset_tree(APP_FS_NAND_LEGACY_RESET_PATH);
-    cleanup_reset_tree(APP_FS_NAND_TRASH_PATH);
-    ESP_RETURN_ON_ERROR(apply_nand_reset(), TAG, "Failed to apply DATA reset");
-
-    if (mkdir(s_storage_base_path, 0777) != 0) {
-        struct stat st;
-        ESP_RETURN_ON_FALSE(errno == EEXIST && stat(s_storage_base_path, &st) == 0 && S_ISDIR(st.st_mode),
-                            ESP_FAIL, TAG, "Failed to open DATA directory %s", s_storage_base_path);
-    }
-    ESP_LOGI(TAG, "Using external NAND LittleFS for DATA at %s", s_storage_base_path);
-    return ESP_OK;
-}
-#else
-static esp_err_t app_fs_mount_storage(void)
-{
+    char recovery_path[64];
+    ESP_RETURN_ON_ERROR(build_recovery_path(recovery_path, sizeof(recovery_path)), TAG, "Failed to build recovery path");
     // Apply a requested format before any service opens DATA; recovery below re-seeds it.
     bool format_requested = take_storage_format_request();
+
+    s_board_storage = NULL;
+
+    // 1. Prefer board-managed external storage registered in Board Manager (e.g. onboard SPI NAND).
+    const claw_board_storage_handle_t *board_storage = storage_board_handle();
+#ifdef CONFIG_ESP_BOARD_ESP_MOSAICO
+    // Mosaico has no fallback DATA partition.
+    ESP_RETURN_ON_FALSE(board_storage, ESP_ERR_NOT_FOUND, TAG, "NAND storage unavailable");
+#endif
+    if (board_storage) {
+        if (strlen(board_storage->mount_point) >= sizeof(s_storage_base_path)) {
+            ESP_LOGW(TAG, "Board storage path too long, falling back to SD/flash");
+        } else {
+            if (format_requested) {
+                if (board_storage->reset) {
+                    ESP_LOGW(TAG, "Resetting board DATA storage as requested");
+                    ESP_RETURN_ON_ERROR(board_storage->reset(board_storage->ctx), TAG,
+                                        "Board storage reset failed");
+                } else {
+                    ESP_LOGW(TAG, "Board storage does not support DATA reset");
+                }
+            }
+            strlcpy(s_storage_base_path, board_storage->mount_point, sizeof(s_storage_base_path));
+            s_board_storage = board_storage;
+            // Skip synchronous boot-time capacity traversal; callers query space on demand.
+            ESP_LOGI(TAG, "Board storage mounted at %s", s_storage_base_path);
+            esp_err_t rec = recover_missing_files(recovery_path, s_storage_base_path);
+            if (rec != ESP_OK) {
+                ESP_LOGW(TAG, "Recovery into board storage incomplete: %s", esp_err_to_name(rec));
+            }
+            return ESP_OK;
+        }
+    }
 
 #if defined(CONFIG_ESP_BOARD_DEV_FS_FAT_SUPPORT)
     // 1. Prefer an SD card that the board manager already mounted. The active
@@ -425,6 +321,10 @@ static esp_err_t app_fs_mount_storage(void)
             ESP_LOGW(TAG, "Formatting SD card storage as requested");
             esp_err_t fmt = esp_vfs_fat_sdcard_format(s_storage_base_path, sdcard->card);
             ESP_RETURN_ON_ERROR(fmt, TAG, "SD card format failed: %s", esp_err_to_name(fmt));
+        }
+        esp_err_t rec = recover_missing_files(recovery_path, s_storage_base_path);
+        if (rec != ESP_OK) {
+            ESP_LOGW(TAG, "Recovery into SD card incomplete: %s", esp_err_to_name(rec));
         }
         log_fatfs_info(s_storage_base_path);
         return ESP_OK;
@@ -461,21 +361,15 @@ static esp_err_t app_fs_mount_storage(void)
         return err;
     }
 
-    log_fatfs_info(s_storage_base_path);
-    return ESP_OK;
-}
-#endif
-
-static esp_err_t app_fs_init_storage(void)
-{
-    char recovery_path[64];
-    ESP_RETURN_ON_ERROR(build_recovery_path(recovery_path, sizeof(recovery_path)), TAG, "Failed to build recovery path");
-    ESP_RETURN_ON_ERROR(app_fs_mount_storage(), TAG, "Failed to prepare DATA");
-
+    // 3. Restore any files present under /system/.recovery but missing from the
+    //    fatfs partition (covers both a freshly formatted partition and partial
+    //    data loss). Existing files are kept as-is.
     esp_err_t rec = recover_missing_files(recovery_path, s_storage_base_path);
     if (rec != ESP_OK) {
-        ESP_LOGW(TAG, "Recovery into DATA incomplete: %s", esp_err_to_name(rec));
+        ESP_LOGW(TAG, "Recovery into flash fatfs incomplete: %s", esp_err_to_name(rec));
     }
+
+    log_fatfs_info(s_storage_base_path);
     return ESP_OK;
 }
 
@@ -505,16 +399,10 @@ esp_err_t app_fs_get_storage_space(void *ctx,
     (void)ctx;
     ESP_RETURN_ON_FALSE(total_bytes && free_bytes, ESP_ERR_INVALID_ARG, TAG,
                         "space output is NULL");
-#ifdef CONFIG_ESP_BOARD_ESP_MOSAICO
-    uint64_t total;
-    uint64_t used;
-    ESP_RETURN_ON_ERROR(mosaico_nand_storage_info(&total, &used, NULL, NULL), TAG, "Failed to query NAND capacity");
-    *total_bytes = total;
-    *free_bytes = total - used;
-    return ESP_OK;
-#else
+    if (s_board_storage && s_board_storage->get_space) {
+        return s_board_storage->get_space(s_board_storage->ctx, total_bytes, free_bytes);
+    }
     return esp_vfs_fat_info(s_storage_base_path, total_bytes, free_bytes);
-#endif
 }
 
 static esp_err_t app_fs_init_ramfs(void)
@@ -539,7 +427,7 @@ static esp_err_t app_fs_init_ramfs(void)
 esp_err_t app_fs_init(void)
 {
     ESP_RETURN_ON_ERROR(app_fs_init_system(), TAG, "Failed to mount SYSTEM");
-    ESP_RETURN_ON_ERROR(app_fs_init_storage(), TAG, "Failed to initialize DATA");
+    ESP_RETURN_ON_ERROR(app_fs_init_storage(), TAG, "Failed to mount DATA");
 #ifdef CONFIG_SPIRAM
     ESP_RETURN_ON_ERROR(app_fs_init_ramfs(), TAG, "Failed to mount RAMFS");
 #endif

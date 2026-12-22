@@ -44,7 +44,7 @@ async function until(check, label) {
   assert.fail(`Timed out: ${label}`);
 }
 
-async function setup(width, page = 'basic', approval, config = {}) {
+async function setup(width, page = 'basic', approval = undefined, config = {}) {
   const w = new Window({
     url: `http://device.test/?lang=en#${page}`,
     settings: { disableJavaScriptFileLoading: true, disableCSSFileLoading: true },
@@ -117,6 +117,8 @@ async function setup(width, page = 'basic', approval, config = {}) {
   });
   const requests = [];
   let holdWrite;
+  let statusHandler;
+  let uploadHandler;
   let modelResponse = () => ({ models: ['model-b', 'model-a'], truncated: false });
   let operation = 0;
   const respond = (value, status = 200) =>
@@ -132,12 +134,16 @@ async function setup(width, page = 'basic', approval, config = {}) {
       'Tests must not contact a real device or external service',
     );
     const path = url.pathname;
-    requests.push({ path, method: options.method ?? 'GET', body: options.body });
+    requests.push({ path, search: url.search, method: options.method ?? 'GET', body: options.body });
     if (path === '/api/llm/models') {
       const result = await modelResponse(JSON.parse(options.body));
       return respond(result.body ?? result, result.status ?? 200);
     }
-    if (path === '/api/status')
+    if (path === '/api/status') {
+      if (statusHandler) {
+        const custom = await statusHandler();
+        if (custom) return custom;
+      }
       return respond({
         board: 'esp_box_3',
         firmware_version: '0.1.0-test',
@@ -164,6 +170,7 @@ async function setup(width, page = 'basic', approval, config = {}) {
           error: 'ESP_OK',
         },
       });
+    }
     if (path === '/api/automation/rules')
       return respond({
         revision: '1',
@@ -223,6 +230,7 @@ async function setup(width, page = 'basic', approval, config = {}) {
       return respond({ ...values, _meta: metadata() });
     }
     // Per-kind memory stores are created lazily, so a fresh device has no such directory.
+    if (path === '/api/files' && options.method === 'DELETE') return respond({ ok: true });
     if (path === '/api/files' && url.searchParams.get('path') === '/agent/long_term/a')
       return respond('Directory not found', 404);
     if (path === '/api/files')
@@ -233,6 +241,10 @@ async function setup(width, page = 'basic', approval, config = {}) {
       });
     if (path === '/api/files/upload') {
       if (holdWrite) await holdWrite;
+      if (uploadHandler) {
+        const result = await uploadHandler(url, options.body);
+        if (result?.status && result.status >= 400) return respond(result.body ?? '', result.status);
+      }
       return respond({ ok: true });
     }
     if (path === '/files/agent/long_term/g/memory_records.jsonl') return respond(MEMORY_JOURNAL);
@@ -289,7 +301,7 @@ async function setup(width, page = 'basic', approval, config = {}) {
     }
     async send(body) {
       const url = new URL(this._url, w.location.href);
-      requests.push({ path: url.pathname, method: this._method, body });
+      requests.push({ path: url.pathname, search: url.search, method: this._method, body });
       const size = body?.size ?? 0;
       this.upload.onprogress?.({
         loaded: Math.floor(size / 2),
@@ -297,6 +309,20 @@ async function setup(width, page = 'basic', approval, config = {}) {
         lengthComputable: size > 0,
       });
       if (holdWrite) await holdWrite;
+      if (uploadHandler) {
+        const result = await uploadHandler(url, body);
+        if (result?.networkError) {
+          this.onerror?.();
+          return;
+        }
+        if (result?.status && result.status >= 400) {
+          this.status = result.status;
+          this.responseText =
+            typeof result.body === 'string' ? result.body : JSON.stringify(result.body ?? {});
+          this.onload?.();
+          return;
+        }
+      }
       this.status = 200;
       this.responseText = JSON.stringify({ ok: true });
       this.onload?.();
@@ -337,6 +363,12 @@ async function setup(width, page = 'basic', approval, config = {}) {
     },
     holdWrites(promise) {
       holdWrite = promise;
+    },
+    setStatusHandler(handler) {
+      statusHandler = handler;
+    },
+    setUploadHandler(handler) {
+      uploadHandler = handler;
     },
     async close() {
       await w.happyDOM.abort();
@@ -392,43 +424,6 @@ for (const width of [360, 1440])
       await app.close();
     }
   });
-
-test('LLM settings and wizard use only the credential providers offered by firmware', async () => {
-  for (const supported of [false, true]) {
-    const app = await setup(390, 'llm', undefined, { llm_endpoint_provider: supported ? 'static' : undefined });
-    try {
-      const doc = app.w.document;
-      const button = (name) => [...doc.querySelectorAll('button')].find((item) => item.textContent === name);
-      const trial = () => button('Trial (OpenAI + Qwen)');
-      await until(() => button('OpenAI'), 'LLM settings loaded');
-      assert.equal(!!trial(), supported);
-      if (supported) {
-        trial().click();
-        assert.match(doc.body.textContent, /device-chat/);
-        assert.equal(doc.querySelector('input[type=password]'), null);
-        await until(() => button('Save Tab') && !button('Save Tab').disabled, 'Trial save enabled');
-        button('Save Tab').click();
-        await until(() => app.values.llm_endpoint_provider === 'trial', 'Trial applied');
-        assert.equal(app.values.llm_api_key, '');
-        assert.equal(app.values.llm_base_url, '');
-        assert.equal(app.values.llm_auth_type, '');
-        assert.equal(app.values.llm_model, 'device-chat');
-        assert.equal(app.values.llm_backend_type, 'openai_compatible');
-      }
-      app.w.location.hash = 'start';
-      await until(() => doc.querySelector('.setup-body') && button('OpenAI'), 'wizard loaded');
-      assert.equal(!!trial(), supported);
-      if (supported) {
-        assert.match(doc.body.textContent, /device-chat/);
-        button('OpenAI').click();
-        assert.equal(doc.querySelector('input[type=password]').value, '');
-      }
-      assert.deepEqual(app.errors, []);
-    } finally {
-      await app.close();
-    }
-  }
-});
 
 test('Basic settings saves the device language independently of the web language', async () => {
   const app = await setup(390);
@@ -500,6 +495,45 @@ test('Dialogs close on backdrop clicks but not on drags that end on the backdrop
   }
 });
 
+test('LLM settings and wizard use only the credential providers offered by firmware', async () => {
+  for (const supported of [false, true]) {
+    const app = await setup(390, 'llm', undefined, {
+      llm_endpoint_provider: supported ? 'static' : undefined,
+    });
+    try {
+      const doc = app.w.document;
+      const button = (name) => [...doc.querySelectorAll('button')].find((item) => item.textContent === name);
+      const trial = () => button('Trial (OpenAI + Qwen)');
+      await until(() => button('OpenAI'), 'LLM settings loaded');
+      assert.equal(!!trial(), supported);
+      if (supported) {
+        trial().click();
+        assert.match(doc.body.textContent, /device-chat/);
+        assert.equal(doc.querySelector('input[type=password]'), null);
+        await until(() => button('Save Tab') && !button('Save Tab').disabled, 'Trial save enabled');
+        button('Save Tab').click();
+        await until(() => app.values.llm_endpoint_provider === 'trial', 'Trial applied');
+        assert.equal(app.values.llm_api_key, '');
+        assert.equal(app.values.llm_base_url, '');
+        assert.equal(app.values.llm_auth_type, '');
+        assert.equal(app.values.llm_model, 'device-chat');
+        assert.equal(app.values.llm_backend_type, 'openai_compatible');
+      }
+      app.w.location.hash = 'start';
+      await until(() => doc.querySelector('.setup-body') && button('OpenAI'), 'wizard loaded');
+      assert.equal(!!trial(), supported);
+      if (supported) {
+        assert.match(doc.body.textContent, /device-chat/);
+        button('OpenAI').click();
+        assert.equal(doc.querySelector('input[type=password]').value, '');
+      }
+      assert.deepEqual(app.errors, []);
+    } finally {
+      await app.close();
+    }
+  }
+});
+
 test('Mobile edits mount the save bar outside the page scroller', async () => {
   const app = await setup(390);
   try {
@@ -530,13 +564,16 @@ test('Mobile edits mount the save bar outside the page scroller', async () => {
 
 test('Web IM keeps ordinary drafts and confirms the current operation by text only', async () => {
   for (const text of ['确认 4821', '取消']) {
-    const app = await setup(390, 'webim', { request_id: 4294967295, code: 4821, api: 'app.remove', arguments: '{"app_id":"weather"}' });
+    const op = text === '取消'
+      ? { api: 'storage.format_data', arguments: '{"data_root":"/data","restart":true}', detail: '/data' }
+      : { api: 'system.restart', arguments: '{"delay_ms":500,"reason":"web test"}', detail: 'web test' };
+    const app = await setup(390, 'webim', { request_id: 4294967295, code: 4821, api: op.api, arguments: op.arguments });
     try {
       if (text === '取消') {
         Object.defineProperty(app.w, 'sessionStorage', { get() { throw new Error('Storage disabled'); } });
       }
       const prompt = () => app.w.document.querySelector('[data-role="approval"]');
-      await until(() => prompt()?.textContent.includes('weather'), 'operation prompt');
+      await until(() => prompt()?.textContent.includes(op.detail), 'operation prompt');
       assert.ok(prompt().textContent.includes('确认 4821'));
       assert.equal(prompt().querySelector('button'), null);
       const input = app.w.document.querySelector('.chat-input');
@@ -941,6 +978,127 @@ test('Changing discovery credentials clears candidates and ignores an older resp
     assert.deepEqual(app.errors, []);
   } finally {
     release?.({ models: [], truncated: false });
+    await app.close();
+  }
+});
+
+test('Large file upload chunks by 32 KiB, retries transient failures and cleans up fatal errors', async () => {
+  const app = await setup(1440, 'files');
+  try {
+    const { w } = app;
+    [...w.document.querySelectorAll('button')]
+      .find((button) => button.textContent === 'Dev Mode')
+      .click();
+    const fileInput = [...w.document.querySelectorAll('input[type="file"]')].find(
+      (input) => !input.webkitdirectory,
+    );
+    const totalSize = 80 * 1024;
+    const bytes = new Uint8Array(totalSize);
+    for (let i = 0; i < totalSize; i++) bytes[i] = (i * 13 + 7) & 0xff;
+    const file = new w.File([bytes], 'large.bin');
+
+    const receivedChunks = new Map();
+    let failedSecondChunkOnce = false;
+    app.setUploadHandler(async (url, body) => {
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      if (offset === 32768 && !failedSecondChunkOnce) {
+        failedSecondChunkOnce = true;
+        return { networkError: true };
+      }
+      receivedChunks.set(offset, new Uint8Array(await body.arrayBuffer()));
+      return { status: 200 };
+    });
+
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+    fileInput.dispatchEvent(new w.Event('change', { bubbles: true }));
+    const uploadBtn = () =>
+      [...w.document.querySelectorAll('button')].find((button) => button.textContent === 'Upload');
+    uploadBtn().click();
+    await until(
+      () => w.document.body.textContent.includes('Upload completed'),
+      'chunked upload complete',
+    );
+
+    const uploads = app.requests.filter((request) => request.path === '/api/files/upload');
+    assert.deepEqual(
+      uploads.map((request) => request.search),
+      [
+        '?path=%2Flarge.bin&offset=0&total=81920',
+        '?path=%2Flarge.bin&offset=32768',
+        '?path=%2Flarge.bin&offset=32768',
+        '?path=%2Flarge.bin&offset=65536',
+      ],
+    );
+    const reassembled = new Uint8Array(totalSize);
+    for (const [offset, chunk] of receivedChunks) reassembled.set(chunk, offset);
+    assert.deepEqual(reassembled, bytes);
+
+    // Non-retryable 507 on a later chunk stops immediately and deletes partial file.
+    app.requests.length = 0;
+    app.setUploadHandler(async (url) => {
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      if (offset === 32768) {
+        return { status: 507, body: { error: 'Insufficient storage space' } };
+      }
+      return { status: 200 };
+    });
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+    fileInput.dispatchEvent(new w.Event('change', { bubbles: true }));
+    uploadBtn().click();
+    await until(
+      () => w.document.body.textContent.includes('Insufficient storage space'),
+      'insufficient storage toast shown',
+    );
+    assert.ok(
+      app.requests.some(
+        (request) => request.path === '/api/files' && request.method === 'DELETE',
+      ),
+      'partial upload cleaned up on failure',
+    );
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
+test('ConnectionOverlay opens only after 3 consecutive status poll failures', async () => {
+  const app = await setup(1440, 'status');
+  try {
+    const { w } = app;
+    const refreshBtn = () =>
+      [...w.document.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Reload Status',
+      );
+    await until(() => refreshBtn(), 'status page mounted');
+
+    let failStatus = true;
+    app.setStatusHandler(async () => {
+      if (failStatus) throw new Error('Simulated timeout');
+      return null;
+    });
+
+    refreshBtn().click();
+    await delay(50);
+    assert.equal(w.document.querySelector('.connection-dialog'), null, '1st failure stays connected');
+
+    refreshBtn().click();
+    await delay(50);
+    assert.equal(w.document.querySelector('.connection-dialog'), null, '2nd failure stays connected');
+
+    refreshBtn().click();
+    await until(
+      () => w.document.querySelector('.connection-dialog'),
+      '3rd failure opens ConnectionOverlay',
+    );
+
+    failStatus = false;
+    w.document.querySelector('.connection-dialog button').click();
+    await until(
+      () => !w.document.querySelector('.connection-dialog'),
+      'successful retry closes ConnectionOverlay',
+    );
+    assert.deepEqual(app.errors, []);
+  } finally {
     await app.close();
   }
 });
