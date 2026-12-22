@@ -11,7 +11,8 @@ local labels={
     solid="纯色",sunset="日落",ocean="海洋",forest="森林",
     spectrum="频谱",pulse="脉冲",trail="声波",gold="金沙",candy="彩砂",water="蓝沙",
 }
-local status={preview="仅预览", left="左灯板", right="右灯板", busy="灯板忙",confirm="选择灯板"}
+local status={missing="仅预览", checking="检测中", left="左灯板", right="右灯板", busy="灯板忙",confirm="选择灯板"}
+local prompt={missing="未检测到灯板", checking="正在检测灯板", busy="灯板暂不可用", confirm="请确认灯板型号"}
 local X,Y,CELL=28,72,36
 local function inside(x,y,l,t,w,h)
     return x>=l and x<l+w and y>=t and y<t+h
@@ -46,6 +47,11 @@ end
 
 function View:header(s,p)
     local ctx=self.ctx
+    if s.page=="connect" then
+        self:button(30,16,82,44,"退出","quit")
+        text(ctx,240,38,"像素工坊",26,gold)
+        return
+    end
     local home=s.page=="home"
     self:button(30,16,82,44,home and "退出" or "返回",home and "quit" or "back")
     local title=home and "像素工坊" or s.page=="settings" and "灯板设置" or s.page=="mix" and "调色板" or s.page=="files" and "画板存档" or names[s.mode]
@@ -53,6 +59,21 @@ function View:header(s,p)
     self:button(249,16,74,44,self.listening and "结束" or "小智","voice",self.listening and gold or Winter.berry,self.listening and bg or white)
     Winter.hat(ctx,246,23)
     self:button(332,16,116,44,status[p.status],"settings",card,p.strip and mint or gold)
+end
+
+function View:connect(p)
+    local ctx=self.ctx
+    Winter.sprite(ctx,"effects",195,94,6)
+    text(ctx,240,219,prompt[p.status],26,gold)
+    if p.unknown then
+        local side=p.unknown.slot=="right" and "右侧" or "左侧"
+        text(ctx,240,264,"请核对"..side.."模块是否为 8 x 8 彩灯板",20,muted)
+        self:button(94,304,292,56,"确认使用"..side.."灯板","confirm",gold,bg)
+    else
+        text(ctx,240,269,p.status=="busy" and "灯板可用后将自动连接" or "请在左侧或右侧插入 8 x 8 彩灯板",21,muted)
+        self:button(94,304,292,56,"重新检测","rescan",gold,bg)
+    end
+    self:button(94,374,292,56,"仅在屏幕预览","preview")
 end
 
 function View:home(s)
@@ -74,7 +95,7 @@ function View:settings(s,p)
     self:button(246,126,196,58,s.mirror and "镜像 开" or "镜像 关","mirror")
     text(ctx,240,230,"自动识别左右插槽",21,mint)
     if p.unknown and not p.strip then
-        local side=p.unknown=="right" and "右侧" or "左侧"
+        local side=p.unknown.slot=="right" and "右侧" or "左侧"
         text(ctx,240,278,side.."模块型号未知",22)
         text(ctx,240,319,"请确认装的是 8 x 8 彩灯板",19,muted)
         self:button(90,365,300,60,"确认使用"..side.."灯板","confirm",gold,bg)
@@ -142,7 +163,8 @@ function View:draw(s,p,dt)
             twinkle=true
         end
     end
-    local full=s.dirty or self.status~=p.status or self.error~=p.sensorError or self.notice
+    local side=p.unknown and p.unknown.slot
+    local full=s.dirty or self.status~=p.status or self.side~=side or self.error~=p.sensorError or self.notice
     if not full and not twinkle and (s.page~="scene" or s.mode=="lamp" or s.mode=="draw") then return end
     local ctx=self.ctx
     local _,redraw=self.screen:beginFrame(full and {clear=0xff000000 | bg} or nil)
@@ -151,7 +173,8 @@ function View:draw(s,p,dt)
         self.buttons={}
         Winter.trim(ctx,s.page=="home")
         self:header(s,p)
-        if s.page=="home" then self:home(s)
+        if s.page=="connect" then self:connect(p)
+        elseif s.page=="home" then self:home(s)
         elseif s.page=="settings" then self:settings(s,p)
         elseif s.page=="mix" then self:mixer(s)
         elseif s.page=="files" then
@@ -171,7 +194,7 @@ function View:draw(s,p,dt)
             Winter.knob(ctx,107+w,442)
             text(ctx,412,442,s.brightness.."%",20,gold)
         end
-        self.status,self.error,s.dirty=p.status,p.sensorError,false
+        self.status,self.side,self.error,s.dirty=p.status,side,p.sensorError,false
     elseif twinkle then
         Winter.lights(ctx,self.phase)
     end
@@ -207,7 +230,9 @@ function View:action(s,p,key)
         else s.page="home" end
     elseif key=="settings" then
         if s.page~="settings" then self.previous,s.page=s.page,"settings" end
-    elseif key=="confirm" then p.confirmed,p.scan=p.unknown,0
+    elseif key=="confirm" then p:confirm()
+    elseif key=="rescan" then p:rescan()
+    elseif key=="preview" then s.page="home"
     elseif key=="rotate" then s.turn=(s.turn+1)%4
     elseif key=="mirror" then s.mirror=not s.mirror
     elseif key=="gravity" then s.gravityTurn=(s.gravityTurn+1)%4

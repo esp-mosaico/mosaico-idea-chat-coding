@@ -79,13 +79,15 @@ Submit finished Apps directly from the device's **App Store → Me** tab to [Ski
 
 ## Pixel Studio on ESP-Mosaico
 
-Tap the Christmas tree icon in the Launcher to open **像素工坊·灯板** (Pixel Studio) and attach one 8×8 WS2812 matrix. The top-right button shows the active slot. You can preview on screen without a panel. If the module type cannot be read, verify the hardware before tapping the button to confirm its slot. Use the same page to rotate or mirror the pattern.
+Tap the Christmas tree icon in the Launcher to open **像素工坊·灯板** (Pixel Studio). The App checks both slots first. If it finds no panel, insert an 8×8 WS2812 matrix to open the main menu automatically, or tap **仅在屏幕预览** to preview on screen. If the module type is unknown, check the hardware before confirming the slot. Once connected, tap the slot name at the top right to rotate or mirror the pattern.
 
 - **像素画板** (Draw) supports drag painting, erasing, undo, fill and three save slots. Tap **调** to mix RGB colors. Saving overwrites the selected slot.
 - **炫彩灯效** (Effects) and **动态表情** (Faces) offer multiple animations and speeds. **氛围灯** (Lamp) includes solid colors and gradients. The bottom slider adjusts panel brightness within an overall output limit.
 - **音乐律动** (Music) uses the microphone to show a spectrum, pulse or waveform. **重力沙漏** (Sand) follows tilt. Tap **方向** to align the sensor axes. Returning to the main menu stops sampling and turns off the LEDs.
 
-After pairing Xiaozhi, tap **小智** and say “Set the LED panel to rainbow at twenty percent brightness.” Xiaozhi uses the `apps` tool to invoke `control` on `pixel_studio`. This command can launch the App when the foreground is free. Use `status` to check the mode and panel connection while it runs.
+If **音乐律动** (Music) keeps retrying audio capture after a firmware update, check for an older copy of `apps/pixel_studio` in DATA. An App with the same ID in DATA takes precedence over the built-in version. Back up that copy, then update it or uninstall it to use the built-in version.
+
+After pairing Xiaozhi, tap **小智** and say “Set the LED panel to rainbow at twenty percent brightness.” Xiaozhi uses the `apps` tool to invoke `control` on `pixel_studio`. This command can launch the App when the foreground is free. It returns an error if no panel is connected. Use `status` to check the mode and panel connection while it runs.
 
 ```json
 {"action":"invoke","app_id":"pixel_studio","command":"control","payload":{"mode":"effects","preset":"rainbow","brightness":20}}
