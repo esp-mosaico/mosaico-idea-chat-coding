@@ -4,7 +4,7 @@ import { For, Show, type Component } from 'solid-js';
 import { currentLocale, LOCALES, t, tf } from '../i18n';
 import type { AppConfig } from '../api/client';
 import { createConfigTab } from '../state/configTab';
-import { appStatus, componentAvailable } from '../state/config';
+import { appStatus, componentAvailable, appConfigProviders, wifiConnecting, wifiErrorMessage } from '../state/config';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
 import { CollapsibleConfigBlock, StaticConfigBlock } from '../components/ui/ConfigBlocks';
@@ -45,6 +45,24 @@ export const BasicPage: Component<{ onRestartRequest: () => void }> = (props) =>
       ui_language: form.ui_language,
     }),
   });
+  const connection = () => {
+    const status = appStatus();
+    const provider = appConfigProviders().wifi;
+    if (wifiConnecting()) return { kind: 'info', text: t('wifiConnecting') } as const;
+    if (status?.wifi_connected) {
+      return { kind: 'success', text: tf('wifiConnected', { ssid: status.sta_ssid ?? '', ip: status.ip }) } as const;
+    }
+    if (!status?.sta_ssid && !provider?.retrying) return;
+    const reason = status?.sta_error || (provider?.retrying && provider.error);
+    if (!reason) return { kind: 'info', text: t('wifiConnecting') } as const;
+    const detail = reason === 'ESP_FAIL' ? t('wifiDisconnected') : wifiErrorMessage(reason);
+    return { kind: 'error', text: detail + ' ' + t('wifiRetrying') } as const;
+  };
+  const lastFailure = () => {
+    const provider = appConfigProviders().wifi;
+    if (wifiConnecting() || tab.error() || provider?.state !== 'failed' || provider.retrying) return;
+    return tf('wifiChangeFailed', { reason: wifiErrorMessage(provider.error) });
+  };
   const currentApSsid = () => appStatus()?.ap_ssid ?? '';
 
   const apNameHint = () => {
@@ -74,6 +92,18 @@ export const BasicPage: Component<{ onRestartRequest: () => void }> = (props) =>
   return (
     <TabShell>
       <PageHeader title={t('navBasic') as string} description={t('configAutoApply') as string} />
+      <Show when={connection()}>
+        {(info) => (
+          <div class="page-inset pt-4">
+            <Banner kind={info().kind} message={info().text} />
+          </div>
+        )}
+      </Show>
+      <Show when={lastFailure()}>
+        <div class="page-inset pt-4">
+          <Banner kind="error" message={lastFailure()} />
+        </div>
+      </Show>
       <Show when={tab.error()}>
         <div class="page-inset pt-4">
           <Banner kind="error" message={tab.error() ?? undefined} />

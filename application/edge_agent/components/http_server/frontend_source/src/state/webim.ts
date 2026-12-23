@@ -222,7 +222,8 @@ export function createWebChat() {
           id = created.session;
           batch(() => {
             setThreads(id, { ...emptyThread(), ...threads[''], pending });
-            setThreads('', emptyThread());
+            // A store merge would leave optional fields such as the sending message behind.
+            setThreads('', reconcile(emptyThread()));
             setSessions(prev => [created, ...prev]);
             if (active() === '') { setActive(id); remember(id); }
           });

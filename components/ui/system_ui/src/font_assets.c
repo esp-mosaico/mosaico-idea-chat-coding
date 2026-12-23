@@ -91,7 +91,7 @@ static esp_err_t system_ui_read_font_file(const char *vfs_path, uint8_t **out_da
     return ESP_OK;
 }
 
-static esp_err_t system_ui_read_font_data(const char *font_path, uint8_t **out_data, size_t *out_size)
+static esp_err_t system_ui_read_font_data(const char *font_path, uint8_t **out_data, size_t *out_size, bool *from_system)
 {
     char vfs_path[SYSTEM_UI_PATH_MAX] = {0};
     esp_err_t data_ret;
@@ -99,6 +99,7 @@ static esp_err_t system_ui_read_font_data(const char *font_path, uint8_t **out_d
     ESP_RETURN_ON_FALSE(out_data && out_size, ESP_ERR_INVALID_ARG, SYSTEM_UI_TAG, "font output missing");
     *out_data = NULL;
     *out_size = 0;
+    *from_system = false;
 
     ESP_RETURN_ON_ERROR(system_ui_to_vfs_path(CLAW_PATH_DATA, font_path, vfs_path, sizeof(vfs_path)),
                         SYSTEM_UI_TAG, "resolve ui font data path failed");
@@ -109,6 +110,7 @@ static esp_err_t system_ui_read_font_data(const char *font_path, uint8_t **out_d
 
     ESP_RETURN_ON_ERROR(system_ui_to_vfs_path(CLAW_PATH_SYSTEM, font_path, vfs_path, sizeof(vfs_path)),
                         SYSTEM_UI_TAG, "resolve ui font system path failed");
+    *from_system = true;
     return system_ui_read_font_file(vfs_path, out_data, out_size);
 }
 
@@ -118,6 +120,7 @@ void system_ui_create_font_locked(const char *font_path, uint32_t font_size)
     int written;
     uint8_t *font_data = NULL;
     size_t font_data_size = 0;
+    bool from_system;
 
     if (!font_path || !font_path[0]) {
         font_path = SYSTEM_UI_DEFAULT_FONT_PATH;
@@ -132,7 +135,7 @@ void system_ui_create_font_locked(const char *font_path, uint32_t font_size)
         return;
     }
 
-    if (system_ui_read_font_data(s_ui.font_path, &font_data, &font_data_size) != ESP_OK) {
+    if (system_ui_read_font_data(s_ui.font_path, &font_data, &font_data_size, &from_system) != ESP_OK) {
         ESP_LOGW(SYSTEM_UI_TAG, "ui font data load failed: %s", s_ui.font_path);
         return;
     }
@@ -175,6 +178,8 @@ void system_ui_create_font_locked(const char *font_path, uint32_t font_size)
     }
     s_ui.font_data = font_data;
     s_ui.font_data_size = font_data_size;
+    // Lua resolves SYSTEM before DATA. Never publish a writable UI override.
+    s_ui.font_data_shared = from_system && display_service_share_font_locked(s_ui.font_path, font_data, font_data_size);
     lv_obj_set_style_text_font(lv_layer_top(), s_ui.font, 0);
     ESP_LOGI(SYSTEM_UI_TAG, "ui font loaded: %s, size=%lu",
              s_ui.font_path, (unsigned long)font_size);
@@ -207,7 +212,12 @@ void system_ui_destroy_font_locked(void)
         s_ui.font = NULL;
     }
 #endif
-    free(s_ui.font_data);
+    if (s_ui.font_data_shared) {
+        display_service_release_font_locked(s_ui.font_data);
+        s_ui.font_data_shared = false;
+    } else {
+        free(s_ui.font_data);
+    }
     s_ui.font_data = NULL;
     s_ui.font_data_size = 0;
     s_ui.font_path[0] = '\0';

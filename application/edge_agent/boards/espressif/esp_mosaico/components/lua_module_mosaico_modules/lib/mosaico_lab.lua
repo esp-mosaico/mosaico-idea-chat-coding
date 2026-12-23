@@ -94,11 +94,17 @@ function Lab:__close()
     lv.deinit()
 end
 
-local function make_view(id,title,auto)
-    local self=setmetatable({handles={},result={automatic=auto}},Lab)
+local function make_view(self,id,title,loading)
+    -- The LVGL task can animate the root while Lua loads fonts and opens the board.
+    lv.spinner(loading,{align="center",w=44,h=44,style={
+        main={arc_width=5,arc_color=C.edge},indicator={arc_width=5,arc_color=C.amber}}})
     self.body=lv.font_load({size=19,cache_size=110})
     self.title=lv.font_load({size=26,cache_size=50})
     lv.set_default_font(self.body)
+    lv.label(loading,{align="center",y=52,text=title,style={font=self.title,text_color=C.cream}})
+    if id=="edu_touch" then
+        lv.label(loading,{align="center",y=88,text="正在校准，请松开触摸键",style={text_color=C.muted}})
+    end
     self.screen=lv.create_screen()
     self.screen:set_style({pad=0,bg_color=C.bg})
     self.screen:set_flag("scrollable",false)
@@ -106,7 +112,6 @@ local function make_view(id,title,auto)
     self:button(28,18,82,44,"返回",function() self.done=true end)
     self:label(114,22,252,title,C.cream,true)
     self.footer=self:label(24,436,432,"",C.muted)
-    return self
 end
 
 local function find_slot(id,opt)
@@ -126,8 +131,10 @@ end
 -- setup returns the tick function. A child can also be started without the hub.
 function Lab.run(id,title,setup,period)
     local opt=type(args)=="table" and args or {}
-    lv.init()
-    local ui <close> = make_view(id,title,opt.automatic~=false)
+    lv.init({bg_color=C.bg})
+    local ui <close> = setmetatable({handles={},result={automatic=opt.automatic~=false}},Lab)
+    local loading=lv.screen()
+    make_view(ui,id,title,loading)
     local tick
     if id=="edu_hub" then
         tick=setup(ui,opt)
@@ -150,6 +157,7 @@ function Lab.run(id,title,setup,period)
         end
     end
     ui.screen:load()
+    loading:clean()
     assert(app.ready())
     local last,check
     while not ui.done do

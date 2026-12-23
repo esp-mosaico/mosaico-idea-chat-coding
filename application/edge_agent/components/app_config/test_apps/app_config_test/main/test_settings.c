@@ -173,6 +173,114 @@ void claw_test_case_teardown(void)
     mock_nvs_reset();
 }
 
+typedef struct {
+    app_config_handle_t owner;
+    unsigned attempts;
+    unsigned restores;
+    wifi_settings_t observed;
+    wifi_settings_t restored;
+    wifi_settings_t connected;
+} station_fixture_t;
+
+static bool station_active(const wifi_settings_t *saved, void *ctx)
+{
+    station_fixture_t *station = ctx;
+    return !strcmp(saved->wifi_ssid, station->connected.wifi_ssid) &&
+           !strcmp(saved->wifi_password, station->connected.wifi_password);
+}
+
+static esp_err_t try_station(const void *next, const void *previous, void *ctx)
+{
+    (void)next;
+    (void)previous;
+    station_fixture_t *station = ctx;
+    station->attempts++;
+    esp_err_t err = app_config_read(station->owner, "wifi", &station->observed, sizeof(station->observed));
+    return err == ESP_OK ? ESP_ERR_TIMEOUT : err;
+}
+
+static esp_err_t restore_station(const void *saved, const void *failed, void *ctx)
+{
+    (void)failed;
+    station_fixture_t *station = ctx;
+    station->restored = *(const wifi_settings_t *)saved;
+    station->restores++;
+    return ESP_OK;
+}
+
+TEST_CASE("Late connection confirms only the saved Wi-Fi credentials and preserves later switch errors", "[app_config]")
+{
+    app_config_handle_t handle = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_create(&(app_config_options_t) {
+        .wifi_active = station_active,
+    }, &handle));
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_set_runtime_ready(handle, true));
+    station_fixture_t station = {.owner = handle};
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_bind_with_rollback(handle, "wifi", try_station, restore_station, &station));
+    cJSON *root = run_patch(handle, "{\"wifi_ssid\":\"network\",\"wifi_password\":\"password1\"}", false);
+    TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(provider_status(root, "wifi"), "retrying")));
+    cJSON_Delete(root);
+
+    station.connected = station.observed;
+    station.connected.wifi_password[0] = 'X';
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_get_json(handle, "wifi", NULL, &root));
+    TEST_ASSERT_EQUAL(0, number_field(provider_status(root, "wifi"), "active_revision"));
+    cJSON_Delete(root);
+
+    unsigned writes = mock_nvs_writes();
+    station.connected = station.observed;
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_get_json(handle, "wifi", NULL, &root));
+    const cJSON *wifi = provider_status(root, "wifi");
+    TEST_ASSERT_EQUAL(1, number_field(wifi, "active_revision"));
+    TEST_ASSERT_EQUAL_STRING("applied", cJSON_GetStringValue(cJSON_GetObjectItem(wifi, "state")));
+    TEST_ASSERT_EQUAL_STRING("", cJSON_GetStringValue(cJSON_GetObjectItem(wifi, "error")));
+    TEST_ASSERT_FALSE(cJSON_HasObjectItem(wifi, "retrying"));
+    TEST_ASSERT_EQUAL_UINT(writes, mock_nvs_writes());
+    cJSON_Delete(root);
+
+    cJSON_Delete(run_patch(handle, "{\"wifi_password\":\"password2\"}", false));
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_get_json(handle, "wifi", NULL, &root));
+    wifi = provider_status(root, "wifi");
+    TEST_ASSERT_EQUAL_STRING("failed", cJSON_GetStringValue(cJSON_GetObjectItem(wifi, "state")));
+    TEST_ASSERT_FALSE(cJSON_HasObjectItem(wifi, "retrying"));
+    TEST_ASSERT_EQUAL(1, number_field(wifi, "active_revision"));
+    cJSON_Delete(root);
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_delete(handle, 1000));
+}
+
+TEST_CASE("First Wi-Fi enrollment survives an interrupted trial, later switches preserve the saved network", "[app_config]")
+{
+    station_fixture_t station = {.owner = create_config(true)};
+    app_config_handle_t handle = station.owner;
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_bind_with_rollback(handle, "wifi", try_station, restore_station, &station));
+    const char *first = "{\"wifi_ssid\":\"first\",\"wifi_password\":\"first-password\"}";
+    mock_nvs_fail_commit();
+    cJSON_Delete(run_patch(handle, first, false));
+    TEST_ASSERT_EQUAL_UINT(0, station.attempts);
+    cJSON *root = run_patch(handle, first, false);
+    TEST_ASSERT_EQUAL_UINT(1, station.attempts);
+    TEST_ASSERT_EQUAL_UINT(0, station.restores);
+    TEST_ASSERT_EQUAL_STRING("first", station.observed.wifi_ssid);
+    TEST_ASSERT_EQUAL_STRING("first-password", station.observed.wifi_password);
+    TEST_ASSERT_EQUAL(1, number_field(provider_status(root, "wifi"), "revision"));
+    TEST_ASSERT_EQUAL(0, number_field(provider_status(root, "wifi"), "active_revision"));
+    cJSON_Delete(root);
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_delete(handle, 1000));
+
+    station.owner = handle = create_config(true);
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_bind_with_rollback(handle, "wifi", try_station, restore_station, &station));
+    cJSON_Delete(run_patch(handle, "{\"wifi_ssid\":\"other\",\"wifi_password\":\"other-password\"}", false));
+    TEST_ASSERT_EQUAL_UINT(1, station.restores);
+    TEST_ASSERT_EQUAL_STRING("first", station.observed.wifi_ssid);
+    TEST_ASSERT_EQUAL_STRING("first", station.restored.wifi_ssid);
+    TEST_ASSERT_EQUAL_STRING("first-password", station.restored.wifi_password);
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_get_json(handle, "wifi", NULL, &root));
+    TEST_ASSERT_EQUAL_STRING("first", cJSON_GetStringValue(cJSON_GetObjectItem(root, "wifi_ssid")));
+    TEST_ASSERT_EQUAL_STRING("********", cJSON_GetStringValue(cJSON_GetObjectItem(root, "wifi_password")));
+    cJSON_Delete(root);
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_delete(handle, 1000));
+}
+
 TEST_CASE("Display language is validated, applied and restored independently of voice", "[app_config]")
 {
     app_config_handle_t handle = create_config(true);
@@ -344,6 +452,9 @@ TEST_CASE("app_config manages isolated records, validation, revisions, rollback,
         vTaskDelay(1);
     }
     TEST_ASSERT_EQUAL(ESP_OK, app_config_get_json(handle, "wifi", NULL, &root));
+    cJSON_Delete(root);
+    TEST_ASSERT_EQUAL(ESP_OK, app_config_get_json(handle, "time", NULL, &root));
+    TEST_ASSERT_EQUAL(operation, number_field(cJSON_GetObjectItem(root, "_meta"), "pending_operation_id"));
     cJSON_Delete(root);
     reject_patch(handle, "{\"time_timezone\":\"UTC6\"}", ESP_ERR_INVALID_STATE);
     TEST_ASSERT_EQUAL(ESP_OK, app_config_operation_result(handle, operation, &done, &result));

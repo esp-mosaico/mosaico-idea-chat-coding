@@ -108,6 +108,17 @@ static esp_err_t main_apply_wifi(const void *next, const void *previous, void *c
     return wifi_manager_apply_settings(ctx, next);
 }
 
+static bool main_wifi_active(const wifi_settings_t *saved, void *ctx)
+{
+    return wifi_manager_settings_connected(ctx, saved);
+}
+
+static esp_err_t main_restore_wifi(const void *saved, const void *failed, void *ctx)
+{
+    (void)failed;
+    return wifi_manager_restore_settings(ctx, saved);
+}
+
 static esp_err_t main_apply_time(const void *next, const void *previous, void *ctx)
 {
     (void)previous; (void)ctx;
@@ -126,6 +137,7 @@ static esp_err_t main_get_wifi_status(http_server_wifi_status_t *status)
     wifi_manager_status_t wifi_status;
     ESP_RETURN_ON_ERROR(wifi_manager_get_status(s_wifi, &wifi_status), TAG, "Read Wi-Fi status");
     status->wifi_connected = wifi_status.sta_connected;
+    status->sta_error = wifi_manager_reason_to_error(wifi_status.last_disconnect_reason);
     status->ap_active = wifi_status.ap_active;
     strlcpy(status->ip, wifi_status.sta_ip, sizeof(status->ip));
     strlcpy(status->sta_ssid, wifi_status.sta_ssid, sizeof(status->sta_ssid));
@@ -318,7 +330,8 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(app_allocate_runtime_state());
     ESP_ERROR_CHECK(app_config_create(&(app_config_options_t) {
-        .on_inconsistent = main_config_inconsistent
+        .on_inconsistent = main_config_inconsistent,
+        .wifi_active = main_wifi_active
     }, &s_settings));
     ESP_ERROR_CHECK(app_config_bind(s_settings, "time", main_apply_time, NULL));
     esp_err_t config_err = app_config_read(s_settings, "wifi", s_config, sizeof(*s_config));
@@ -359,7 +372,7 @@ void app_main(void)
     wifi_config.ap_channel = CONFIG_APP_WIFI_AP_CHANNEL;
     wifi_config.ap_max_conn = CONFIG_APP_WIFI_AP_MAX_CONN;
     ESP_ERROR_CHECK(wifi_manager_create(&wifi_config, &s_wifi));
-    ESP_ERROR_CHECK(app_config_bind(s_settings, "wifi", main_apply_wifi, s_wifi));
+    ESP_ERROR_CHECK(app_config_bind_with_rollback(s_settings, "wifi", main_apply_wifi, main_restore_wifi, s_wifi));
 
     ESP_ERROR_CHECK(claw_restart_create(&(claw_restart_config_t) {
         .prepare = main_prepare_restart,

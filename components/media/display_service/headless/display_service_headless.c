@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "display_service.h"
+#include "../src/display_service_font.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -53,6 +54,7 @@ typedef struct {
     void *draw_buf;
     lv_obj_t *idle_screen; // Initial blank screen, owned by the LVGL display.
     lv_obj_t *default_screen;
+    display_service_font_t system_font;
     lv_obj_t *raw_input_blocker;
     struct display_service_session_t *exclusive;
     struct display_service_session_t sessions[DISPLAY_SERVICE_MAX_SESSIONS];
@@ -646,4 +648,9 @@ void display_service_set_default_screen_locked(lv_obj_t *screen)
 lv_obj_t *display_service_default_screen(void)
 {
     return s_display.default_screen;
+}
+
+display_service_font_t *display_service_font_slot_locked(void)
+{
+    return &s_display.system_font;
 }

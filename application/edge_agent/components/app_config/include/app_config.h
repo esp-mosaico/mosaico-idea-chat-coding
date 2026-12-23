@@ -35,7 +35,7 @@ typedef struct app_config_t *app_config_handle_t;
  * @return
  *       - ESP_OK                 Applied live
  *       - ESP_ERR_NOT_SUPPORTED  Saved but not applied live because the owning service is not running
- *       - Others                 Apply failed; caller rolls back to previous
+ *       - Others                 Apply failed. First Wi-Fi enrollment stays saved, other changes roll back
  */
 typedef esp_err_t (*app_config_apply_fn)(const void *next, const void *previous, void *ctx);
 
@@ -46,6 +46,9 @@ typedef struct {
     void (*on_inconsistent)(const char *component, void *ctx); /*!< Optional callback invoked when rollback fails
                                                                     and component state may be inconsistent */
     void *ctx;                                                 /*!< Borrowed user context passed to on_inconsistent */
+    bool (*wifi_active)(const wifi_settings_t *saved, void *apply_ctx); /*!< Optional snapshot check for late Wi-Fi
+                                                                         success. Called under the config lock with
+                                                                         the Wi-Fi binding context. Must not reenter. */
 } app_config_options_t;
 
 /**
@@ -112,6 +115,22 @@ esp_err_t app_config_read(app_config_handle_t handle, const char *component, voi
  *       - ESP_ERR_INVALID_ARG  handle is NULL or component is unknown
  */
 esp_err_t app_config_bind(app_config_handle_t handle, const char *component, app_config_apply_fn apply, void *ctx);
+
+/**
+ * @brief Bind separate live apply and rollback callbacks
+ *
+ * @param[in] handle     Configuration handle
+ * @param[in] component  Component schema ID
+ * @param[in] apply      Apply candidate settings, or NULL to unbind
+ * @param[in] restore    Restore saved settings on failure, required when apply is set
+ * @param[in] ctx        Context borrowed by both callbacks until unbinding or deletion
+ *
+ * @return
+ *       - ESP_OK               On success
+ *       - ESP_ERR_INVALID_ARG  Invalid arguments or unknown component
+ */
+esp_err_t app_config_bind_with_rollback(app_config_handle_t handle, const char *component, app_config_apply_fn apply,
+                                        app_config_apply_fn restore, void *ctx);
 
 /**
  * @brief Update whether runtime services are ready for live configuration apply

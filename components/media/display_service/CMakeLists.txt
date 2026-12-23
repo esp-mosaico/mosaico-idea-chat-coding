@@ -4,6 +4,7 @@ if(IDF_TARGET STREQUAL "linux")
         SRCS
             "headless/display_service_headless.c"
             "headless/display_service_port_linux.c"
+            "src/display_service_font.c"
         INCLUDE_DIRS
             "include"
         PRIV_INCLUDE_DIRS
@@ -16,7 +17,7 @@ if(IDF_TARGET STREQUAL "linux")
     return()
 endif()
 
-set(display_service_sources "src/display_service.c")
+set(display_service_sources "src/display_service.c" "src/display_service_font.c")
 set(display_service_private_deps)
 if(DEFINED CONFIG_DISPLAY_SERVICE_RAW_TE_GPIO AND CONFIG_DISPLAY_SERVICE_RAW_TE_GPIO GREATER_EQUAL 0)
     list(APPEND display_service_sources "src/display_service_raw_te.c")

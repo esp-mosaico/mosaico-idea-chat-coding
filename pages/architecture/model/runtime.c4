@@ -79,7 +79,7 @@ model {
       metadata { source 'application/edge_agent/components/http_server/http_server_llm_api.c; application/edge_agent/components/http_server/http_server_webim_sessions.c; application/edge_agent/components/http_server/http_server_webim_api.c; application/edge_agent/components/http_server/http_server_webim_stream.c; application/edge_agent/components/http_server/http_server_automation_api.c' }
     }
     config = component 'app_config' {
-      description '按组件修订号、按需管理任务、应用与回滚；组件拥有 schema'
+      description '管理组件修订号、应用与回滚。首次配网先保存再连接，更换网络时验证成功后保存'
       metadata { source 'application/edge_agent/components/app_config/' }
     }
     board = component 'Board Manager' {
@@ -138,7 +138,7 @@ model {
   esp.main -[calls]-> esp.http '启动配置入口'
   esp.main -[calls]-> esp.board '初始化板级设备'
   esp.main -[calls]-> esp.mosaico '启动 Iris'
-  esp.main -[calls]-> esp.network.wifi_manager '配置 AP / STA'
+  esp.main -[calls]-> esp.network.wifi_manager '以 APSTA 启动，应用或恢复 Wi-Fi 配置，核对后台重连结果'
   esp.main -[calls]-> esp.network.captive_dns '按配网模式启动 DNS'
   esp.http -[calls]-> esp.config '读取组件配置；提交变更并查询应用结果'
   esp.config -[calls]-> esp.foundation.settings '读取组件 schema；保存单个版本化记录'

@@ -53,7 +53,7 @@ model {
       description '源码职责域；分组本身不是运行实例'
       metadata { source 'components/network/' }
       wifi_manager = component 'wifi_manager' {
-        description 'Wi-Fi 连接与 AP / STA 管理'
+        description '以 APSTA 启动，未配网时 STA 保持空闲，管理热点策略与 STA 重连'
         metadata { source 'components/network/wifi_manager/' }
       }
       captive_dns = component 'captive_dns' {
@@ -86,7 +86,7 @@ model {
         metadata { source 'components/media/audio_playback/' }
       }
       display_service = native_service 'display_service' {
-        description '显示会话、触摸观察与显示资源协调'
+        description '管理显示会话和触摸观察，在系统界面与 Lua LVGL 间按引用计数共享只读 SYSTEM 字体数据'
         metadata { source 'components/media/display_service/' }
       }
       esp_painter = component 'esp_painter' {
@@ -215,7 +215,7 @@ model {
         metadata { source 'components/lua_modules/lua_module_net/' }
       }
       wifi = lua_module 'lua_module_wifi' {
-        description 'Wi-Fi 状态、扫描与持久化切换；借用 wifi_manager，切换经应用注入的设置连接器提交并在失败时回滚'
+        description '借用 wifi_manager 查询状态与扫描，通过应用注入的设置连接器提交 STA 凭据'
         metadata { source 'components/lua_modules/lua_module_wifi/' }
       }
       pkg = lua_module 'lua_module_pkg' {

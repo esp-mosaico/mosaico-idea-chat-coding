@@ -346,35 +346,55 @@ lv_font_t *lua_lvgl_validate_font_locked(lua_lvgl_state_t *lv, const lua_lvgl_fo
 
 static void lua_lvgl_refresh_default_font_screens_locked(lua_lvgl_state_t *lv);
 
-static lua_lvgl_font_data_t *find_cached_font_data_locked(lua_lvgl_state_t *lv, const char *path)
+static lua_lvgl_font_data_t *new_font_data(const char *path)
+{
+    lua_lvgl_font_data_t *data = calloc(1, sizeof(*data));
+    if (!data) {
+        return NULL;
+    }
+    data->path = strdup(path);
+    if (!data->path) {
+        free(data);
+        return NULL;
+    }
+    data->refs = 1;
+    return data;
+}
+
+static lua_lvgl_font_data_t *acquire_font_data_locked(lua_lvgl_state_t *lv, const char *path)
 {
     for (lua_lvgl_font_record_t *record = lv->fonts; record; record = record->next) {
         if (record->valid && record->data && record->generation == lv->generation &&
                 strcmp(record->data->path, path) == 0) {
+            record->data->refs++;
             return record->data;
         }
     }
-    return NULL;
+    size_t size;
+    const uint8_t *bytes = display_service_acquire_font_locked(path, &size);
+    if (!bytes) {
+        return NULL;
+    }
+    lua_lvgl_font_data_t *data = new_font_data(path);
+    if (!data) {
+        display_service_release_font_locked(bytes);
+        return NULL;
+    }
+    data->shared_bytes = bytes;
+    data->size = size;
+    return data;
 }
 
 static esp_err_t read_font_data_unlocked(const char *path, lua_lvgl_font_data_t **out_data)
 {
-    lua_lvgl_font_data_t *data = (lua_lvgl_font_data_t *)calloc(1, sizeof(*data));
-    esp_err_t err;
-
+    lua_lvgl_font_data_t *data = new_font_data(path);
     ESP_RETURN_ON_FALSE(data, ESP_ERR_NO_MEM, TAG, "font data allocation failed");
-    data->path = strdup(path);
-    if (!data->path) {
-        free(data);
-        return ESP_ERR_NO_MEM;
-    }
-    err = lua_lvgl_read_font_data(path, &data->bytes, &data->size);
+    esp_err_t err = lua_lvgl_read_font_data(path, &data->owned_bytes, &data->size);
     if (err != ESP_OK) {
         free(data->path);
         free(data);
         return err;
     }
-    data->refs = 1;
     *out_data = data;
     return ESP_OK;
 }
@@ -384,7 +404,10 @@ static void lua_lvgl_release_font_data(lua_lvgl_font_data_t *data)
     if (!data || --data->refs > 0) {
         return;
     }
-    free(data->bytes);
+    if (data->shared_bytes) {
+        display_service_release_font_locked(data->shared_bytes);
+    }
+    free(data->owned_bytes);
     free(data->path);
     free(data);
 }
@@ -543,10 +566,8 @@ static int lua_lvgl_font_load(lua_State *L)
         lua_lvgl_unlock(L);
         return luaL_error(L, "lvgl runtime is not initialized");
     }
-    font_data = find_cached_font_data_locked(lv, normalized_path);
-    if (font_data) {
-        font_data->refs++;
-    } else {
+    font_data = acquire_font_data_locked(lv, normalized_path);
+    if (!font_data) {
         lua_lvgl_font_data_t *loaded = NULL;
         /* Release the display lock during TTF file I/O so screen refreshes do not stall. */
         lua_lvgl_unlock(L);
@@ -564,15 +585,15 @@ static int lua_lvgl_font_load(lua_State *L)
             lua_lvgl_unlock(L);
             return luaL_error(L, "lvgl runtime is not initialized");
         }
-        font_data = find_cached_font_data_locked(lv, normalized_path);
+        font_data = acquire_font_data_locked(lv, normalized_path);
         if (font_data) {
-            font_data->refs++;
             lua_lvgl_release_font_data(loaded);
         } else {
             font_data = loaded;
         }
     }
-    font = lv_tiny_ttf_create_data_ex(font_data->bytes, font_data->size, size, LV_FONT_KERNING_NORMAL, (size_t)cache_size);
+    const uint8_t *bytes = font_data->shared_bytes ? font_data->shared_bytes : font_data->owned_bytes;
+    font = lv_tiny_ttf_create_data_ex(bytes, font_data->size, size, LV_FONT_KERNING_NORMAL, (size_t)cache_size);
     if (!font) {
         lua_lvgl_release_font_data(font_data);
         lua_lvgl_unlock(L);
