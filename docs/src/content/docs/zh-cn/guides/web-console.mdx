@@ -92,7 +92,7 @@ export const LiveBadge = () => <Badge text="运行时生效" variant="success" /
 
 ## 服务设置 <LiveBadge />
 
-服务页面可控制调度器、时间同步、MCP 服务端和小智语音，保存后立即应用。各个消息渠道的开关位于 IM 页面。Lua 模块由编译期 Kconfig 决定，网页端不提供开关。
+服务页面可控制调度器、时间同步、[MCP 服务端](@lang/guides/mcp-integration)和小智语音，保存后立即应用。MCP 服务端默认开启，客户端无需认证即可执行 Lua 和安装应用，仅限可信局域网使用。各个消息渠道的开关位于 IM 页面。Lua 模块由编译期 Kconfig 决定，网页端不提供开关。
 页面底部显示设备登录的 Skills Lab 账号，可退出登录并注销设备的访问令牌；登录在设备的应用商店或通过 ESP-Claw 完成，参见 [Skills Lab](@lang/guides/skills-lab)。
 
 编译了 `CONFIG_APP_XIAOZHI` 的音频板默认开启**小智语音**。设备联网后，点首页的**小智**（小屏显示 **AI**）。在 ESP-Mosaico 等大屏设备上使用许愿主题时，点**许个愿吧**。首次绑定时，用手机扫描设备上的二维码，或手动打开显示的网址。登录后点**添加设备**并输入屏上的激活码。看到**已绑定**后，点**开始对话**（许愿主题下为**开始许愿**）开启语音。点**稍后绑定**可退出；等待超时可重新获取激活码。使用自定义服务时，请按服务商的绑定提示操作。无屏设备可从串口启动对话，再运行 `lua exec 'return require("xiaozhi").status()'` 查看绑定信息。默认规则支持控制台命令 `auto emit_trigger manual voice start {}`。已有自定义规则的设备需添加一条规则，匹配来源 `manual`、类型 `voice`、键 `start`，使用 `run_script` 执行 `/system/router_scripts/xiaozhi_start.lua`。

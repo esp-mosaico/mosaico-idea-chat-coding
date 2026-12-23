@@ -125,6 +125,22 @@ size_t app_package_bytes(app_package_handle_t handle);
  */
 const char *app_package_file(app_package_handle_t handle, size_t index);
 
+/** Per-file content fingerprint in app_package_file() order. */
+typedef struct {
+    size_t bytes; /*!< File length */
+    char crc32[APP_PACKAGE_REVISION_SIZE]; /*!< Lowercase CRC32 of content only */
+} app_package_fingerprint_t;
+
+/**
+ * @brief Compute package revision and per-file fingerprints in one pass
+ *
+ * @param[in] handle Package inventory
+ * @param[out] out Revision, as for app_package_revision()
+ * @param[out] files Optional array with app_package_file_count(handle) entries
+ * @return Same errors as app_package_revision()
+ */
+esp_err_t app_package_measure(app_package_handle_t handle, char out[APP_PACKAGE_REVISION_SIZE], app_package_fingerprint_t *files);
+
 /**
  * @brief Compute the CRC32 revision hash over ordered relative paths and file contents
  *

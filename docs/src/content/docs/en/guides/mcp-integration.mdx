@@ -30,8 +30,8 @@ Constraints and behavior:
 
 Register local Lua scripts as MCP exports via `mcp_server.register_script` (up to **16 exports**, each with up to 6 optional string properties and a timeout):
 
-1. Register exports while the server is stopped (definitions live in memory, so register them again from a startup workflow after reboot).
-2. Call `mcp_server.start()` (or enable **MCP Server** in Web Console → **Service Settings**).
+1. Leave **MCP server** enabled in Web Console → **Services**. When the server is idle, call `mcp_server.stop()` from a local Lua script to pause the listener. Stopping the server cancels active MCP jobs.
+2. Register scripts with `mcp_server.register_script`, then resume listening with `mcp_server.start()`. Registrations live in memory. Register them again after reboot.
 
 Runtime behavior:
 - The host owns HTTP/mDNS lifecycles and reuses the shared Lua runtime. Export calls wait up to **20 ms** before returning a scoped job snapshot; single HTTP disconnects retain accepted jobs.
@@ -39,18 +39,22 @@ Runtime behavior:
 
 ## 3. Remote Device Development (IDE / External AI)
 
-When MCP development mode is compiled into your firmware (see [Configuration & Kconfig](@lang/reference/configuration)) on a **trusted LAN** and the MCP Server toggle is on, external clients supporting Streamable HTTP (`2025-03-26` / `2025-06-18` / `2025-11-25`) can develop scripts and full Apps directly on hardware (for App packaging, see [Create Apps](@lang/guides/create-apps)):
+Edge Agent enables **MCP server** by default. After Lua initialization it starts listening and advertises via mDNS. Turn it off or back on in Web Console → **Services** without rebooting. Connect a Streamable HTTP client (`2025-03-26` / `2025-06-18` / `2025-11-25`) to `http://DEVICE_IP:18791/mcp` to develop scripts and [device Apps](@lang/guides/create-apps).
 
 | Stage | MCP Tools / Resources | Purpose |
 | --- | --- | --- |
-| **Discovery** | `device.describe`, `lua.modules`, `lua.reference`, `espclaw://lua/docs/{module}` | Inspect actually registered modules and read firmware-matching API docs and sections |
+| **Device and sources** | `device.describe`, `device.probe`, `device.screenshot` | Discover repository links, inspect live state and capture the session’s foreground job |
 | **Upload & Check** | `lua.upload`, `lua.check` | Upload bounded UTF-8 chunks to immutable paths; `lua.check` compiles without executing |
-| **Run & Inspect** | `lua.start`, `lua.jobs`, `lua.logs`, `lua.result` | Start async jobs, poll status/logs, and fetch large results |
-| **Cancel & Clean** | `lua.cancel`, `lua.remove` | Request cooperative cancellation and clean up temporary scripts |
+| **Run & Inspect** | `lua.start`, `job.status`, `job.logs`, `job.result` | Start async jobs, poll status/logs, and fetch large results |
+| **Cancel & Clean** | `job.cancel`, `lua.remove` | Request cooperative cancellation and clean up temporary scripts |
 
-- Read-only inspection tools do not consume job slots; if a submission response is lost, inspect `lua.jobs` rather than blindly retrying side-effectful scripts.
+On ESP-Mosaico, read the GitHub guide directly from `development.guide_url` or `raw_url`. If unavailable, use `hardware_url`, `expansion_url` and `app_spec_url`. Cloud `revision` and firmware `source_commit` are recorded separately. The default `main` branch moves and a `dirty` build includes local changes.
+
+Set the `device.probe` topic to `modules`, `system`, `hardware`, `display`, `expansion` or `resources`. Check registered modules, display ownership and expansion type before developing an App. Pass the running foreground `job_id` to `device.screenshot` and read the JPEG from the MCP image content.
+
+- Read-only inspection tools do not consume job slots; if a submission response is lost, inspect `job.status` rather than blindly retrying side-effectful scripts.
 - When external task stacks are enabled at build time, the 12 KiB MCP HTTP stack can live in PSRAM to conserve internal RAM (failing cleanly rather than falling back if PSRAM allocation fails).
 
 <Aside type="caution" title="Trusted LAN boundary">
-  The MCP development endpoint is **off by default and unauthenticated** (browser `Origin` headers are rejected), supporting up to 8 sessions and 16 KiB requests. Enable it only on a trusted LAN and never expose it to public networks.
+  The MCP server allows clients to run Lua and install Apps **without authentication**. Use only on a trusted LAN and never expose it to public networks. It rejects browser `Origin` headers and supports up to 8 sessions and 16 KiB requests.
 </Aside>

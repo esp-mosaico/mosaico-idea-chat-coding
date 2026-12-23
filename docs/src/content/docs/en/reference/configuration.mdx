@@ -68,7 +68,7 @@ Set via `idf.py menuconfig` → `(Top)` → `App Config` and `IM Backends` (requ
 | --- | --- |
 | `APP_SYSTEM_UI_ENABLE` | Enables the LVGL System UI (Launcher and status bar, available on LCD boards) |
 | `APP_ENABLE_CLI`, `APP_EVENT_ROUTER`, `APP_SCHEDULER`, `APP_TIME_SYNC`, `APP_MCP_SERVER` | Toggle serial Console, Event Router, Scheduler, time sync, and MCP server |
-| `APP_MCP_DEVELOPMENT`, `APP_MCP_STACK_PSRAM` | Enable LAN MCP dev tools; place the 12 KiB MCP HTTP stack in PSRAM |
+| `APP_MCP_STACK_PSRAM` | Place the 12 KiB MCP HTTP stack in PSRAM. `APP_MCP_SERVER` includes Lua and App development tools. The server defaults to on and can be disabled in Web Console → Services. |
 | `APP_LUA_MODULE_*`, `APP_LUA_DRIVER_*` | Select Lua modules and hardware drivers compiled into firmware |
 | `CLAW_LUA_LOG_BYTES`, `CLAW_LUA_CONSOLE_OUTPUT`, `CLAW_LUA_NATIVE_RESERVE_BYTES` | Job log ring capacity, serial log mirroring, and native buffer reserve (512 KiB default on PSRAM boards) |
 | `CLAW_IM_*` | Select compiled IM backends (QQ, Feishu, Telegram, WeChat, Local/Web IM) |

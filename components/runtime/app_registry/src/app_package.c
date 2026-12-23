@@ -172,7 +172,7 @@ static uint32_t crc_update(uint32_t crc, const unsigned char *data, size_t bytes
     return crc;
 }
 
-esp_err_t app_package_revision(app_package_handle_t h, char out[APP_PACKAGE_REVISION_SIZE])
+esp_err_t app_package_measure(app_package_handle_t h, char out[APP_PACKAGE_REVISION_SIZE], app_package_fingerprint_t *files)
 {
     if (!h || !out) {
         return ESP_ERR_INVALID_ARG;
@@ -188,7 +188,8 @@ esp_err_t app_package_revision(app_package_handle_t h, char out[APP_PACKAGE_REVI
             return ESP_FAIL;
         }
         crc = crc_update(crc, (const unsigned char *)h->files[i], strlen(h->files[i]) + 1);
-        unsigned char buffer[128];
+        uint32_t content = UINT32_MAX;
+        unsigned char buffer[512];
         size_t read, total = 0;
         while ((read = fread(buffer, 1, sizeof(buffer), file))) {
             total += read;
@@ -197,6 +198,9 @@ esp_err_t app_package_revision(app_package_handle_t h, char out[APP_PACKAGE_REVI
                 return ESP_ERR_INVALID_SIZE;
             }
             crc = crc_update(crc, buffer, read);
+            if (files) {
+                content = crc_update(content, buffer, read);
+            }
         }
         bool ok = !ferror(file);
         if (fclose(file)) {
@@ -205,10 +209,19 @@ esp_err_t app_package_revision(app_package_handle_t h, char out[APP_PACKAGE_REVI
         if (!ok) {
             return ESP_FAIL;
         }
+        if (files) {
+            files[i].bytes = total;
+            snprintf(files[i].crc32, sizeof(files[i].crc32), "%08lx", (unsigned long)(content ^ UINT32_MAX));
+        }
         // Length separates content from the next pathname, including embedded NULs.
         unsigned char length[4] = {total, total >> 8, total >> 16, total >> 24};
         crc = crc_update(crc, length, sizeof(length));
     }
     snprintf(out, APP_PACKAGE_REVISION_SIZE, "%08lx", (unsigned long)(crc ^ UINT32_MAX));
     return ESP_OK;
+}
+
+esp_err_t app_package_revision(app_package_handle_t h, char out[APP_PACKAGE_REVISION_SIZE])
+{
+    return app_package_measure(h, out, NULL);
 }

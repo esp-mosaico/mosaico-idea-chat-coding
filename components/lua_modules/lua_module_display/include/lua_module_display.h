@@ -26,6 +26,19 @@ extern "C" {
 int luaopen_display(lua_State *L);
 
 /**
+ * @brief Copy an owned foreground screen into a host RGB565 buffer
+ *
+ * @param[in] runtime Live runtime with module registration complete
+ * @param[in] job_id Authorized owning job
+ * @param[out] pixels Aligned buffer of width times height RGB565 pixels
+ * @param[in] width Expected screen width
+ * @param[in] height Expected screen height
+ * @return ESP_OK on capture, an error if the screen is unavailable or dimensions differ
+ */
+esp_err_t lua_module_display_capture(claw_lua_runtime_handle_t runtime, const char *job_id,
+                                     uint16_t *pixels, uint16_t width, uint16_t height);
+
+/**
  * @brief Register the display module and its exit cleanup hook with the Lua runtime
  *
  * @param[in] runtime  Lua runtime handle

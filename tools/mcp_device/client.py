@@ -4,14 +4,16 @@
 """Small standard-library client for the device's 2025 Streamable HTTP profile."""
 from __future__ import annotations
 import argparse
+import base64
 import json
 import time
-import urllib.request
+from http.client import HTTPConnection, HTTPSConnection
 import urllib.parse
+import zlib
 
 
 class DeviceMCP:
-    def __init__(self, url: str, timeout: float = 5):
+    def __init__(self, url: str, timeout: float = 12):
         address = urllib.parse.urlsplit(url)
         host = address.hostname
         if not host or address.scheme not in {'http', 'https'}:
@@ -21,6 +23,8 @@ class DeviceMCP:
         port = address.port or 18791
         self.url = urllib.parse.urlunsplit((address.scheme, f'{authority}:{port}', '/mcp', '', ''))
         self.timeout = timeout
+        connection = HTTPSConnection if address.scheme == 'https' else HTTPConnection
+        self._http = connection(host, port, timeout=timeout)
         self.session = None
         self.request_id = 0
         self.protocol = '2025-11-25'
@@ -28,6 +32,20 @@ class DeviceMCP:
         self.rpc('initialize', dict(protocolVersion=self.protocol, capabilities={},
                                    clientInfo=dict(name='esp-claw-device-tools', version='1')))
         self.rpc('notifications/initialized', notification=True)
+
+    def _exchange(self, method, headers, body=None):
+        # Reuse the session socket. Never replay a request after an ambiguous transport failure.
+        try:
+            self._http.request(method, '/mcp', body, headers)
+            with self._http.getresponse() as response:
+                data = response.read()
+                if not 200 <= response.status < 300:
+                    raise RuntimeError(f'MCP HTTP {response.status} {response.reason}')
+                self.session = response.headers.get('Mcp-Session-Id', self.session)
+                return data
+        except Exception:
+            self._http.close()
+            raise
 
     def rpc(self, method: str, params: dict | None = None, *, notification: bool = False):
         body = dict(jsonrpc='2.0', method=method)
@@ -39,12 +57,8 @@ class DeviceMCP:
         headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'}
         if self.session:
             headers.update({'Mcp-Session-Id': self.session, 'MCP-Protocol-Version': self.protocol})
-        request = urllib.request.Request(self.url, json.dumps(body, ensure_ascii=False).encode(), headers)
         started = time.monotonic()
-        # Mutations are never retried: a lost response can follow acceptance.
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:
-            self.session = response.headers.get('Mcp-Session-Id', self.session)
-            data = response.read()
+        data = self._exchange('POST', headers, json.dumps(body, ensure_ascii=False).encode())
         self.timings.append(dict(method=method, tool=(params or {}).get('name'), milliseconds=(time.monotonic() - started) * 1000))
         if not data:
             return None
@@ -79,10 +93,53 @@ class DeviceMCP:
             offset = result['next_offset']
         return result
 
-    def wait(self, job_id: str, timeout: float = 5):
+    def screenshot(self, job_id: str) -> bytes:
+        result = self.rpc('tools/call', dict(name='device.screenshot', arguments=dict(job_id=job_id)))
+        if result.get('isError'):
+            raise RuntimeError(result.get('structuredContent', result))
+        for item in result['content']:
+            if item['type'] == 'image' and item['mimeType'] == 'image/jpeg':
+                return base64.b64decode(item['data'], validate=True)
+        raise ValueError('Missing JPEG screenshot')
+
+    def stage_app(self, app_id: str, files: dict[str, bytes], expected_revision: str | None = None):
+        """Stage an entire desired tree in a fresh project. Return validation for review before installation."""
+        project = dict(app_id=app_id)
+        source = {} if expected_revision is None else dict(expected_revision=expected_revision)
+        inventory = self.call('app.project', dict(project, action='begin', **source))
+        if 'manifest' not in inventory:
+            inventory = self.call('app.project', dict(project, action='files'))
+        if expected_revision is None and inventory['files']:
+            raise ValueError('Project already contains files, finish or discard it before staging')
+        manifest = inventory['manifest']
+        wanted = {path: dict(bytes=len(data), crc32=f'{zlib.crc32(data):08x}') for path, data in files.items()}
+        # Remove replaced entries first so a full package still has room for .part files.
+        for path in sorted(manifest):
+            if wanted.get(path) != manifest[path]:
+                self.call('app.project', dict(project, action='delete_file', path=path))
+        chunk_size = self.call('device.describe')['max_chunk_bytes']
+        for path, data in sorted(files.items()):
+            if manifest.get(path) == wanted[path]:
+                continue
+            for pos in range(0, max(1, len(data)), chunk_size):
+                chunk = data[pos:pos + chunk_size]
+                end = pos + len(chunk)
+                receipt = self.call('app.upload', dict(project, path=path, encoding='base64',
+                    content=base64.b64encode(chunk).decode('ascii'), offset=pos, final=end == len(data)))
+                if receipt['next_offset'] != end:
+                    raise ValueError(f'Unexpected upload cursor for {path}')
+        checked = self.call('app.project', dict(project, action='files'))
+        if checked['manifest'] != wanted:
+            raise ValueError('Staging differs from local package')
+        result = self.call('app.validate', project)
+        if result['revision'] != checked['revision']:
+            raise ValueError('Staging changed during validation')
+        return result
+
+    def wait(self, job_id: str, timeout: float = 12):
         deadline = time.monotonic() + timeout
         while True:
-            job = self.call('lua.jobs', dict(job_id=job_id), allow_error=True)
+            job = self.call('job.status', dict(job_id=job_id), allow_error=True)
             if job.get('status') in {'done', 'failed', 'timeout', 'stopped'}:
                 return job
             if time.monotonic() >= deadline:
@@ -90,11 +147,11 @@ class DeviceMCP:
             time.sleep(.03)
 
     def close(self):
-        if self.session:
-            request = urllib.request.Request(self.url, method='DELETE', headers={
-                'Mcp-Session-Id': self.session, 'MCP-Protocol-Version': self.protocol})
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                response.read()
+        try:
+            if self.session:
+                self._exchange('DELETE', {'Mcp-Session-Id': self.session, 'MCP-Protocol-Version': self.protocol})
+        finally:
+            self._http.close()
             self.session = None
 
 

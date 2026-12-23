@@ -68,7 +68,7 @@ curl 'http://esp-claw.local/api/config/operations?operation_id=12'
 | --- | --- |
 | `APP_SYSTEM_UI_ENABLE` | 启用 LVGL System UI（Launcher 与状态栏，仅带 LCD 开发板可用） |
 | `APP_ENABLE_CLI`、`APP_EVENT_ROUTER`、`APP_SCHEDULER`、`APP_TIME_SYNC`、`APP_MCP_SERVER` | 控制串口控制台、Event Router、调度器、时间同步与 MCP 服务编译 |
-| `APP_MCP_DEVELOPMENT`、`APP_MCP_STACK_PSRAM` | 启用局域网 MCP 远程开发工具；将 12 KiB MCP HTTP 栈置于 PSRAM |
+| `APP_MCP_STACK_PSRAM` | 将 12 KiB MCP HTTP 栈置于 PSRAM。启用 `APP_MCP_SERVER` 即包含 Lua 和 App 开发工具，服务默认开启，可在网页「服务」页关闭。 |
 | `APP_LUA_MODULE_*`、`APP_LUA_DRIVER_*` | 选择编入固件的 Lua 模块与硬件外设驱动 |
 | `CLAW_LUA_LOG_BYTES`、`CLAW_LUA_CONSOLE_OUTPUT`、`CLAW_LUA_NATIVE_RESERVE_BYTES` | 任务日志环上限、串口输出镜像开关与大块原生缓冲余量（PSRAM 板默认 512 KiB） |
 | `CLAW_IM_*` | 选择编译启用的 IM 后端（QQ、飞书、Telegram、微信、Local/Web IM） |

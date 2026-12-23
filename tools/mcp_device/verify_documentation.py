@@ -57,10 +57,10 @@ def verify(url: str, photo: Path, report: Path):
     def wait_for_log(marker):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            logs = client.call('app.logs', dict(job_id=job))['log']
+            logs = client.call('job.logs', dict(job_id=job))['log']
             if marker in logs:
                 return logs
-            state = client.call('app.status', dict(job_id=job))
+            state = client.call('job.status', dict(job_id=job))
             if state['status'] in {'done', 'failed', 'stopped', 'timeout'}:
                 raise RuntimeError(f'App ended before ready: {state}')
             time.sleep(.1)
@@ -80,7 +80,9 @@ def verify(url: str, photo: Path, report: Path):
         for module in ('display', 'storage', 'ir'):
             full = resource(f'espclaw://lua/docs/{module}')
             first = client.call('lua.reference', dict(module=module, kind='doc'))
-            check(f'full {module} resource matches indexed version', len(full.encode()) > 8192 and first['has_more'] and
+            check(f'full {module} resource matches indexed version', len(full.encode()) == first['bytes'] and
+                  first['has_more'] == (first['next_offset'] < first['bytes']) and
+                  full.startswith(first['text']) and
                   hashlib.sha256(full.encode()).hexdigest() == first['sha256'])
 
         project = json.loads(resource('espclaw://app/quickstart'))
@@ -99,16 +101,17 @@ def verify(url: str, photo: Path, report: Path):
             check(f'{module} section resource equals tool pages: {section}', not rest['has_more'] and
                   page['text'] + rest['text'] == text and len(text.encode()) == page['section']['bytes'])
 
-        preflight = {step['tool']: client.call(step['tool'], step['arguments']) for step in project['preflight']}
-        actual_modules = {module['name'] for module in preflight['lua.modules']['modules']}
+        preflight = {step['arguments'].get('topic', 'modules'): client.call(step['tool'], step['arguments'])
+                     for step in project['preflight']}
+        actual_modules = {module['name'] for module in preflight['modules']['modules']}
         check('required modules present', set(project['required_modules']) <= actual_modules)
-        check('display probe available when idle', preflight['lua.probe']['state'] == 'available')
+        check('display probe available when idle', preflight['display']['state'] == 'available')
         limits = project['upload']
         photo_bytes = photo.read_bytes()
         with Image.open(BytesIO(photo_bytes)) as source:
             check('input is JPEG within the upload limit', source.format == 'JPEG' and 8192 < len(photo_bytes) <= limits['file_max_bytes'])
             source_image = source.convert('RGB')
-        client.call('app.begin', dict(app_id=app_id))
+        client.call('app.project', dict(app_id=app_id, action='begin'))
         limit = limits['chunk_max_decoded_bytes']
         for file in project['files']:
             path, encoding = file['path'], file['encoding']
@@ -132,7 +135,7 @@ def verify(url: str, photo: Path, report: Path):
         job = client.call('app.start', dict(app_id=app_id, args=dict(capture_path=root + capture)))['job_id']
         logs = wait_for_log(project['ready_log'])
         check('photo is presented and captured by the App', project['capture_log'] in logs and root + capture in logs)
-        check('display probe detects the running App', client.call('lua.probe', dict(topic='display'))['state'] == 'busy')
+        check('display probe detects the running App', client.call('device.probe', dict(topic='display'))['state'] == 'busy')
         with urlopen(files_url, timeout=20) as response:
             screenshot = response.read()
         screenshot_path = report.with_suffix('.png')
@@ -147,9 +150,9 @@ def verify(url: str, photo: Path, report: Path):
             check('rendered pixels match the uploaded JPEG', frame.format == 'PNG' and mean_error < 18)
         result.update(screenshot=str(screenshot_path), screenshot_sha256=hashlib.sha256(screenshot).hexdigest(),
                       photo_bytes=len(photo_bytes), mean_pixel_error=mean_error)
-        client.call('app.stop', dict(job_id=job))
+        client.call('job.cancel', dict(job_id=job))
         check('App stopped and display released', client.wait(job)['status'] == 'stopped' and
-              client.call('lua.probe', dict(topic='display'))['state'] == 'available')
+              client.call('device.probe', dict(topic='display'))['state'] == 'available')
         check('device boot id unchanged', before == boot_id())
         result['ok'] = True
     except Exception as error:
@@ -158,14 +161,14 @@ def verify(url: str, photo: Path, report: Path):
     finally:
         try:
             if job:
-                state = client.call('app.status', dict(job_id=job))['status']
+                state = client.call('job.status', dict(job_id=job))['status']
                 if state in {'queued', 'running', 'stopping'}:
-                    client.call('app.stop', dict(job_id=job))
+                    client.call('job.cancel', dict(job_id=job))
                     client.wait(job)
             if installed:
                 client.call('app.remove', dict(app_id=app_id, expected_revision=installed))
             if original is not None and app_id not in original:
-                client.call('app.discard', dict(app_id=app_id))
+                client.call('app.project', dict(app_id=app_id, action='discard'))
                 check('original App catalogue preserved', original == list_apps())
             if job:
                 try:

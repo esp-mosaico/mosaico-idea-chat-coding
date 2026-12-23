@@ -4,7 +4,6 @@
 """End-to-end App development over real MCP HTTP, with optional USB screenshots."""
 from __future__ import annotations
 import argparse
-import base64
 import hashlib
 import json
 from pathlib import Path
@@ -30,13 +29,6 @@ screen:beginFrame({clear=args.color or "#16375A"})
 ctx.font, ctx.fillStyle, ctx.textBaseline = "24px sans-serif", "#ffffff", "top"
 ctx:fillText(args.label or "MCP App E2E", 24, 48)
 screen:endFrame()
-if args.capture then
-    local path = storage.join_path(storage.get_root_dir(), "mcp-capture-"..runtime.context().job_id..".png")
-    local frame <close> = assert(screen:screenshot())
-    local capture, err = require("image").save_file(path, frame)
-    assert(capture, err and err.message)
-    print("MCP_APP_CAPTURE", capture.path)
-end
 print("MCP_APP_READY", helper.version, bytes)
 if args.fail then error("MCP_APP_EXPECTED_FAILURE") end
 if args.finite then return {version=helper.version,bytes=bytes,source=runtime.context().source} end
@@ -54,45 +46,35 @@ def verify(url: str, report: Path, wrapper: Path | None, device_id: str | None):
     start = time.monotonic()
     app_id = 'mcp_e2e_' + str(time.time_ns())[-12:]
     output['app_id'] = app_id
-    jobs, temporary_scripts = [], []
+    jobs = []
     output['jobs'] = jobs
-    capture_paths = []
+    report.parent.mkdir(parents=True, exist_ok=True)
     installed = False
     initial_apps = None
     def check(label, condition):
         if not condition:
             raise AssertionError(label)
         output['checks'].append(label)
-    def upload(path, data):
-        if isinstance(data, str): data = data.encode()
-        offset = 0
-        for position in range(0, max(len(data), 1), 6144):
-            chunk = data[position:position+6144]
-            value = client.call('app.upload', dict(app_id=app_id, path=path,
-                content=base64.b64encode(chunk).decode(), encoding='base64', offset=offset,
-                final=position+len(chunk) == len(data)))
-            offset += len(chunk)
-            check(f'upload {path} offset {offset}', value['next_offset'] == offset)
-    def project(version, icon=True):
-        client.call('app.begin', dict(app_id=app_id))
-        upload('scripts/main.lua', MAIN)
-        upload('scripts/helper.lua', 'return {version=' + json.dumps(version) + '}')
-        upload('assets/payload.bin', bytes(range(256)) * 128)
-        if icon: upload('assets/icon.jpg', ICON.read_bytes())
+    def project(version, expected_revision=None):
         manifest = dict(schema_version=1, id=app_id, display_name='MCP App E2E', entry='scripts/main.lua',
-                        args=dict(label='MCP App E2E '+version), visible=True, order=-100)
-        if icon: manifest['icon'] = 'assets/icon.jpg'
-        upload('launcher.json', json.dumps(manifest))
-        return client.call('app.validate', dict(app_id=app_id))
+                        args=dict(label='MCP App E2E '+version), visible=True, order=-100, icon='assets/icon.jpg')
+        files = {
+            'scripts/main.lua': MAIN.encode(),
+            'scripts/helper.lua': ('return {version=' + json.dumps(version) + '}').encode(),
+            'assets/payload.bin': bytes(range(256)) * 128,
+            'assets/icon.jpg': ICON.read_bytes(),
+            'launcher.json': json.dumps(manifest).encode(),
+        }
+        return client.stage_app(app_id, files, expected_revision)
     def wait(job_id, terminal=True):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
-            value = client.call('app.status', dict(job_id=job_id))
+            value = client.call('job.status', dict(job_id=job_id))
             done = value['status'] in {'done', 'failed', 'stopped', 'timeout'}
             if terminal and done: return value
             if not terminal:
                 if done: raise AssertionError('App finished before readiness: '+json.dumps(value))
-                if 'MCP_APP_READY' in client.call('app.logs', dict(job_id=job_id))['log']: return value
+                if 'MCP_APP_READY' in client.call('job.logs', dict(job_id=job_id))['log']: return value
             time.sleep(.05)
         raise TimeoutError(job_id)
     def launch(**args):
@@ -101,21 +83,15 @@ def verify(url: str, report: Path, wrapper: Path | None, device_id: str | None):
         jobs.append(receipt['job_id'])
         return receipt['job_id']
     def stop(job_id):
-        client.call('app.stop', dict(job_id=job_id))
+        client.call('job.cancel', dict(job_id=job_id))
         check('App cooperative stop', wait(job_id)['status'] == 'stopped')
     def screenshot(name, job_id=None):
         if job_id:
-            import urllib.parse
-            logs = client.call('app.logs', dict(job_id=job_id))['log']
-            paths = [line.split('\t',1)[1] for line in logs.splitlines() if line.startswith('MCP_APP_CAPTURE\t')]
-            check('App PNG capture produced', len(paths) == 1)
-            source = paths[0];capture_paths.append(source)
-            relative = source.removeprefix(description['data_root'])
-            target = client.status_url.removesuffix('/api/status')+'/files'+urllib.parse.quote(relative,safe='/')
-            with urllib.request.urlopen(target,timeout=20) as response: data=response.read()
-            check('App PNG downloaded', data.startswith(b'\x89PNG\r\n\x1a\n'))
-            path = report.parent / (report.stem+'-'+name+'.png');path.write_bytes(data)
-            output['screenshots'].append(dict(path=str(path),device_path=source,sha256=hashlib.sha256(data).hexdigest(),source='App display.screenshot'))
+            data = client.screenshot(job_id)
+            check('MCP JPEG captured', data.startswith(bytes.fromhex('ffd8')) and data.endswith(bytes.fromhex('ffd9')))
+            path = report.parent / (report.stem+'-'+name+'.jpg')
+            path.write_bytes(data)
+            output['screenshots'].append(dict(path=str(path), sha256=hashlib.sha256(data).hexdigest(), source='device.screenshot'))
             return
         if wrapper is None: return
         path = report.parent / (report.stem + '-' + name + '.png')
@@ -126,12 +102,7 @@ def verify(url: str, report: Path, wrapper: Path | None, device_id: str | None):
             return
         output['screenshots'].append(dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
     def display_status():
-        script = client.upload('app-display-status.lua', 'return require("display").status()')['path']
-        temporary_scripts.append(script)
-        receipt = client.call('lua.start', dict(path=script, timeout_ms=2000))
-        result = client.wait(receipt['job_id'])
-        check('display ownership query completed', result['status'] == 'done')
-        return result['value']
+        return client.call('device.probe', dict(topic='display'))
     try:
         description = client.call('device.describe')
         check('App development advertised', description['app_development'])
@@ -140,28 +111,31 @@ def verify(url: str, report: Path, wrapper: Path | None, device_id: str | None):
             check('firmware matched App '+topic, bool(reference['text']) and len(reference['sha256']) == 64)
         initial_apps = {entry['app_id'] for entry in client.call('app.list')['apps']}
         check('unique test App id', app_id not in initial_apps)
-        client.call('app.begin', dict(app_id=app_id))
+        client.call('app.project', dict(app_id=app_id, action='begin'))
         check('partial package rejected', 'error' in client.call('app.validate', dict(app_id=app_id), allow_error=True))
         for path in ['../escape.lua', 'x//main.lua', 'a.part']:
             check('invalid upload path '+path, 'error' in client.call('app.upload', dict(
                 app_id=app_id,path=path,content='return true'), allow_error=True))
         revision = project('v1')['revision']
-        check('cross-session project isolation', 'error' in stranger.call('app.files', dict(app_id=app_id), allow_error=True))
+        check('cross-session project isolation', 'error' in stranger.call('app.project', dict(app_id=app_id, action='files'), allow_error=True))
         check('stale staging revision rejected', 'error' in client.call('app.install', dict(
             app_id=app_id,revision='00000000'), allow_error=True))
         client.call('app.install', dict(app_id=app_id,revision=revision)); installed = True
         entry = client.call('app.list', dict(app_id=app_id))
         check('installed DATA App and revision', entry['revision'] == revision and entry['manage_mode'] == 'runtime')
         check('registered entry belongs to App package', '/apps/'+app_id+'/scripts/main.lua' in entry['entry'])
-        first = launch(args=dict(capture=True,label='MCP App E2E v1')); wait(first, terminal=False)
-        logs = client.call('app.logs', dict(job_id=first))
+        first = launch(args=dict(label='MCP App E2E v1')); wait(first, terminal=False)
+        logs = client.call('job.logs', dict(job_id=first))
         check('package-local import and binary asset', 'v1' in logs['log'] and '32768' in logs['log'])
-        check('incremental App logs', client.call('app.logs', dict(job_id=first,since_seq=logs['log_next_seq']))['log'] == '')
+        check('incremental App logs', client.call('job.logs', dict(job_id=first,since_seq=logs['log_next_seq']))['log'] == '')
         check('raw display is owned by App job', display_status().get('job_id') == first)
         screenshot('app-running',first)
-        for tool in ['app.status','app.logs','app.stop']:
+        for tool in ['job.status','job.logs','job.cancel','device.screenshot']:
             check('cross-session '+tool+' denied', 'error' in stranger.call(tool, dict(job_id=first), allow_error=True))
-        updated = project('v2')['revision']
+        before = len(client.timings)
+        updated = project('v2', revision)['revision']
+        check('incremental update sends only manifest and helper', sum(
+            entry['tool'] == 'app.upload' for entry in client.timings[before:]) == 2)
         check('update of running App rejected', 'error' in client.call('app.install', dict(
             app_id=app_id,revision=updated,expected_revision=revision), allow_error=True))
         check('removal of running App rejected', 'error' in client.call('app.remove', dict(
@@ -189,8 +163,8 @@ def verify(url: str, report: Path, wrapper: Path | None, device_id: str | None):
             app_id=app_id,expected_revision=revision),allow_error=True))
         client.call('app.remove',dict(app_id=app_id,expected_revision=updated)); installed = False
         check('App unregistered', app_id not in {a['app_id'] for a in client.call('app.list')['apps']})
-        client.call('app.begin',dict(app_id=app_id));client.call('app.discard',dict(app_id=app_id))
-        check('workspace discarded', 'error' in client.call('app.files',dict(app_id=app_id),allow_error=True))
+        client.call('app.project', dict(app_id=app_id, action='begin'));client.call('app.project', dict(app_id=app_id, action='discard'))
+        check('workspace discarded', 'error' in client.call('app.project', dict(app_id=app_id, action='files'),allow_error=True))
         output['after'] = device_status()
         check('device did not reboot', output['before']['boot_id'] == output['after']['boot_id'])
         output['ok'] = True
@@ -201,20 +175,14 @@ def verify(url: str, report: Path, wrapper: Path | None, device_id: str | None):
         cleanup = []
         for job_id in jobs:
             try:
-                state = client.call('app.status',dict(job_id=job_id),allow_error=True)
+                state = client.call('job.status',dict(job_id=job_id),allow_error=True)
                 if state.get('status') in {'queued','running','stopping'}: stop(job_id)
             except Exception as error: cleanup.append(str(error))
         try:
             if installed:
                 current = client.call('app.list',dict(app_id=app_id))
                 client.call('app.remove',dict(app_id=app_id,expected_revision=current['revision']))
-            client.call('app.discard',dict(app_id=app_id))
-            for path in capture_paths:
-                source = 'return require("storage").remove(args.path)'
-                script = client.upload('remove-app-capture.lua',source)['path'];temporary_scripts.append(script)
-                receipt = client.call('lua.start',dict(path=script,args=dict(path=path),timeout_ms=2000))
-                check('App capture file cleaned',client.wait(receipt['job_id'])['status']=='done')
-            for path in temporary_scripts: client.call('lua.remove',dict(path=path))
+            client.call('app.project', dict(app_id=app_id, action='discard'))
             if initial_apps is not None:
                 check('original App catalogue preserved', initial_apps == {a['app_id'] for a in client.call('app.list')['apps']})
         except Exception as error: cleanup.append(str(error))

@@ -32,10 +32,10 @@ restart it. Mosaico's board-only SDK patch owns protocol state within the
 responder allocation, allocates task control dynamically with FreeRTOS WithCaps,
 and keeps its root in external BSS; it adds no internal static storage.
 
-Edge Agent builds the server with `CONFIG_APP_MCP_SERVER` and development tools
-with `CONFIG_APP_MCP_DEVELOPMENT`; the host starts the listener after Lua Runtime
-initialization. Development tools preserve the trusted-LAN policy; no OAuth,
-public-network authentication or 2026 protocol profile is claimed.
+Edge Agent includes development tools with `CONFIG_APP_MCP_SERVER`. The host
+starts the listener after Lua Runtime initialization when `mcp_server_enabled`
+is true (the default). Disabling the service stops HTTP and mDNS advertisement.
+The endpoint requires a trusted LAN because it has no client authentication.
 See the component README for wire behavior, ownership and resource bounds.
 
 App development borrows the application's `claw_app_service` alongside Runtime.
@@ -45,6 +45,14 @@ to modify active packages. App registry owns manifest validation and locked
 rename-based commits; MCP owns bounded session staging and transport encoding.
 MCP job contexts stay scoped to their session, while Launcher retains its own
 host identity. There is no separate App worker or transport-owned App registry.
+
+The host supplies build metadata and a fixed probe chunk. External clients retrieve
+documentation from the linked repository directly. For Mosaico screenshots the
+server checks job ownership, then the display provider verifies the active job
+under its own lock. Encoding occurs after unlocking. A capture temporarily uses
+one RGB565 frame, a bounded 128 KiB JPEG buffer and transport encoding buffers.
+Incremental App staging copies the registered DATA tree under the registry lock,
+checks its revision and keeps all subsequent writes inside the session project.
 
 ## Verification
 

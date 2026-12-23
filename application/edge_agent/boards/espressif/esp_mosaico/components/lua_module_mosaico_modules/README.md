@@ -6,7 +6,11 @@
 
 ### `mosaico_modules.list()`
 
-Returns an array containing the current `left` and `right` slot snapshots.
+Starts discovery if necessary and returns an array containing the current `left` and `right` slot snapshots.
+
+### `mosaico_modules.snapshot()`
+
+Returns the same array without starting discovery, requesting scans or claiming slots. Returns `nil, err` if the manager is stopped.
 
 ### `mosaico_modules.get(slot)`
 
