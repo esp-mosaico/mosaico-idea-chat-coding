@@ -13,7 +13,7 @@
 #include "unity.h"
 
 #define MCP_TEST_HTTP_STACK_BYTES   (12 * 1024)
-#define MCP_TEST_HTTP_WAIT_S        2
+#define MCP_TEST_HTTP_WAIT_S        5
 #define MCP_TEST_DISCOVERY_MS       10
 #define MCP_TEST_SCRIPT_TIMEOUT_MS  5000
 #define MCP_TEST_SHORT_TIMEOUT_MS   10
@@ -27,6 +27,7 @@ static void assert_task_caps(uint32_t caps)
     TEST_ASSERT_EQUAL_HEX32(caps, config->task_caps);
     TEST_ASSERT_EQUAL(MCP_TEST_HTTP_STACK_BYTES, config->stack_size);
     TEST_ASSERT_EQUAL(MCP_TEST_HTTP_WAIT_S, config->recv_wait_timeout);
+    TEST_ASSERT_EQUAL(MCP_TEST_HTTP_WAIT_S, config->send_wait_timeout);
 }
 
 static char *discover_json(void)

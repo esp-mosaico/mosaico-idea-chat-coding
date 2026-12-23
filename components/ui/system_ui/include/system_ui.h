@@ -77,6 +77,18 @@ esp_err_t system_ui_quiesce(uint32_t timeout_ms);
 bool system_ui_is_started(void);
 
 /**
+ * @brief Get the system UI language.
+ * @return Static language tag (zh-CN or en), or NULL on lock failure.
+ */
+const char *system_ui_get_language(void);
+
+/**
+ * @brief Select Wi-Fi setup on the home screen for display after an App exits.
+ * @return ESP_OK if selected, ESP_ERR_NOT_SUPPORTED if unavailable, or a display lock error.
+ */
+esp_err_t system_ui_prepare_wifi_setup(void);
+
+/**
  * @brief Switch the display to the system UI home screen
  *
  * @return

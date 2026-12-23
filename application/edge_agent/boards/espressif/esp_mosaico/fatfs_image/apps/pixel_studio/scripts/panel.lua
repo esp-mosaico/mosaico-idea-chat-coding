@@ -4,10 +4,13 @@ local Panel = {}
 Panel.__index = Panel
 
 local FFT_FRAMES, MUSIC_BANDS = 256, 8
+local MUSIC_BUFFER_MS = 100
 -- Map normalized PCM and Hann-corrected dBFS to the display's original level scales.
 local PCM_FULL_SCALE = 32768
 local SPECTRUM_FLOOR_DB, SPECTRUM_RANGE_DB = -78, 70
-local pins = {left=48, right=47}
+local SCAN_MS, STRIP_RETRY_MS = 250, 2000
+local SENSOR_RETRY_MS = 1500
+local MATRIX_TYPE = "matrix_led"
 -- Caps on one channel and the sum of all 192 channel values, before user dimming.
 local CHANNEL_LIMIT, FRAME_BUDGET = 48, 2048
 local BMI270_COUNTS_PER_G = 16384  -- board configuration uses the +/-2 g range
@@ -17,12 +20,17 @@ local function close(handle)
 end
 
 function Panel.new(confirmed)
-    return setmetatable({confirmed=confirmed, status="preview", retry=0, scan=0}, Panel)
+    local self=setmetatable({status="checking", retry=0, scan=0}, Panel)
+    self:poll(0)
+    if self.unknown and self.unknown.slot==confirmed then self:confirm() end
+    return self
 end
 
 function Panel:release(clear)
     if self.strip and clear then pcall(self.strip.clear,self.strip) end
     close(self.strip)
+    close(self.lease)
+    self.lease=nil
     self.strip,self.slot,self.generation=nil,nil,nil
 end
 
@@ -40,48 +48,77 @@ function Panel:__close()
     self:stopSensor()
 end
 
-function Panel:detect()
-    local slots=modules.list()
-    local candidate,unknown
-    for _,s in ipairs(slots or {}) do
-        if s.presence=="present" and s.owner=="free" and pins[s.slot] then
-            if s.descriptor and s.descriptor.type=="matrix_led" then
-                candidate=s
-            elseif s.descriptor_state=="invalid" and not s.descriptor then
-                if self.confirmed==s.slot then
-                    candidate=candidate or s
-                elseif not unknown then unknown=s.slot end
-            end
-        end
-    end
-    if self.strip and (not candidate or self.slot~=candidate.slot or self.generation~=candidate.generation) then
-        if self.confirmed==self.slot then
-            self.confirmed=nil
-            candidate=nil
-        end
-        self:release(false)
-    end
-    self.unknown=unknown
-    if not candidate then
-        self.confirmed=nil
-        self.status=unknown and "confirm" or "preview"
+local function attach(self,candidate)
+    self.unknown=nil
+    local manual=candidate.descriptor_state=="invalid"
+    local options=manual and {allow_invalid_descriptor=true} or {type=MATRIX_TYPE}
+    local lease=modules.claim(candidate.slot,options)
+    if not lease then
+        self.status="busy"
         return
     end
-    if self.strip or self.retry>0 then return end
-    local ok,strip=pcall(led.new,pins[candidate.slot],64)
-    if not ok then
-        self.status,self.retry="busy",2000
+    -- Claiming advances the generation once. Reject a swap since detection or confirmation.
+    local info=lease:info()
+    if not info or info.slot~=candidate.slot or info.owner~="claimed" or info.presence~="present" or
+       info.generation~=candidate.generation+1 or not info.pins or not info.pins.h4 then
+        close(lease)
+        self.status="checking"
         return
     end
-    self.strip,self.slot,self.generation=strip,candidate.slot,candidate.generation
+    local ok,strip=pcall(led.new,info.pins.h4,64)
+    if not ok or not strip then
+        close(lease)
+        self.status,self.retry="busy",STRIP_RETRY_MS
+        return
+    end
+    self.lease,self.strip,self.slot,self.generation=lease,strip,info.slot,info.generation
     self.status=self.slot
 end
 
-function Panel:poll(dt)
+function Panel:confirm()
+    if self.unknown then attach(self,self.unknown) end
+end
+
+function Panel:detect()
+    if self.lease then
+        local info=self.lease:info()
+        if info and info.generation==self.generation and info.owner=="claimed" and info.presence=="present" then return end
+        self:release(false)
+    end
+    local slots=modules.list()
+    local candidate,unknown,busy,checking
+    for _,s in ipairs(slots or {}) do
+        if s.presence=="present" then
+            if s.descriptor and s.descriptor.type==MATRIX_TYPE then
+                if s.owner=="free" then candidate=s else busy=true end
+            elseif s.descriptor_state=="invalid" and not s.descriptor and s.owner=="free" then
+                unknown=unknown or s
+            elseif s.descriptor_state=="unknown" then checking=true end
+        elseif s.presence=="unknown" then checking=true end
+    end
+    self.unknown=nil
+    if candidate and self.retry==0 then
+        attach(self,candidate)
+    elseif busy or candidate then
+        self.status="busy"
+    elseif unknown then
+        self.unknown,self.status=unknown,"confirm"
+    else
+        self.status=(not slots or checking) and "checking" or "missing"
+    end
+end
+
+function Panel:rescan()
+    if self.lease then return end
+    local ok=modules.rescan()
+    self.status,self.scan,self.retry="checking",ok and SCAN_MS or 0,0
+end
+
+function Panel:poll(dt,force)
     self.scan=self.scan-dt
     self.retry=math.max(0,self.retry-dt)
-    if self.scan>0 then return end
-    self.scan=250
+    if self.scan>0 and not force then return end
+    self.scan=SCAN_MS
     self:detect()
 end
 
@@ -114,37 +151,56 @@ end
 function Panel:show(state)
     if self.strip and not pcall(send,self,state) then
         self:release(true)
-        self.status,self.retry="busy",2000
+        self.status,self.retry="busy",STRIP_RETRY_MS
+        return false
     end
+    return true
 end
 
 local function axis(a,key)
     return a[key:sub(2)]*(key:sub(1,1)=="-" and -1 or 1)
 end
 
-local function readSensor(self,mode)
-    if mode=="music" then
-        if not self.analyzer then
-            local audio=require("audio")
-            self.input=assert(audio.open_input())
-            local format=self.input:info()
-            self.pcmBytes=FFT_FRAMES*format.bytes_per_frame
-            format.fft_size,format.window_size,format.bands=FFT_FRAMES,FFT_FRAMES,MUSIC_BANDS
-            self.meter=assert(audio.meter(format))
-            self.analyzer=assert(audio.spectrum(format))
-        end
-        local pcm=assert(self.input:read(self.pcmBytes,0))
-        if #pcm==0 then return nil end
+local function readMusic(self)
+    if not self.analyzer then
+        local audio=require("audio")
+        self.input=assert(audio.open_input({buffer_ms=MUSIC_BUFFER_MS}))
+        local format=self.input:info()
+        self.pcmBytes=FFT_FRAMES*format.bytes_per_frame
+        self.remaining=self.pcmBytes
+        self.readLimit=math.ceil(format.sample_rate*format.buffer_ms/1000/FFT_FRAMES)+1
+        format.fft_size,format.window_size,format.bands=FFT_FRAMES,FFT_FRAMES,MUSIC_BANDS
+        self.meter=assert(audio.meter(format))
+        self.analyzer=assert(audio.spectrum(format))
+    end
+    -- A display tick spans several FFT windows. Drain at most one ring and keep short peaks.
+    local peak
+    for _=1,self.readLimit do
+        local pcm=assert(self.input:read(self.remaining,0))
+        if #pcm==0 then break end
+        self.remaining=self.remaining-#pcm
+        if self.remaining==0 then self.remaining=self.pcmBytes end
         local level,levelErr=self.meter:push(pcm)
         local spectrum,spectrumErr=self.analyzer:push(pcm)
         if level==nil or spectrum==nil then error(levelErr or spectrumErr) end
-        if not level or not spectrum then return nil end
-        spectrum.rms=level.rms*PCM_FULL_SCALE
-        for i,db in ipairs(spectrum.bands) do
-            spectrum.bands[i]=(db-SPECTRUM_FLOOR_DB)*255/SPECTRUM_RANGE_DB
+        if level and spectrum then
+            spectrum.rms=level.rms*PCM_FULL_SCALE
+            if peak then
+                peak.rms=math.max(peak.rms,spectrum.rms)
+                for i,db in ipairs(spectrum.bands) do peak.bands[i]=math.max(peak.bands[i],db) end
+            else peak=spectrum end
         end
-        return spectrum
     end
+    if peak then
+        for i,db in ipairs(peak.bands) do
+            peak.bands[i]=(db-SPECTRUM_FLOOR_DB)*255/SPECTRUM_RANGE_DB
+        end
+    end
+    return peak
+end
+
+local function readSensor(self,mode)
+    if mode=="music" then return readMusic(self) end
     if not self.imu then
         local orientation=require("board_manager").get_orientation()
         self.axes=orientation and orientation.imu or {x="+x",y="+y"}
@@ -166,10 +222,14 @@ function Panel:sample(mode,dt)
     self.sensorRetry=self.sensorRetry-dt
     if self.sensorRetry>0 then return end
     local ok,value=pcall(readSensor,self,mode)
-    if ok then return value end
+    if ok then
+        if value then self.sensorError=nil end
+        return value
+    end
+    if not self.sensorError then print("pixel_studio",mode,tostring(value)) end
     self:stopSensor()
     self.sensorError=mode=="music" and "mic" or "imu"
-    self.sensorRetry=1500
+    self.sensorRetry=SENSOR_RETRY_MS
 end
 
 return Panel

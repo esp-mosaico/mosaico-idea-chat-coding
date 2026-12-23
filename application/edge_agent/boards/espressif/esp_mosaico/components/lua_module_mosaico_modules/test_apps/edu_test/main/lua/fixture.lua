@@ -14,6 +14,12 @@ end
 local function press(key)
     assert(buttons[key],"Missing control "..key)()
 end
+local function loading()
+    for _,node in ipairs(assert(lv.inspect({max_nodes=8})).nodes) do
+        if node.type=="spinner" and not node.hidden then return true end
+    end
+    return false
+end
 mock.lvgl=setmetatable({process_events=function()
     lv.process_events(0,8)
     now=now+120
@@ -24,7 +30,10 @@ mock.lvgl=setmetatable({process_events=function()
 end},{__index=lv})
 mock.time={millis=function() return now end,elapsed_ms=function(start) return now-start end}
 mock.app={
-    ready=function() return true end,
+    ready=function()
+        assert(not loading(),"App reported ready on the loading screen")
+        return true
+    end,
     list=function()
         local entries={}
         for id in pairs(apps) do
@@ -68,6 +77,7 @@ local device={
 }
 mock.mosaico_modules={
     watch=function()
+        assert(loading(),"hub started discovery without feedback")
         return {close=close,next=function()
             if changed then changed=false; return {} end
             return nil,{code="timeout"}
@@ -77,6 +87,7 @@ mock.mosaico_modules={
     get=function(slot) return slot=="left" and left or right end,
     rescan=function() return true end,
     open_education=function(slot,id,generation)
+        assert(loading(),id.." opened the driver without feedback")
         local s=mock.mosaico_modules.get(slot)
         assert(s.generation==generation and id==current and s.education_app==id and s.owner=="free")
         opened=opened+1

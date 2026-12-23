@@ -127,7 +127,75 @@ static void make_dir(const char *path)
     TEST_ASSERT_TRUE(mkdir(path, 0755) == 0 || errno == EEXIST);
 }
 
-static void begin(void)
+// Script the native QR worker without a network request. Only the submit callback sees the token.
+typedef struct {
+    bool allowed, active, confirmed, submitted;
+} login_fixture_t;
+
+static login_fixture_t s_login;
+
+claw_im_wechat_state_t __wrap_claw_im_host_wechat_state(claw_im_host_handle_t host)
+{
+    return CLAW_WECHAT_UNBOUND;
+}
+
+claw_im_wechat_qr_handle_t __wrap_claw_im_host_get_wechat_qr(claw_im_host_handle_t host)
+{
+    return (claw_im_wechat_qr_handle_t)host;
+}
+
+esp_err_t __wrap_claw_im_wechat_qr_device_start(claw_im_wechat_qr_handle_t qr)
+{
+    s_login.active = true;
+    return ESP_OK;
+}
+
+esp_err_t __wrap_claw_im_wechat_qr_device_read(claw_im_wechat_qr_handle_t qr, claw_im_wechat_qr_status_t *out)
+{
+    assert(s_login.active);
+    *out = (claw_im_wechat_qr_status_t) {
+        .active = !s_login.confirmed, .completed = s_login.confirmed,
+        .account_id = "account", .token = "private", .session_key = "hidden", .qr_data_url = "scan",
+    };
+    strcpy(out->status, s_login.confirmed ? "confirmed" : "waiting_scan");
+    return ESP_OK;
+}
+
+esp_err_t __wrap_claw_im_wechat_qr_device_cancel(claw_im_wechat_qr_handle_t qr)
+{
+    assert(s_login.active);
+    s_login.active = false;
+    return ESP_OK;
+}
+
+static bool authorize_login(void *ctx, const char *job)
+{
+    return job && *job && s_login.allowed;
+}
+
+static esp_err_t login_revision(void *ctx, uint32_t *revision)
+{
+    *revision = 7;
+    return ESP_OK;
+}
+
+static esp_err_t submit_login(void *ctx, const claw_im_wechat_qr_status_t *login, uint32_t revision, uint32_t *op)
+{
+    assert(revision == 7 && !strcmp(login->token, "private"));
+    *op = 9;
+    s_login.submitted = true;
+    return ESP_OK;
+}
+
+static esp_err_t poll_login(void *ctx, uint32_t op, bool *done, esp_err_t *result)
+{
+    assert(op == 9 && s_login.submitted && !s_login.active);
+    *done = true;
+    *result = ESP_OK;
+    return ESP_OK;
+}
+
+static void begin_with_login(const lua_module_im_wechat_t *wechat)
 {
     memset(&s_lua, 0, sizeof(s_lua));
     s_lua.context = (claw_execution_context_t) {
@@ -158,8 +226,13 @@ static void begin(void)
     const claw_im_session_config_t sessions = {.agent = (void *)1, .bindings_namespace = "im-test", .publish = publish};
     TEST_ASSERT_EQUAL(ESP_OK, claw_im_session_create(&sessions, &s_lua.sessions));
     TEST_ASSERT_EQUAL(ESP_OK, claw_im_session_select(s_lua.sessions, "web", "host-chat", UINT32_MAX));
-    TEST_ASSERT_EQUAL(ESP_OK, lua_module_im_register(s_lua.runtime, s_lua.gateway, s_lua.sessions));
+    TEST_ASSERT_EQUAL(ESP_OK, lua_module_im_register(s_lua.runtime, s_lua.gateway, s_lua.sessions, wechat));
     TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_start(s_lua.runtime));
+}
+
+static void begin(void)
+{
+    begin_with_login(NULL);
 }
 
 static void end(void)
@@ -198,6 +271,34 @@ static void check(const char *code, claw_lua_job_status_t status, const char *fr
     }
     free(json);
     TEST_ASSERT_TRUE(found);
+}
+
+TEST_CASE("device login requires an authorized job, redacts secrets and releases QR ownership on VM exit", "[im][lua]")
+{
+    s_login = (login_fixture_t) {
+        0
+    };
+    const lua_module_im_wechat_t integration = {
+        .host = (claw_im_host_handle_t) &s_login, .authorize = authorize_login, .revision = login_revision,
+        .submit = submit_login, .poll = poll_login,
+    };
+    begin_with_login(&integration);
+    check("local w=require('im').wechat; assert(w.status().state=='unbound'); return w.login_start()",
+          CLAW_LUA_JOB_FAILED, "forbidden");
+    TEST_ASSERT_FALSE(s_login.active);
+    s_login.allowed = true;
+    check("local w=require('im').wechat; assert(w.login_start()); local s=w.login_status();"
+          "assert(not s.token and not s.session_key and not s.account_id and s.qr_data_url=='scan');"
+          "assert(not w.login_confirm()); return s.status", CLAW_LUA_JOB_DONE, "waiting_scan");
+    TEST_ASSERT_FALSE(s_login.active);
+    TEST_ASSERT_FALSE(s_login.submitted);
+    s_login.confirmed = true;
+    check("local w=require('im').wechat; assert(w.login_start()); assert(not w.login_confirm());"
+          "local s=w.login_status(); assert(s.account_id=='account' and not s.token and not s.qr_data_url);"
+          "assert(w.login_confirm()); return w.login_status().status", CLAW_LUA_JOB_DONE, "saved");
+    TEST_ASSERT_FALSE(s_login.active);
+    TEST_ASSERT_TRUE(s_login.submitted);
+    end();
 }
 
 static void check_path(const char *format, const char *path, claw_lua_job_status_t status, const char *fragment)

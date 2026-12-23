@@ -534,6 +534,37 @@ void display_service_set_default_screen_locked(lv_obj_t *screen);
  */
 lv_obj_t *display_service_default_screen(void);
 
+/**
+ * @brief Share one immutable SYSTEM font file with other display clients
+ *
+ * @note Hold the display lock. A successful caller owns the first reference and
+ *       must release it after destroying all fonts that use the buffer.
+ *
+ * @param[in] path   Nonempty SYSTEM-relative path
+ * @param[in] bytes  Non-NULL, free-compatible file buffer
+ * @param[in] size   Buffer length in bytes
+ * @return true if the service took ownership, false if the caller retains ownership
+ */
+bool display_service_share_font_locked(const char *path, uint8_t *bytes, size_t size);
+
+/**
+ * @brief Retain the shared SYSTEM font if its path matches
+ *
+ * @note Hold the display lock. Release the reference after destroying the fonts.
+ *
+ * @param[in]  path  Non-NULL SYSTEM-relative path
+ * @param[out] size  Non-NULL length output, set only on success
+ * @return Immutable file bytes, or NULL if unavailable
+ */
+const uint8_t *display_service_acquire_font_locked(const char *path, size_t *size);
+
+/**
+ * @brief Drop a shared font reference under the display lock, freeing the last one
+ *
+ * @param[in] bytes  Buffer previously shared or acquired, or NULL
+ */
+void display_service_release_font_locked(const uint8_t *bytes);
+
 #ifdef __cplusplus
 }
 #endif

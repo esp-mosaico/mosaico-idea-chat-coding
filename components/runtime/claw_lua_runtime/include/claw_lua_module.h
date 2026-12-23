@@ -119,6 +119,15 @@ int claw_lua_runtime_require_approval(lua_State *L, const char *api);
 void *claw_lua_module_context(lua_State *L, const char *name);
 
 /**
+ * @brief Borrow a registered native module instance after registration has finished
+ *
+ * @param[in] runtime Runtime kept alive throughout use
+ * @param[in] open Native module constructor identifying the implementation
+ * @return Borrowed module context, or NULL if absent. The module owns synchronization.
+ */
+void *claw_lua_runtime_module_instance(claw_lua_runtime_handle_t runtime, lua_CFunction open);
+
+/**
  * @brief Check whether cancellation, deadline expiration or os.exit has ended a VM's work
  *
  * @param[in] L  Lua state of a managed VM

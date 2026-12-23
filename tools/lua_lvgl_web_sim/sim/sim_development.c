@@ -29,6 +29,7 @@ static const char *const s_system_roots[] = {"/system"};
 static const char *const s_data_roots[] = {"/storage", "/apps", "/app", "/uploads", "/tmp", SIM_TEMP_ROOT};
 
 typedef struct sim_module_t {
+    lua_CFunction open;
     char *name;
     void *ctx;
     void (*delete_ctx)(void *);
@@ -195,11 +196,24 @@ esp_err_t claw_lua_runtime_register_module(claw_lua_runtime_handle_t runtime, co
         free(entry);
         return ESP_ERR_NO_MEM;
     }
+    entry->open = open;
     entry->ctx = module_ctx;
     entry->delete_ctx = delete_ctx;
     entry->next = runtime->modules;
     runtime->modules = entry;
     return ESP_OK;
+}
+
+void *claw_lua_runtime_module_instance(claw_lua_runtime_handle_t runtime, lua_CFunction open)
+{
+    if (runtime && open) {
+        for (const sim_module_t *entry = runtime->modules; entry; entry = entry->next) {
+            if (entry->open == open) {
+                return entry->ctx;
+            }
+        }
+    }
+    return NULL;
 }
 
 void *claw_lua_module_context(lua_State *L, const char *name)

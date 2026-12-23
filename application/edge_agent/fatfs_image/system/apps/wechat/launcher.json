@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "wechat",
+  "display_name": "微信",
+  "entry": "scripts/main.lua",
+  "icon": "assets/icon.jpg",
+  "args": {},
+  "visible": true,
+  "allow_voice": false
+}

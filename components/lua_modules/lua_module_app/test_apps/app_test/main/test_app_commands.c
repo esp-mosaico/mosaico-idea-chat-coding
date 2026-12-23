@@ -243,6 +243,7 @@ TEST_CASE("repeated Launcher selections reuse the App until it exits", "[app]")
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(s_fixture.apps, APP_TEST_UI_APP, &s_launch, initial));
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(s_fixture.apps, APP_TEST_UI_APP, &s_launch, repeated));
     TEST_ASSERT_EQUAL_STRING(initial, repeated);
+    TEST_ASSERT_FALSE(claw_app_service_is_builtin_launcher_job(s_fixture.apps, initial, APP_TEST_UI_APP));
     TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_cancel(s_fixture.runtime, initial, &s_launch));
     assert_job_status(initial, CLAW_LUA_JOB_STOPPED);
 
@@ -523,7 +524,7 @@ static void stage_builtin_flow(void)
     join_path(system_root, claw_test_runner_root(), "system_apps");
     stage_flow_app(system_root, "test_hub", true, "return {slot='left',generation=7}");
     stage_flow_app(system_root, "test_child", false, "assert(args.slot=='left'); local ok,err=require('app').start('test_hub'); "
-                     "assert(not ok and err.code=='denied'); return 'returned'");
+                   "assert(not ok and err.code=='denied'); return 'returned'");
     TEST_ASSERT_EQUAL(ESP_OK, app_registry_add_directory(system_root));
     TEST_ASSERT_EQUAL(ESP_OK, app_registry_reload());
 }
@@ -595,11 +596,14 @@ TEST_CASE("only the current desktop flow can hand off to a foreground successor"
 
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_open_from_launcher(apps, "test_hub", desktop, hub));
     wait_flow(hub, 1);
+    TEST_ASSERT_TRUE(claw_app_service_is_builtin_launcher_job(apps, hub, "test_hub"));
+    TEST_ASSERT_FALSE(claw_app_service_is_builtin_launcher_job(apps, hub, "test_child"));
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(apps, hub, APP_TEST_PEER_APP, NULL, child));
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(apps, hub, "test_other", NULL, child));
     TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_app_service_start_next(apps, hub, "missing", NULL, child));
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start_next(apps, hub, "test_child", "{\"slot\":\"left\"}", child));
     wait_flow(child, 2);
+    TEST_ASSERT_FALSE(claw_app_service_is_builtin_launcher_job(apps, child, "test_child"));
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_app_service_start_next(apps, hub, "test_hub", NULL, next));
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start_next(apps, child, "test_hub", NULL, hub));
     wait_flow(hub, 1);

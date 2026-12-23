@@ -18,5 +18,5 @@ foreach(name hub keypad knob light_1 light_2 power ir_env touch motion drive nfc
 endforeach()
 file(WRITE "${harness}" "${source}\n${checks}\n")
 idf_component_register(SRCS "test_education.c" EMBED_TXTFILES "${harness}" "${art}" EMBED_FILES "${font}"
-    PRIV_REQUIRES claw_test_lua claw_test_runner lua_module_display lua_module_lvgl lua_module_image unity
+    PRIV_REQUIRES claw_test_lua claw_test_runner display_service lua_module_display lua_module_lvgl lua_module_image unity
     WHOLE_ARCHIVE)

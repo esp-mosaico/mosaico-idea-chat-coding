@@ -96,11 +96,12 @@ menu "App Config"
                 is configured separately for all MQTT clients.
 
         config APP_MCP_SERVER
-            bool "Enable native MCP script server"
+            bool "Enable MCP server with Lua and App development tools (trusted LAN only)"
             default y
             help
-                Create the native script server and expose its mcp_server Lua module.
-                A startup script or the application starts the listening endpoint.
+                Expose the mcp_server Lua module and start the listener after
+                Lua initialization unless disabled in Web Console > Services.
+                Clients can run Lua and install Apps without authentication.
 
         config APP_MCP_STACK_PSRAM
             bool "Place MCP HTTP task stack in PSRAM"
@@ -112,15 +113,6 @@ menu "App Config"
                 and synchronization stay internal. Requires flash auto-suspend
                 because uploads and query VMs can access flash from this task.
                 Listener startup fails if the PSRAM allocation cannot be met.
-
-        config APP_MCP_DEVELOPMENT
-            bool "Enable MCP Lua development tools (trusted LAN only)"
-            depends on APP_MCP_SERVER
-            default n
-            help
-                Start the MCP listener with module docs, session-scoped script upload,
-                syntax checking, asynchronous jobs, logs and cancellation. This uses
-                the existing unauthenticated LAN policy; enable only for development.
 
         config APP_PKG
             bool "Enable store package manager"
@@ -366,6 +358,7 @@ menu "Lua Modules"
 
     config APP_LUA_MODULE_LVGL
         bool "Enable LVGL Lua module"
+        select LV_USE_QRCODE
         default y
 
     config APP_LUA_MODULE_MAGNETOMETER

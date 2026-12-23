@@ -27,7 +27,7 @@ ESP-Claw `edge_agent` 使用 `menuconfig`（`sdkconfig`）提供编译期默认�
 
 | 配置域 | 生效方式 |
 | --- | --- |
-| `wifi` | 测试新 STA 连接，成功后保存；测试期间保留原 AP，20 秒超时失败恢复原配置 |
+| `wifi` | 首次配置 STA 时先保存再连接。驱动失败、连接断开或 20 秒内未获得 IP 时，设备会在 10 秒后重试。更换网络时保留原热点，获取 IP 后保存新凭据，20 秒内未成功则恢复原配置并在后台重连 |
 | `llm` | 下一次 Agent 迭代生效，进行中的调用使用原快照 |
 | `im.telegram`、`im.qq`、`im.feishu`、`im.wechat` | 各渠道独立热更新；关闭后释放后端连接资源 |
 | `web_search`、`http_policy` | 下一次调用使用新配置，进行中的调用保留原快照 |
@@ -50,7 +50,7 @@ curl 'http://esp-claw.local/api/config/operations?operation_id=12'
 ```
 
 - 返回 `202` 仅表示受理，需轮询 `/api/config/operations` 直到 `done: true` 再查看 `ok` 与组件状态（`applied`、`applying`、`requires_restart`、`saved`、`failed`、`unavailable`）。
-- 多组件更新按顺序执行并在首个失败处停止；运行时应用失败会保留原记录并尝试回退原运行配置。损坏的组件记录不影响查看其他设置，修复需完整替换或恢复备份。
+- 多组件更新按顺序执行，首个失败后停止。除首次配网外，运行时应用失败会保留原记录并尝试回退原运行配置。损坏的组件记录不影响查看其他设置，修复需完整替换或恢复备份。
 
 ## Wi‑Fi CLI
 
@@ -68,7 +68,7 @@ curl 'http://esp-claw.local/api/config/operations?operation_id=12'
 | --- | --- |
 | `APP_SYSTEM_UI_ENABLE` | 启用 LVGL System UI（Launcher 与状态栏，仅带 LCD 开发板可用） |
 | `APP_ENABLE_CLI`、`APP_EVENT_ROUTER`、`APP_SCHEDULER`、`APP_TIME_SYNC`、`APP_MCP_SERVER` | 控制串口控制台、Event Router、调度器、时间同步与 MCP 服务编译 |
-| `APP_MCP_DEVELOPMENT`、`APP_MCP_STACK_PSRAM` | 启用局域网 MCP 远程开发工具；将 12 KiB MCP HTTP 栈置于 PSRAM |
+| `APP_MCP_STACK_PSRAM` | 将 12 KiB MCP HTTP 栈置于 PSRAM。启用 `APP_MCP_SERVER` 即包含 Lua 和 App 开发工具，服务默认开启，可在网页「服务」页关闭。 |
 | `APP_LUA_MODULE_*`、`APP_LUA_DRIVER_*` | 选择编入固件的 Lua 模块与硬件外设驱动 |
 | `CLAW_LUA_LOG_BYTES`、`CLAW_LUA_CONSOLE_OUTPUT`、`CLAW_LUA_NATIVE_RESERVE_BYTES` | 任务日志环上限、串口输出镜像开关与大块原生缓冲余量（PSRAM 板默认 512 KiB） |
 | `CLAW_IM_*` | 选择编译启用的 IM 后端（QQ、飞书、Telegram、微信、Local/Web IM） |

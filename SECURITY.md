@@ -13,4 +13,4 @@ ESP-Claw is **not currently included in the Espressif Bug Bounty Program**. Whil
 
 ## Deployment Security Boundaries
 
-Note that `edge_agent`'s LAN **Web Console** and optional **MCP Development** endpoints assume a trusted local network and do not provide built-in authentication. Never expose them directly to the public Internet; see the [Security & Permissions](https://esp-claw.com/en/develop/architecture/security-model/) documentation for details.
+Edge Agent enables the **MCP server** by default. Clients with network access can run Lua and install Apps without authentication. Disable it in Web Console → Services when unused. Both the Web Console and MCP require a trusted LAN. Never expose them directly to the public Internet. See [Security & Permissions](https://esp-claw.com/en/develop/architecture/security-model/).

@@ -27,13 +27,13 @@ def verify(url, wrapper, device_id, output):
     def upload(path, data):
         client.call('app.upload',dict(app_id=app_id,path=path,encoding='base64',content=base64.b64encode(data.encode()).decode()))
     def status():
-        with urllib.request.urlopen(client.status_url,timeout=5) as response: return json.load(response)
+        with urllib.request.urlopen(client.status_url,timeout=client.timeout) as response: return json.load(response)
     def run(**args):
         return client.call('app.start',dict(app_id=app_id,args=args))['job_id']
     try:
         initial = {app['app_id'] for app in client.call('app.list')['apps']}
         report['before'] = status()
-        client.call('app.begin',dict(app_id=app_id))
+        client.call('app.project',dict(app_id=app_id,action='begin'))
         upload('scripts/helper.lua','return {value=17}')
         upload('scripts/main.lua', '''local helper=require("helper")
 if args.hold then
@@ -47,15 +47,16 @@ return {value=helper.value,source=require("runtime").context().source}
         upload('launcher.json',json.dumps(dict(schema_version=1,id=app_id,display_name='MCP persistence test',entry='scripts/main.lua',visible=False)))
         revision = client.call('app.validate',dict(app_id=app_id))['revision']
         client.call('app.install',dict(app_id=app_id,revision=revision));installed=True
+        client.call('app.project',dict(app_id=app_id,action='discard'))
         job = run(hold=True)
         for _ in range(100):
-            if 'PERSIST_READY' in client.call('app.logs',dict(job_id=job))['log']: break
+            if 'PERSIST_READY' in client.call('job.logs',dict(job_id=job))['log']: break
             time.sleep(.05)
         else: raise TimeoutError('App did not become ready')
         client.close()
         client = DeviceMCP(url)
         check('installed package survives session DELETE',client.call('app.list',dict(app_id=app_id))['revision']==revision)
-        check('deleted session job is not visible to a new session','error' in client.call('app.status',dict(job_id=job),allow_error=True))
+        check('deleted session job is not visible to a new session','error' in client.call('job.status',dict(job_id=job),allow_error=True))
         query = client.upload('persistence-display-query.lua','return require("display").status()')['path']
         for _ in range(50):
             receipt = client.call('lua.start',dict(path=query,timeout_ms=2000))
@@ -73,11 +74,11 @@ return {value=helper.value,source=require("runtime").context().source}
         if process.returncode: raise RuntimeError(process.stderr or process.stdout)
         report['restart'] = json.loads(process.stdout)
         # Reconnect only read operations after the deliberate restart; no write is replayed.
-        deadline = time.monotonic()+40
+        deadline = time.monotonic()+90
         while True:
             try:
                 with urllib.request.urlopen(client.status_url,timeout=3) as response: after=json.load(response)
-                if after['boot_id'] != report['before']['boot_id']: break
+                if after['boot_id'] != report['before']['boot_id'] and after['runtime_ready']: break
             except (OSError,ValueError): pass
             if time.monotonic()>deadline: raise TimeoutError('Device did not return on LAN')
             time.sleep(.25)
@@ -98,7 +99,7 @@ return {value=helper.value,source=require("runtime").context().source}
             if installed:
                 current=client.call('app.list',dict(app_id=app_id))
                 client.call('app.remove',dict(app_id=app_id,expected_revision=current['revision']))
-            client.call('app.discard',dict(app_id=app_id))
+            client.call('app.project',dict(app_id=app_id,action='discard'))
             if query:client.call('lua.remove',dict(path=query))
             if initial is not None:check('original App catalogue preserved',initial=={a['app_id'] for a in client.call('app.list')['apps']})
             client.close()

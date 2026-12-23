@@ -5,6 +5,7 @@
  */
 #include "claw_im_host.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,8 @@
 #endif
 #if CONFIG_CLAW_IM_WECHAT
 #include "claw_im_wechat.h"
+#include "wechat_api.h"
+#include "wechat_http.h"
 #endif
 
 #define IM_HOST_BINDINGS_NAMESPACE "claw_im"
@@ -55,6 +58,9 @@ struct claw_im_host_t {
 #endif
 #if CONFIG_CLAW_IM_WECHAT
     claw_im_wechat_handle_t wechat;
+    // Published by the worker, reset after drain. Readers never touch the replaceable handle.
+    atomic_int wechat_state;
+    atomic_uint last_poll_ms;
 #endif
 };
 
@@ -282,6 +288,10 @@ esp_err_t claw_im_host_create(const claw_im_host_config_t *config, claw_im_host_
     *ret_handle = NULL;
     claw_im_host_handle_t handle = calloc(1, sizeof(*handle));
     ESP_RETURN_ON_FALSE(handle, ESP_ERR_NO_MEM, TAG, "no memory for IM host");
+#if CONFIG_CLAW_IM_WECHAT
+    atomic_init(&handle->wechat_state, CLAW_WECHAT_DISABLED);
+    atomic_init(&handle->last_poll_ms, 0);
+#endif
     handle->agent = config->agent;
     handle->publish = config->publish;
     handle->publish_ctx = config->publish_ctx;
@@ -451,7 +461,45 @@ esp_err_t claw_im_host_apply_feishu(claw_im_host_handle_t handle, const feishu_s
 #endif
 }
 
+claw_im_wechat_state_t claw_im_host_wechat_state(claw_im_host_handle_t h)
+{
 #if CONFIG_CLAW_IM_WECHAT
+    if (h) {
+        int state = atomic_load(&h->wechat_state);
+        uint32_t last = atomic_load(&h->last_poll_ms);
+        uint32_t age = (uint32_t)(esp_timer_get_time() / 1000) - last;
+        if (state == CLAW_WECHAT_CONNECTED && age > CLAW_IM_WECHAT_HTTP_MAX_TIMEOUT_MS) {
+            return CLAW_WECHAT_RETRYING;
+        }
+        return state;
+    }
+#endif
+    return CLAW_WECHAT_DISABLED;
+}
+
+void claw_im_host_wechat_disconnected(claw_im_host_handle_t h)
+{
+#if CONFIG_CLAW_IM_WECHAT
+    if (h) {
+        int connected = CLAW_WECHAT_CONNECTED;
+        atomic_compare_exchange_strong(&h->wechat_state, &connected, CLAW_WECHAT_CONNECTING);
+    }
+#endif
+}
+
+#if CONFIG_CLAW_IM_WECHAT
+static void wechat_poll_result(esp_err_t result, void *ctx)
+{
+    claw_im_host_handle_t h = ctx;
+    if (result == ESP_OK) {
+        atomic_store(&h->last_poll_ms, (uint32_t)(esp_timer_get_time() / 1000));
+        atomic_store(&h->wechat_state, CLAW_WECHAT_CONNECTED);
+    } else {
+        atomic_store(&h->wechat_state, result == CLAW_IM_WECHAT_AUTH_FAILED ?
+                     CLAW_WECHAT_AUTH_FAILED : CLAW_WECHAT_RETRYING);
+    }
+}
+
 static esp_err_t start_wechat(claw_im_host_handle_t handle, const wechat_settings_t *settings)
 {
     const claw_im_wechat_client_config_t client = {.token = settings->wechat_token,
@@ -461,6 +509,8 @@ static esp_err_t start_wechat(claw_im_host_handle_t handle, const wechat_setting
     esp_err_t err;
     if (!handle->wechat) {
         const claw_im_wechat_config_t wechat = {.gateway = handle->gateway,
+                                                .on_poll = wechat_poll_result,
+                                                .poll_ctx = handle,
                                                 .client = &client,
                                                 .storage_root_dir = handle->attachment_root,
                                                 .max_inbound_file_bytes = handle->max_inbound_file_bytes,
@@ -473,7 +523,14 @@ static esp_err_t start_wechat(claw_im_host_handle_t handle, const wechat_setting
             err = claw_im_wechat_set_client(handle->wechat, &client);
         }
     }
-    return err == ESP_OK ? claw_im_wechat_start(handle->wechat) : err;
+    if (err == ESP_OK) {
+        atomic_store(&handle->wechat_state, CLAW_WECHAT_CONNECTING);
+        err = claw_im_wechat_start(handle->wechat);
+    }
+    if (err != ESP_OK) {
+        atomic_store(&handle->wechat_state, CLAW_WECHAT_RETRYING);
+    }
+    return err;
 }
 #endif
 
@@ -485,17 +542,13 @@ esp_err_t claw_im_host_apply_wechat(claw_im_host_handle_t handle, const wechat_s
     if (strcmp(settings->wechat_enabled, "true") == 0 && settings->wechat_token[0]) {
         return start_wechat(handle, settings);
     }
-    if (!handle->wechat) {
-        return ESP_OK;
-    }
-    esp_err_t err = claw_im_wechat_stop(handle->wechat, IM_HOST_RECONFIGURE_MS);
-    if (err == ESP_OK) {
-        err = claw_im_wechat_delete(handle->wechat);
-    }
-    if (err == ESP_OK) {
+    if (handle->wechat) {
+        ESP_RETURN_ON_ERROR(claw_im_wechat_stop(handle->wechat, IM_HOST_RECONFIGURE_MS), TAG, "Stop WeChat");
+        ESP_RETURN_ON_ERROR(claw_im_wechat_delete(handle->wechat), TAG, "Delete WeChat");
         handle->wechat = NULL;
     }
-    return err;
+    atomic_store(&handle->wechat_state, settings->wechat_token[0] ? CLAW_WECHAT_DISABLED : CLAW_WECHAT_UNBOUND);
+    return ESP_OK;
 #else
     return ESP_ERR_NOT_SUPPORTED;
 #endif

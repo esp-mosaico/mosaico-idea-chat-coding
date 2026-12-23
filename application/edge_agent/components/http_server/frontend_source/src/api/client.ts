@@ -15,10 +15,11 @@ export type ConfigComponentStatus = {
   apply_mode: 'runtime' | 'restart';
   revision: number;
   active_revision: number;
+  retrying?: boolean;
   state: 'applied' | 'applying' | 'saved' | 'requires_restart' | 'failed' | 'unavailable';
   error: string;
 };
-export type ConfigMeta = { providers: ConfigComponentStatus[] };
+export type ConfigMeta = { providers: ConfigComponentStatus[]; pending_operation_id?: number };
 export type ConfigResponse = Partial<AppConfig> & { _meta: ConfigMeta };
 export type ConfigOperation = {
   operation_id: number;
@@ -82,6 +83,7 @@ export type StatusInfo = {
   wifi_connected: boolean;
   ip: string;
   sta_ssid?: string;
+  sta_error?: string;
   /** dBm, 0 while disconnected. */
   sta_rssi?: number;
   ap_active: boolean;

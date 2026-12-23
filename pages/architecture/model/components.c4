@@ -53,7 +53,7 @@ model {
       description '源码职责域；分组本身不是运行实例'
       metadata { source 'components/network/' }
       wifi_manager = component 'wifi_manager' {
-        description 'Wi-Fi 连接与 AP / STA 管理'
+        description '以 APSTA 启动，未配网时 STA 保持空闲，管理热点策略与 STA 重连'
         metadata { source 'components/network/wifi_manager/' }
       }
       captive_dns = component 'captive_dns' {
@@ -86,7 +86,7 @@ model {
         metadata { source 'components/media/audio_playback/' }
       }
       display_service = native_service 'display_service' {
-        description '显示会话、触摸观察与显示资源协调'
+        description '管理显示会话和触摸观察，在系统界面与 Lua LVGL 间按引用计数共享只读 SYSTEM 字体数据'
         metadata { source 'components/media/display_service/' }
       }
       esp_painter = component 'esp_painter' {
@@ -149,7 +149,7 @@ model {
           metadata { source 'components/lua_modules/lua_module_im/src/claw_im_gateway.c' }
         }
         local = native_service 'Local / Web backend' {
-          description 'Gateway 的 web / local 私有后端；web 出站调用 HTTP 注册的 outbound 回调；不在 Session 历史中的正文由 Catalog 存为投递并推送 webim.notice，随历史的 notices 返回。'
+          description 'Gateway 的 web / local 私有后端；web 出站调用 HTTP 注册的 outbound 回调；原样回复只触发会话刷新，Catalog 保存独立通知并推送 webim.notice，随历史的 notices 返回。'
           metadata { source 'components/lua_modules/lua_module_im/src/claw_im_local.c' }
         }
         sessions = native_service 'IM Session bindings' {
@@ -215,7 +215,7 @@ model {
         metadata { source 'components/lua_modules/lua_module_net/' }
       }
       wifi = lua_module 'lua_module_wifi' {
-        description 'Wi-Fi 状态、扫描与持久化切换；借用 wifi_manager，切换经应用注入的设置连接器提交并在失败时回滚'
+        description '借用 wifi_manager 查询状态与扫描，通过应用注入的设置连接器提交 STA 凭据'
         metadata { source 'components/lua_modules/lua_module_wifi/' }
       }
       pkg = lua_module 'lua_module_pkg' {

@@ -44,7 +44,7 @@ async function until(check, label) {
   assert.fail(`Timed out: ${label}`);
 }
 
-async function setup(width, page = 'basic', approval = undefined, config = {}) {
+async function setup(width, page = 'basic', approval = undefined, config = {}, device = {}) {
   const w = new Window({
     url: `http://device.test/?lang=en#${page}`,
     settings: { disableJavaScriptFileLoading: true, disableCSSFileLoading: true },
@@ -59,9 +59,18 @@ async function setup(width, page = 'basic', approval = undefined, config = {}) {
   w.marked = { parse: (text) => `<p>${text}</p>` };
   w.DOMPurify = { sanitize: (text) => text };
   w.WebSocket = class {
+    static OPEN = 1;
     static CLOSING = 2;
     readyState = 1;
-    send() {}
+    constructor() {
+      w.setTimeout(() => this.onopen?.(), 0);
+    }
+    send(data) {
+      const { session } = JSON.parse(data);
+      queueMicrotask(() => this.onmessage?.({
+        data: JSON.stringify({ type: 'subscribed', session, boot_id: 'ui-test' }),
+      }));
+    }
     close() {
       this.readyState = 3;
     }
@@ -135,6 +144,10 @@ async function setup(width, page = 'basic', approval = undefined, config = {}) {
     );
     const path = url.pathname;
     requests.push({ path, search: url.search, method: options.method ?? 'GET', body: options.body });
+    if (device.fetch) {
+      const custom = await device.fetch({ path, url, options, respond, metadata, values });
+      if (custom) return custom;
+    }
     if (path === '/api/llm/models') {
       const result = await modelResponse(JSON.parse(options.body));
       return respond(result.body ?? result, result.status ?? 200);
@@ -556,6 +569,238 @@ test('Mobile edits mount the save bar outside the page scroller', async () => {
       () => !app.w.document.querySelector('.app-footer .save-panel'),
       'save bar dismissed',
     );
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Basic settings resumes a pending configuration on a new page and tolerates a lost poll', async () => {
+  let polls = 0;
+  const device = {
+    fetch({ path, url, respond, metadata, values }) {
+      if (path === '/api/config') {
+        const meta = metadata();
+        if (polls < 2) meta.pending_operation_id = 31;
+        return respond({ ...values, wifi_ssid: polls < 2 ? '' : 'enrolled', _meta: meta });
+      }
+      if (path === '/api/config/operations') {
+        assert.equal(url.searchParams.get('operation_id'), '31');
+        if (++polls === 1) throw new TypeError('channel changed');
+        return respond({ operation_id: 31, ok: true, done: true, _meta: metadata() });
+      }
+    },
+  };
+  const app = await setup(390, 'basic', undefined, {}, device);
+  try {
+    const doc = app.w.document;
+    assert.match(doc.body.textContent, /Connecting to Wi-Fi/);
+    await until(() => doc.querySelector('.form-field input')?.value === 'enrolled', 'refreshed SSID');
+    assert.equal(polls, 2);
+    assert.equal(app.requests.some(r => r.method === 'POST'), false);
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
+for (const lostResponse of [false, true]) {
+  test(`First Wi-Fi failure keeps the saved password baseline (lost response: ${lostResponse})`, async () => {
+    let writes = 0;
+    let lostRead = false;
+    const device = {
+      fetch({ path, options, respond, metadata, values }) {
+        if (path === '/api/status') {
+          return respond({ boot_id: 'ui-test', wifi_connected: false, sta_ssid: values.wifi_ssid,
+            sta_error: writes === 1 ? 'ESP_ERR_WIFI_PASSWORD' : '', ap_active: true, automation: {} });
+        }
+        if (path !== '/api/config') return;
+        if (options.method === 'POST') {
+          const patch = JSON.parse(options.body);
+          ++writes;
+          values.wifi_ssid = patch.wifi_ssid ?? values.wifi_ssid;
+          values.wifi_password = patch.wifi_password ? '********' : '';
+        }
+        if (lostResponse && writes === 1 && options.method !== 'POST' && !lostRead) {
+          lostRead = true;
+          throw new app.w.TypeError('still reconnecting');
+        }
+        const meta = metadata();
+        const wifi = meta.providers.find(item => item.id === 'wifi');
+        wifi.revision = writes;
+        if (writes === 1) Object.assign(wifi, { state: 'failed', retrying: true, error: 'ESP_ERR_WIFI_PASSWORD' });
+        if (options.method === 'POST') {
+          if (lostResponse && writes === 1) throw new TypeError('channel changed after commit');
+          return respond({ operation_id: writes, ok: writes !== 1, done: true, error: wifi.error, _meta: meta }, 202);
+        }
+        return respond({ ...values, _meta: meta });
+      },
+    };
+    const app = await setup(390, 'basic', undefined, {}, device);
+    try {
+      const doc = app.w.document;
+      const fields = doc.querySelectorAll('.form-field input');
+      const edit = (index, value) => {
+        fields[index].value = value;
+        fields[index].dispatchEvent(new app.w.Event('input', { bubbles: true }));
+      };
+      const save = () => [...doc.querySelectorAll('button')].find(button => button.textContent === 'Save Tab');
+      edit(0, 'first');
+      edit(1, 'test-password');
+      save().click();
+      await until(() => fields[1].value === '********', 'masked saved password');
+      assert.match(doc.body.textContent, /Wi-Fi authentication failed/);
+      assert.match(doc.body.textContent, /will retry/);
+      assert.equal(writes, 1);
+      edit(1, '');
+      save().click();
+      await until(() => writes === 2, 'password cleared');
+      const posts = app.requests.filter(r => r.method === 'POST');
+      assert.deepEqual(JSON.parse(posts[1].body), { wifi_password: '', _revisions: { wifi: 1 } });
+      assert.deepEqual(app.errors, []);
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test('A late lease clears the enrollment failure before a later disconnect', async () => {
+  let connected = false;
+  let confirmed = false;
+  const device = {
+    fetch({ path, respond, metadata, values }) {
+      if (path === '/api/status') {
+        return respond({ boot_id: 'ui-test', wifi_connected: connected, sta_ssid: 'home',
+          ip: '10.0.0.5', ap_active: true, automation: {} });
+      }
+      if (path === '/api/config') {
+        const meta = metadata();
+        confirmed ||= connected;
+        Object.assign(meta.providers.find(item => item.id === 'wifi'), confirmed
+          ? { state: 'applied', revision: 1, active_revision: 1 }
+          : { state: 'failed', revision: 1, active_revision: 0, retrying: true, error: 'ESP_ERR_TIMEOUT' });
+        return respond({ ...values, wifi_ssid: 'home', _meta: meta });
+      }
+    },
+  };
+  const app = await setup(390, 'basic', undefined, {}, device);
+  try {
+    const doc = app.w.document;
+    assert.match(doc.body.textContent, /Connection timed out/);
+    connected = true;
+    doc.dispatchEvent(new app.w.Event('visibilitychange'));
+    await until(() => confirmed && doc.body.textContent.includes('Connected to home'), 'late connection');
+    connected = false;
+    doc.dispatchEvent(new app.w.Event('visibilitychange'));
+    await until(() => doc.body.textContent.includes('Connecting to Wi-Fi'), 'new attempt');
+    assert.doesNotMatch(doc.body.textContent, /Connection timed out/);
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Basic settings separates the current network from a failed switch after reopening', async () => {
+  const device = {
+    fetch({ path, respond, metadata, values }) {
+      if (path === '/api/status') {
+        return respond({ boot_id: 'ui-test', wifi_connected: true, sta_ssid: 'original',
+          ip: '10.0.0.5', ap_active: true, automation: {} });
+      }
+      if (path === '/api/config') {
+        const meta = metadata();
+        Object.assign(meta.providers.find(item => item.id === 'wifi'), {
+          state: 'failed', revision: 2, active_revision: 2, error: 'ESP_ERR_WIFI_PASSWORD',
+        });
+        return respond({ ...values, wifi_ssid: 'original', _meta: meta });
+      }
+    },
+  };
+  const app = await setup(390, 'basic', undefined, {}, device);
+  try {
+    const text = app.w.document.body.textContent;
+    assert.match(text, /Connected to original at 10.0.0.5/);
+    assert.match(text, /The last Wi-Fi change failed. Wi-Fi authentication failed/);
+    assert.doesNotMatch(text, /will retry/);
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
+for (const width of [390, 1440]) {
+  test(`Web IM isolates new conversations and sends across repeated creation at ${width}px`, async () => {
+    const histories = new Map();
+    const device = {
+      fetch({ path, options, respond }) {
+        if (path === '/api/webim/sessions') {
+          if (options.method !== 'POST') return respond({ items: [], has_more: false, next_cursor: 0, boot_id: 'ui-test' });
+          const session = 'created-' + histories.size;
+          histories.set(session, []);
+          return respond({ session, title: session, source: 'web', activity_order: histories.size,
+            can_send: true, run_state: 'idle', reply_channel: 'web' }, 201);
+        }
+        if (path === '/api/webim/send') {
+          const { session, text } = JSON.parse(options.body);
+          histories.get(session).push({ seq: 1, role: 'user', text }, { seq: 2, role: 'assistant', text: 'done' });
+          return respond({ boot_id: 'ui-test', session_id: histories.size }, 202);
+        }
+        if (path.endsWith('/messages')) {
+          const messages = histories.get(path.split('/').at(-2));
+          return respond({ messages, total: messages.length, revision: 1, has_more: false, next_before: 0,
+            run_state: 'idle', boot_id: 'ui-test' });
+        }
+      },
+    };
+    const app = await setup(width, 'webim', undefined, {}, device);
+    try {
+      const doc = app.w.document;
+      for (const text of ['first', 'second', 'third']) {
+        const fresh = [...doc.querySelectorAll('button')].find(button =>
+          button.textContent === 'New conversation' || button.getAttribute('aria-label') === 'New conversation');
+        fresh.click();
+        assert.equal(doc.querySelectorAll('.chat-message').length, 0);
+        const input = doc.querySelector('.chat-input');
+        assert.equal(input.value, '');
+        input.value = text;
+        input.dispatchEvent(new app.w.Event('input', { bubbles: true }));
+        const send = doc.querySelector('.chat-send');
+        assert.equal(send.disabled, false);
+        send.click();
+        await until(() => doc.querySelector('.chat-message-assistant')?.textContent === 'done', 'reply received');
+        assert.equal(doc.querySelector('.chat-message-user').textContent, text);
+      }
+      assert.equal(histories.size, 3);
+      assert.deepEqual(app.errors, []);
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+test('Web IM restores saved replies and notices without showing tool results as user bubbles', async () => {
+  const messages = [
+    { seq: 1, role: 'user', text: 'Check the board' },
+    { seq: 2, role: 'user', text: '[detached:results]\n\n[detached:completed]\ntool: lua_exec\ncall_id: one\nresult:\n{"ok":true}' },
+    { seq: 3, role: 'assistant', text: 'Board ready' },
+  ];
+  const app = await setup(1440, 'webim', undefined, {}, {
+    fetch({ path, respond }) {
+      if (path.endsWith('/messages')) {
+        return respond({ messages, notices: [{ id: 1, after: 2, text: 'Connected' }],
+          total: messages.length, revision: 1, has_more: false, next_before: 0,
+          run_state: 'idle', boot_id: 'ui-test' });
+      }
+    },
+  });
+  try {
+    const doc = app.w.document;
+    await until(() => doc.querySelector('[data-role="assistant"]'), 'saved answer');
+    assert.deepEqual([...doc.querySelectorAll('.chat-message')].map(row => [row.dataset.role, row.textContent]), [
+      ['user', 'Check the board'],
+      ['notice', 'Connected'],
+      ['assistant', 'Board ready'],
+    ]);
     assert.deepEqual(app.errors, []);
   } finally {
     await app.close();

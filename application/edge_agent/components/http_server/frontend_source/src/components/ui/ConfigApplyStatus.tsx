@@ -7,7 +7,7 @@ export const ConfigApplyStatus: Component<{ groups: ConfigGroup[] }> = (props) =
     Object.values(appConfigProviders()).filter((item) => props.groups.includes(item.group));
   const pending = () => relevant().filter((item) => item.state === 'requires_restart');
   const inactive = () => relevant().some((item) => item.state === 'saved');
-  const failed = () => relevant().filter((item) => item.state === 'failed');
+  const failed = () => relevant().filter((item) => item.state === 'failed' && item.id !== 'wifi');
   return (
     <div class="page-inset py-2 text-xs text-[var(--color-text-muted)]" aria-live="polite">
       <Show when={configApplying()}>{t('configApplying')}</Show>

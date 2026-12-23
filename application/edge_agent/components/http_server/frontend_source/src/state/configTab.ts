@@ -3,6 +3,7 @@ import { createStore, reconcile, type SetStoreFunction } from 'solid-js/store';
 import type { AppConfig, ConfigGroup } from '../api/client';
 import {
   appConfig,
+  WifiSavedError,
   ensureConfigGroups,
   isGroupLoaded,
   configGeneration,
@@ -13,7 +14,7 @@ import {
 import { markDirty, type TabId } from './dirty';
 import { pushToast } from './toast';
 import { t } from '../i18n';
-import { diffConfigPatch } from '../api/client';
+import { diffConfigPatch, COMPONENT_FIELDS } from '../api/client';
 
 export type ConfigTabOptions<T extends object> = {
   tab: TabId;
@@ -133,7 +134,19 @@ export function createConfigTab<T extends object>(options: ConfigTabOptions<T>):
       );
     } catch (err) {
       if (version !== configGeneration()) return;
-      setError((err as Error).message);
+      if (err instanceof WifiSavedError) {
+        // Adopt saved, masked credentials while keeping edits to other components.
+        const draft = options.fromForm(form);
+        const stored = appConfig();
+        for (const key of COMPONENT_FIELDS.wifi) draft[key] = stored[key];
+        batch(() => {
+          baseline = clone(options.toForm(stored));
+          setForm(reconcile(options.toForm(draft)));
+          setBaselineTick(value => value + 1);
+        });
+      } else {
+        setError((err as Error).message);
+      }
       pushToast((err as Error).message || (t('saveError') as string), 'error', 5000);
       throw err;
     } finally {

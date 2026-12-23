@@ -40,7 +40,7 @@ typedef struct app_instance_t {
     claw_lua_job_id_t job;
     claw_lua_ipc_handle_t endpoint;
     cJSON *commands;
-    bool background, ready, stopping, launcher_owned, voice_owned, allow_voice;
+    bool background, ready, stopping, builtin_launcher, launcher_owned, voice_owned, allow_voice;
     uint64_t voice_session;
 } app_instance_t;
 typedef struct command_reply_t {
@@ -402,6 +402,8 @@ static esp_err_t start(claw_app_service_handle_t h, const char *id, const char *
             voice->background = instance->background;
         }
         instance->launcher_owned = from_launcher;
+        // A foreground handoff participates in launcher reuse, but is not a direct user selection.
+        instance->builtin_launcher = from_launcher && !previous && entry.readonly && !instance->background;
         instance->voice_owned = voice != NULL;
         instance->voice_session = voice ? context->session_id : 0;
         char name[CLAW_LUA_JOB_NAME_SIZE];
@@ -921,6 +923,18 @@ esp_err_t claw_app_service_command_result(claw_app_service_handle_t h, const cla
     }
     xSemaphoreGive(h->commands_lock);
     return err;
+}
+
+bool claw_app_service_is_builtin_launcher_job(claw_app_service_handle_t h, const char *job, const char *app_id)
+{
+    if (!h || !job || !app_id) {
+        return false;
+    }
+    xSemaphoreTake(h->commands_lock, portMAX_DELAY);
+    const app_instance_t *i = find_instance(h, job, true);
+    bool allowed = i && !i->stopping && i->builtin_launcher && !strcmp(i->id, app_id);
+    xSemaphoreGive(h->commands_lock);
+    return allowed;
 }
 
 esp_err_t claw_app_service_ready(claw_app_service_handle_t h, const char *job)

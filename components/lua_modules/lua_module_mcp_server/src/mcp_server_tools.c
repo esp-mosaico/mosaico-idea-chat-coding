@@ -14,15 +14,14 @@ typedef struct {
     bool readonly;
 } tool_definition_t;
 static const tool_definition_t definitions[] = {
-    {"device.describe", "Read this first: Lua workflow, device paths and transport limits.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}", true},
-    {"lua.modules", "List runtime limits and the registered modules with their documentation paths. Presence does not prove hardware readiness.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}", true},
+    {"device.describe", "Read this first: board, firmware, development repository and guide URLs, device paths and upload limits.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}", true},
     {
-        "lua.reference", "Read firmware API docs or examples. Use kind=sections and module to discover section ids, then read a doc with section. Follow next_offset while has_more. kind=index lists references.",
-        "{\"type\":\"object\",\"properties\":{\"module\":{\"type\":\"string\",\"maxLength\":63},\"kind\":{\"type\":\"string\",\"enum\":[\"doc\",\"example\",\"index\",\"sections\"]},\"path\":{\"type\":\"string\",\"maxLength\":255},\"section\":{\"type\":\"string\",\"maxLength\":95},\"offset\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1048576},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":8192}},\"additionalProperties\":false}", true
+        "device.probe", "Read a live snapshot without claiming hardware. modules includes VM limits. Optional resource filter applies only to resources.",
+        "{\"type\":\"object\",\"properties\":{\"topic\":{\"type\":\"string\",\"enum\":[\"system\",\"hardware\",\"display\",\"expansion\",\"resources\",\"modules\"]},\"resource\":{\"type\":\"string\",\"maxLength\":95}},\"required\":[\"topic\"],\"additionalProperties\":false}", true
     },
     {
-        "lua.probe", "Read display service readiness and exclusive use without acquiring the panel. State is a snapshot.",
-        "{\"type\":\"object\",\"properties\":{\"topic\":{\"type\":\"string\",\"enum\":[\"display\"]}},\"required\":[\"topic\"],\"additionalProperties\":false}", true
+        "device.screenshot", "Capture the foreground screen of a running job owned by this session. Returns an MCP image when supported.",
+        "{\"type\":\"object\",\"properties\":{\"job_id\":{\"type\":\"string\",\"maxLength\":31}},\"required\":[\"job_id\"],\"additionalProperties\":false}", true
     },
     {
         "lua.upload", "Stage a UTF-8 Lua file in this session's DATA workspace. Start offset=0; append at returned next_offset. final=true publishes an immutable versioned path. Never execute until publication.",
@@ -37,19 +36,19 @@ static const tool_definition_t definitions[] = {
         "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"maxLength\":255},\"args\":{\"type\":\"object\"},\"name\":{\"type\":\"string\",\"maxLength\":31},\"timeout_ms\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":120000}},\"required\":[\"path\"],\"additionalProperties\":false}", false
     },
     {
-        "lua.jobs", "List this session's jobs, or get a status/result snapshot by job_id.",
+        "job.status", "List this session's jobs, or get a status/result snapshot by job_id.",
         "{\"type\":\"object\",\"properties\":{\"job_id\":{\"type\":\"string\",\"maxLength\":31}},\"additionalProperties\":false}", true
     },
     {
-        "lua.logs", "Read bounded job logs. Pass the previous log_next_seq as since_seq; log_truncated means retained history was lost.",
+        "job.logs", "Read bounded job logs. Pass the previous log_next_seq as since_seq; log_truncated means retained history was lost.",
         "{\"type\":\"object\",\"properties\":{\"job_id\":{\"type\":\"string\",\"maxLength\":31},\"since_seq\":{\"type\":\"string\",\"maxLength\":20},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":8192}},\"required\":[\"job_id\"],\"additionalProperties\":false}", true
     },
     {
-        "lua.cancel", "Request cooperative cancellation of an owned job. Poll until terminal status to confirm resource cleanup.",
+        "job.cancel", "Request cooperative cancellation of an owned job. Poll until terminal status to confirm resource cleanup.",
         "{\"type\":\"object\",\"properties\":{\"job_id\":{\"type\":\"string\",\"maxLength\":31}},\"required\":[\"job_id\"],\"additionalProperties\":false}", false
     },
     {
-        "lua.result", "Read a large JSON result by job_id, never by an arbitrary filesystem path. Paginate using next_offset.",
+        "job.result", "Read a large JSON result by job_id, never by an arbitrary filesystem path. Paginate using next_offset.",
         "{\"type\":\"object\",\"properties\":{\"job_id\":{\"type\":\"string\",\"maxLength\":31},\"offset\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":131072},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":8192}},\"required\":[\"job_id\"],\"additionalProperties\":false}", true
     },
     {
@@ -57,24 +56,16 @@ static const tool_definition_t definitions[] = {
         "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"maxLength\":255}},\"required\":[\"path\"],\"additionalProperties\":false}", false
     },
     {
-        "app.reference", "Read the upload-ready photo App quickstart (no pagination), package spec, development guide or Lua starter example.",
-        "{\"type\":\"object\",\"properties\":{\"topic\":{\"type\":\"string\",\"enum\":[\"quickstart\",\"spec\",\"guide\",\"example\"]},\"offset\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1048576},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":8192}},\"required\":[\"topic\"],\"additionalProperties\":false}", true
-    },
-    {
         "app.list", "List installed Apps or inspect one App including its CRC32 package revision and readonly/runtime origin.",
         "{\"type\":\"object\",\"properties\":{\"app_id\":{\"type\":\"string\",\"maxLength\":63}},\"additionalProperties\":false}", true
     },
     {
-        "app.begin", "Create or resume a session App project. Four projects per session; this never changes an installed App.",
-        "{\"type\":\"object\",\"properties\":{\"app_id\":{\"type\":\"string\",\"maxLength\":63}},\"required\":[\"app_id\"],\"additionalProperties\":false}", false
+        "app.project", "Manage session staging. begin with expected_revision copies an installed DATA App into a fresh project for incremental updates. files inventories staging. delete_file requires path. discard drops staging only.",
+        "{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"begin\",\"files\",\"delete_file\",\"discard\"]},\"app_id\":{\"type\":\"string\",\"maxLength\":63},\"expected_revision\":{\"type\":\"string\",\"maxLength\":8},\"path\":{\"type\":\"string\",\"maxLength\":191}},\"required\":[\"action\",\"app_id\"],\"additionalProperties\":false}", false
     },
     {
         "app.upload", "Upload a package-relative file in UTF-8 or base64. Offset counts decoded bytes; append only at next_offset. final completes one file. Include launcher.json, scripts and all assets.",
         "{\"type\":\"object\",\"properties\":{\"app_id\":{\"type\":\"string\",\"maxLength\":63},\"path\":{\"type\":\"string\",\"maxLength\":191},\"content\":{\"type\":\"string\",\"maxLength\":10924},\"encoding\":{\"type\":\"string\",\"enum\":[\"utf8\",\"base64\"]},\"offset\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":524288},\"final\":{\"type\":\"boolean\"}},\"required\":[\"app_id\",\"path\",\"content\"],\"additionalProperties\":false}", false
-    },
-    {
-        "app.files", "Inventory the current session project, including staging files. CRC32 revision is not an authenticity check.",
-        "{\"type\":\"object\",\"properties\":{\"app_id\":{\"type\":\"string\",\"maxLength\":63}},\"required\":[\"app_id\"],\"additionalProperties\":false}", true
     },
     {
         "app.validate", "Validate the complete manifest, entry, assets, file quotas and every Lua file's syntax. Does not execute code or probe hardware.",
@@ -89,6 +80,35 @@ static const tool_definition_t definitions[] = {
         "{\"type\":\"object\",\"properties\":{\"app_id\":{\"type\":\"string\",\"maxLength\":63},\"args\":{\"type\":\"object\"},\"replace\":{\"type\":\"boolean\"}},\"required\":[\"app_id\"],\"additionalProperties\":false}", false
     },
     {
+        "app.remove", "Uninstall a DATA App at the expected revision. Running and readonly SYSTEM Apps cannot be removed.",
+        "{\"type\":\"object\",\"properties\":{\"app_id\":{\"type\":\"string\",\"maxLength\":63},\"expected_revision\":{\"type\":\"string\",\"maxLength\":8}},\"required\":[\"app_id\",\"expected_revision\"],\"additionalProperties\":false}", false
+    },
+};
+
+// Accept older clients without advertising duplicate tools to new clients.
+static const tool_definition_t legacy[] = {
+    {"lua.modules", "List runtime limits and the registered modules with their documentation paths. Presence does not prove hardware readiness.", "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}", true},
+    {
+        "lua.reference", "Read firmware API docs or examples. Use kind=sections and module to discover section ids, then read a doc with section. Follow next_offset while has_more. kind=index lists references.",
+        "{\"type\":\"object\",\"properties\":{\"module\":{\"type\":\"string\",\"maxLength\":63},\"kind\":{\"type\":\"string\",\"enum\":[\"doc\",\"example\",\"index\",\"sections\"]},\"path\":{\"type\":\"string\",\"maxLength\":255},\"section\":{\"type\":\"string\",\"maxLength\":95},\"offset\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1048576},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":8192}},\"additionalProperties\":false}", true
+    },
+    {
+        "lua.probe", "Read display service readiness and exclusive use without acquiring the panel. State is a snapshot.",
+        "{\"type\":\"object\",\"properties\":{\"topic\":{\"type\":\"string\",\"enum\":[\"display\"]}},\"required\":[\"topic\"],\"additionalProperties\":false}", true
+    },
+    {
+        "app.reference", "Read the upload-ready photo App quickstart (no pagination), package spec, development guide or Lua starter example.",
+        "{\"type\":\"object\",\"properties\":{\"topic\":{\"type\":\"string\",\"enum\":[\"quickstart\",\"spec\",\"guide\",\"example\"]},\"offset\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1048576},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":8192}},\"required\":[\"topic\"],\"additionalProperties\":false}", true
+    },
+    {
+        "app.begin", "Create or resume a session App project. Four projects per session; this never changes an installed App.",
+        "{\"type\":\"object\",\"properties\":{\"app_id\":{\"type\":\"string\",\"maxLength\":63}},\"required\":[\"app_id\"],\"additionalProperties\":false}", false
+    },
+    {
+        "app.files", "Inventory the current session project, including staging files. CRC32 revision is not an authenticity check.",
+        "{\"type\":\"object\",\"properties\":{\"app_id\":{\"type\":\"string\",\"maxLength\":63}},\"required\":[\"app_id\"],\"additionalProperties\":false}", true
+    },
+    {
         "app.status", "Get this session's App job status and structured result; job_id comes from app.start.",
         "{\"type\":\"object\",\"properties\":{\"job_id\":{\"type\":\"string\",\"maxLength\":31}},\"required\":[\"job_id\"],\"additionalProperties\":false}", true
     },
@@ -101,17 +121,36 @@ static const tool_definition_t definitions[] = {
         "{\"type\":\"object\",\"properties\":{\"job_id\":{\"type\":\"string\",\"maxLength\":31}},\"required\":[\"job_id\"],\"additionalProperties\":false}", false
     },
     {
-        "app.remove", "Uninstall a DATA App at the expected revision. Running and readonly SYSTEM Apps cannot be removed.",
-        "{\"type\":\"object\",\"properties\":{\"app_id\":{\"type\":\"string\",\"maxLength\":63},\"expected_revision\":{\"type\":\"string\",\"maxLength\":8}},\"required\":[\"app_id\",\"expected_revision\"],\"additionalProperties\":false}", false
-    },
-    {
         "app.discard", "Delete only this session's staged App project; installed packages remain intact.",
         "{\"type\":\"object\",\"properties\":{\"app_id\":{\"type\":\"string\",\"maxLength\":63}},\"required\":[\"app_id\"],\"additionalProperties\":false}", false
     },
 };
+static const char *canonical_name(const char *name)
+{
+    if (!strcmp(name, "lua.jobs")) {
+        return "job.status";
+    }
+    if (!strcmp(name, "lua.logs")) {
+        return "job.logs";
+    }
+    if (!strcmp(name, "lua.cancel")) {
+        return "job.cancel";
+    }
+    if (!strcmp(name, "lua.result")) {
+        return "job.result";
+    }
+    return name;
+}
+
 static const tool_definition_t *find_definition(const char *name)
 {
     if (name) {
+        name = canonical_name(name);
+        for (size_t i = 0; i < sizeof(legacy) / sizeof(*legacy); ++i) {
+            if (!strcmp(name, legacy[i].name)) {
+                return &legacy[i];
+            }
+        }
         for (size_t i = 0; i < sizeof(definitions) / sizeof(*definitions); ++i) {
             if (!strcmp(name, definitions[i].name)) {
                 return &definitions[i];
@@ -265,6 +304,42 @@ static bool arguments_valid(const tool_definition_t *definition, const cJSON *ar
     return valid;
 }
 
+static cJSON *screenshot(claw_mcp_server_handle_t server, mcp_session_t *session, const cJSON *args)
+{
+    const char *id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(args, "job_id"));
+    claw_execution_context_t context;
+    claw_mcp_context(session, &context);
+    claw_lua_job_state_t job;
+    if (claw_lua_runtime_job_state(server->config.runtime, CLAW_LUA_JOB_BY_ID, id, &context, &job) != ESP_OK ||
+            job.status != CLAW_LUA_JOB_RUNNING) {
+        return claw_mcp_tool_result(claw_mcp_tool_error("not_found", "Select a running job in this session"), true);
+    }
+    char *data = NULL;
+    esp_err_t err = server->config.screenshot ? server->config.screenshot(server->config.runtime, job.job_id, &data) : ESP_ERR_NOT_SUPPORTED;
+    if (err != ESP_OK || !data) {
+        free(data);
+        return claw_mcp_tool_result(claw_mcp_tool_error("capture_unavailable", esp_err_to_name(err)), true);
+    }
+    cJSON *meta = cJSON_CreateObject();
+    if (!meta || !cJSON_AddStringToObject(meta, "job_id", job.job_id) || !cJSON_AddStringToObject(meta, "mimeType", "image/jpeg")) {
+        free(data);
+        cJSON_Delete(meta);
+        return NULL;
+    }
+    cJSON *result = claw_mcp_tool_result(meta, false);
+    cJSON *content = cJSON_GetObjectItemCaseSensitive(result, "content");
+    cJSON *image = content ? cJSON_CreateObject() : NULL;
+    bool ok = image && cJSON_AddStringToObject(image, "type", "image") && cJSON_AddStringToObject(image, "mimeType", "image/jpeg") &&
+              cJSON_AddStringToObject(image, "data", data) && cJSON_AddItemToArray(content, image);
+    free(data);
+    if (!ok) {
+        cJSON_Delete(image);
+        cJSON_Delete(result);
+        return NULL;
+    }
+    return result;
+}
+
 cJSON *claw_mcp_tools_call(claw_mcp_server_handle_t server, mcp_session_t *session, const char *name, const cJSON *args)
 {
     const tool_definition_t *definition = find_definition(name);
@@ -272,7 +347,10 @@ cJSON *claw_mcp_tools_call(claw_mcp_server_handle_t server, mcp_session_t *sessi
         if (!server->config.development_enabled || !arguments_valid(definition, args)) {
             return NULL;
         }
-        cJSON *value = claw_mcp_development_call(server, session, name, args);
+        if (!strcmp(name, "device.screenshot")) {
+            return screenshot(server, session, args);
+        }
+        cJSON *value = claw_mcp_development_call(server, session, definition->name, args);
         return value ? claw_mcp_tool_result(value, cJSON_HasObjectItem(value, "error") && !cJSON_HasObjectItem(value, "job_id")) : NULL;
     }
     const claw_mcp_script_config_t *script = NULL;

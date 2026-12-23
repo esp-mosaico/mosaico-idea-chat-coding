@@ -6,6 +6,7 @@
 /* Test persistent exports and session boundaries through the actual SDK HTTP adapter. */
 #include "claw_lua_value.h"
 #include "claw_mcp_server.h"
+#include "claw_mcp_service.h"
 #include "claw_paths.h"
 #include "claw_test_runner.h"
 #include "esp_http_server.h"
@@ -41,9 +42,19 @@ static int path_allowed(lua_State *L)
     return 1;
 }
 
+// Keep all worker slots occupied without starving the Linux FreeRTOS scheduler.
+static int worker_delay(lua_State *L)
+{
+    (void)L;
+    vTaskDelay(1);
+    return 0;
+}
+
 static int scope_open(lua_State *L)
 {
     lua_newtable(L);
+    lua_pushcfunction(L, worker_delay);
+    lua_setfield(L, -2, "delay");
     lua_pushcfunction(L, path_allowed);
     lua_setfield(L, -2, "path_allowed");
     return 1;
@@ -140,14 +151,12 @@ static cJSON *snapshot_of(cJSON *root)
     return value;
 }
 
-static void await_running(claw_lua_runtime_handle_t runtime)
+static void await_running(claw_lua_runtime_handle_t runtime, const char *id)
 {
     for (unsigned i = 0; i < 3000; ++i) {
-        char *json = NULL;
-        TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_list(runtime, &s_host, &json));
-        bool running = strstr(json, "\"status\":\"running\"") != NULL;
-        free(json);
-        if (running) {
+        claw_lua_job_state_t state;
+        TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_job_state(runtime, CLAW_LUA_JOB_BY_ID, id, &s_host, &state));
+        if (state.status == CLAW_LUA_JOB_RUNNING) {
             return;
         }
         MCP_SRV_TEST_DELAY_MS(1);
@@ -186,19 +195,39 @@ static cJSON *id_call(const char *token, const char *tool, const char *id)
     return object_call(token, tool, args);
 }
 
+static esp_err_t capture_test_frame(claw_lua_runtime_handle_t runtime, const char *job_id, char **data)
+{
+    (void)runtime;
+    (void)job_id;
+    *data = strdup("/9j/2Q==");
+    return *data ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
 static void development_tests(claw_lua_runtime_handle_t runtime, const char *first, const char *second)
 {
     cJSON *root = response_json(call_mcp(first, "device.describe", "{}"), 200);
     TEST_ASSERT_NOT_NULL(cJSON_GetObjectItem(snapshot_of(root), "guide"));
     cJSON_Delete(root);
 
-    root = response_json(call_mcp(first, "lua.modules", "{}"), 200);
+    root = response_json(host_server_request(HTTP_POST, "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tools/list\",\"params\":{}}",
+                                             first, "2025-11-25", NULL), 200);
+    const cJSON *tool;
+    bool found = false;
+    cJSON_ArrayForEach(tool, cJSON_GetObjectItem(cJSON_GetObjectItem(root, "result"), "tools")) {
+        const char *name = cJSON_GetStringValue(cJSON_GetObjectItem(tool, "name"));
+        TEST_ASSERT_NOT_NULL(name);
+        TEST_ASSERT_TRUE(strcmp(name, "lua.jobs") && strcmp(name, "app.reference") && strcmp(name, "app.begin"));
+        found |= !strcmp(name, "job.status");
+    }
+    TEST_ASSERT_TRUE(found);
+    cJSON_Delete(root);
+    root = response_json(call_mcp(first, "device.probe", "{\"topic\":\"modules\"}"), 200);
     TEST_ASSERT_TRUE(cJSON_IsArray(cJSON_GetObjectItem(snapshot_of(root), "modules")));
     TEST_ASSERT_TRUE(cJSON_GetNumberValue(
                          cJSON_GetObjectItem(cJSON_GetObjectItem(snapshot_of(root), "limits"), "max_concurrent")) > 0);
     cJSON_Delete(root);
 
-    char *path = upload_script(first, "worker.lua", "print('BEGIN'); while true do end");
+    char *path = upload_script(first, "worker.lua", "print('BEGIN'); local delay=require('test_scope').delay; while true do delay() end");
     char *other = upload_script(first, "worker.lua", "return {ok=true}");
     TEST_ASSERT_TRUE(strcmp(path, other) != 0);
     free(other);
@@ -219,9 +248,17 @@ static void development_tests(claw_lua_runtime_handle_t runtime, const char *fir
         TEST_ASSERT_NOT_NULL(jobs[i]);
         cJSON_Delete(root);
     }
-    await_running(runtime);
+    await_running(runtime, jobs[0]);
 
-    root = response_json(call_mcp(first, "lua.jobs", "{}"), 200);
+    root = id_call(second, "device.screenshot", jobs[0]);
+    TEST_ASSERT_NOT_NULL(cJSON_GetObjectItem(snapshot_of(root), "error"));
+    cJSON_Delete(root);
+    root = id_call(first, "device.screenshot", jobs[0]);
+    cJSON *image = cJSON_GetArrayItem(cJSON_GetObjectItem(cJSON_GetObjectItem(root, "result"), "content"), 1);
+    TEST_ASSERT_EQUAL_STRING("image", cJSON_GetStringValue(cJSON_GetObjectItem(image, "type")));
+    TEST_ASSERT_EQUAL_STRING("/9j/2Q==", cJSON_GetStringValue(cJSON_GetObjectItem(image, "data")));
+    cJSON_Delete(root);
+    root = response_json(call_mcp(first, "job.status", "{}"), 200);
     TEST_ASSERT_TRUE(cJSON_IsArray(cJSON_GetObjectItem(snapshot_of(root), "jobs")));
     cJSON_Delete(root);
 
@@ -293,6 +330,41 @@ static void development_tests(claw_lua_runtime_handle_t runtime, const char *fir
     root = response_json(call_mcp(first, "lua.modules", "{\"a\":1,\"a\":2}"), 200);
     TEST_ASSERT_NOT_NULL(cJSON_GetObjectItem(root, "error"));
     cJSON_Delete(root);
+}
+
+static void check_listener_settings(const claw_mcp_service_config_t *config)
+{
+    const mcp_server_settings_t enabled = {.mcp_server_enabled = "true"};
+    const mcp_server_settings_t disabled = {.mcp_server_enabled = "false"};
+    claw_mcp_service_handle_t service = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_service_create(config, &service));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_service_apply_settings(service, &enabled));
+    TEST_ASSERT_EQUAL_UINT(0, host_mdns_active());
+    TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_service_start(service));
+    TEST_ASSERT_EQUAL_UINT(1, host_mdns_active());
+    char token[33];
+    initialize_session(token);
+    cJSON *root = response_json(call_mcp(token, "device.describe", "{}"), 200);
+    TEST_ASSERT_NOT_NULL(cJSON_GetObjectItem(snapshot_of(root), "firmware_version"));
+    cJSON_Delete(root);
+
+    TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_service_apply_settings(service, &disabled));
+    TEST_ASSERT_EQUAL_UINT(0, host_mdns_active());
+    TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_service_apply_settings(service, &enabled));
+    TEST_ASSERT_EQUAL_UINT(1, host_mdns_active());
+    host_response_t stale = call_mcp(token, "device.describe", "{}");
+    TEST_ASSERT_EQUAL(404, stale.status);
+    free(stale.body);
+    initialize_session(token);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_service_stop(service, 5000));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_service_delete(service));
+    TEST_ASSERT_EQUAL_UINT(0, host_mdns_active());
+
+    TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_service_create(config, &service));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_service_apply_settings(service, &disabled));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_service_start(service));
+    TEST_ASSERT_EQUAL_UINT(0, host_mdns_active());
+    TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_service_delete(service));
 }
 
 void claw_test_case_setup(void)
@@ -376,6 +448,7 @@ TEST_CASE("mcp server, mdns ownership, apps, async jobs and session isolation", 
         .apps = apps,
         .discovery = discovery,
         .development_enabled = true,
+        .screenshot = capture_test_frame,
     };
     TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_server_create(&config, &server));
     TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_server_start(server));
@@ -566,6 +639,7 @@ TEST_CASE("mcp server, mdns ownership, apps, async jobs and session isolation", 
 
     TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_server_stop(server));
     TEST_ASSERT_EQUAL_UINT(0, host_mdns_active());
+    check_listener_settings(&config);
     TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_stop(runtime, 5000));
     TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_delete(runtime));
     TEST_ASSERT_EQUAL(ESP_OK, claw_mcp_server_delete(server));

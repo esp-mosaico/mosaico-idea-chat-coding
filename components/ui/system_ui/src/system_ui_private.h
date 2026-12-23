@@ -232,6 +232,7 @@ typedef struct {
 #endif
     uint8_t *font_data;
     size_t font_data_size;
+    bool font_data_shared;
     uint32_t width;
     uint32_t height;
     SemaphoreHandle_t callback_mutex;

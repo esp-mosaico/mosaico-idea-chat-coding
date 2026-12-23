@@ -6,9 +6,11 @@ import {
   ApiError,
   COMPONENT_FIELDS,
   GROUP_FIELDS,
+  SECRET_CONFIG_FIELDS,
   type ConfigComponent,
   type ConfigComponentStatus,
   type ConfigMeta,
+  type ConfigOperation,
   fetchStatus,
   saveConfigPatch,
   type AppConfig,
@@ -16,7 +18,7 @@ import {
   type StatusInfo,
 } from '../api/client';
 
-import { t } from '../i18n';
+import { t, tf } from '../i18n';
 import { pushToast } from './toast';
 
 /* ── Runtime status ─────────────────────────────────────────────────── */
@@ -35,6 +37,17 @@ export const appConfigProviders = providers;
 export const componentAvailable = (id: string) => providers()[id]?.available ?? false;
 const [applying, setApplying] = createSignal(false);
 export const configApplying = applying;
+const [wifiApplying, setWifiApplying] = createSignal(false);
+export const wifiConnecting = wifiApplying;
+
+export function wifiErrorMessage(error: string) {
+  switch (error) {
+    case 'ESP_ERR_WIFI_PASSWORD': return t('wifiAuthFailed');
+    case 'ESP_ERR_WIFI_SSID': return t('wifiNotFound');
+    case 'ESP_ERR_TIMEOUT': return t('wifiTimeout');
+    default: return error;
+  }
+}
 function updateProviders(meta: ConfigMeta) {
   if (!meta || !Array.isArray(meta.providers)) throw new Error(t('configSyncFailed'));
   setProviders((previous) => ({ ...previous, ...Object.fromEntries(meta.providers.map((item) => [item.id, item])) }));
@@ -55,6 +68,16 @@ export function reloadStatus(): Promise<StatusInfo> {
         if (restarted) invalidateConfig();
       });
       if (restarted) pushToast(t('deviceRestarted'), 'info', 8000);
+      // Confirm a late lease against the saved revision without overwriting a newer draft or operation.
+      const pendingWifi = providers().wifi;
+      if (next.wifi_connected && pendingWifi?.retrying && !wifiApplying()) {
+        void fetchConfigGroups(['wifi']).then(({ _meta }) => {
+          const live = _meta.providers.find(item => item.id === 'wifi');
+          if (providers().wifi === pendingWifi && live?.revision === pendingWifi.revision && live.state === 'applied') {
+            updateProviders(_meta);
+          }
+        }).catch(() => undefined);
+      }
       return next;
     })
     .catch((err) => {
@@ -78,6 +101,7 @@ export function invalidateConfig() {
     setLoadedGroups(new Set<ConfigGroup>());
     setConfigError(false);
     setProviders({});
+    setWifiApplying(false);
     setGeneration((value) => value + 1);
   });
 }
@@ -118,11 +142,22 @@ export async function ensureConfigGroups(groups: ConfigGroup[]): Promise<void> {
 export async function reloadConfigGroups(groups: ConfigGroup[]): Promise<void> {
   if (groups.length === 0) return;
   const version = generation();
-  let data: Awaited<ReturnType<typeof fetchConfigGroups>>;
-  try {
-    data = await fetchConfigGroups(groups);
-  } catch (err) {
-    throw err;
+  let data = await fetchConfigGroups(groups);
+  // A portal can be recreated on another interface, with no access to the previous page's storage.
+  if (version === generation() && data._meta.pending_operation_id && groups.includes('wifi')) {
+    setWifiApplying(true);
+    try {
+      try {
+        await waitForOperation(data._meta.pending_operation_id, version);
+      } catch (error) {
+        // A newer submission replaces the previous operation. Read authoritative values below.
+        if (!(error instanceof ApiError && error.status === 404)) throw error;
+      }
+      data = await fetchConfigGroups(groups);
+      void reloadStatus().catch(() => undefined);
+    } finally {
+      if (version === generation()) setWifiApplying(false);
+    }
   }
   if (version !== generation()) throw new Error(t('deviceRestarted'));
   const { _meta, ...values } = data;
@@ -139,6 +174,30 @@ export async function reloadConfigGroups(groups: ConfigGroup[]): Promise<void> {
 
 const CONFIG_APPLY_TIMEOUT_MS = 75000;
 const CONFIG_POLL_MS = 500;
+const WIFI_RECOVERY_READS = 3;
+async function waitForOperation(id: number, version: number) {
+  const deadline = Date.now() + CONFIG_APPLY_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (version !== generation()) throw new Error(t('deviceRestarted'));
+    await new Promise((resolve) => window.setTimeout(resolve, CONFIG_POLL_MS));
+    let result: ConfigOperation;
+    try {
+      result = await fetchConfigOperation(id);
+    } catch (error) {
+      // A channel change can interrupt a poll while the device continues applying.
+      if (error instanceof ApiError) throw error;
+      continue;
+    }
+    if (version !== generation()) throw new Error(t('deviceRestarted'));
+    updateProviders(result._meta);
+    if (result.done) return result;
+  }
+  throw new Error(t('configApplyTimeout'));
+}
+
+// A connection trial can fail after the first credentials have already been committed.
+export class WifiSavedError extends Error {}
+
 export async function saveConfig(patch: Partial<AppConfig>) {
   const version = generation();
   await reloadStatus();
@@ -159,27 +218,66 @@ export async function saveConfig(patch: Partial<AppConfig>) {
     if (!status) throw new Error(t('configSyncFailed'));
     revisions[id] = status.revision;
   }
+  const wifi = components.includes('wifi');
+  const station = Object.hasOwn(patch, 'wifi_ssid') || Object.hasOwn(patch, 'wifi_password');
+  const previousWifi = Object.fromEntries(COMPONENT_FIELDS.wifi.map(key => [key, configStore[key]]));
+  // The server masks secrets. Only their presence can be checked after a lost response.
+  const savedWifi = () => {
+    const current = providers().wifi;
+    if (!wifi || current?.revision !== revisions.wifi! + 1) return;
+    return COMPONENT_FIELDS.wifi.every(key => {
+      if (!Object.hasOwn(patch, key)) return configStore[key] === previousWifi[key];
+      return SECRET_CONFIG_FIELDS.includes(key)
+        ? Boolean(configStore[key]) === Boolean(patch[key])
+        : configStore[key] === patch[key];
+    }) ? current : undefined;
+  };
   setApplying(true);
+  if (station) setWifiApplying(true);
   try {
-    let result = await saveConfigPatch(patch, revisions);
-    updateProviders(result._meta);
-    const deadline = Date.now() + CONFIG_APPLY_TIMEOUT_MS;
-    while (!result.done) {
-      if (version !== generation()) throw new Error(t('deviceRestarted'));
-      if (Date.now() >= deadline) throw new Error(t('configApplyTimeout'));
-      await new Promise((resolve) => window.setTimeout(resolve, CONFIG_POLL_MS));
-      try {
-        result = await fetchConfigOperation(result.operation_id);
-        updateProviders(result._meta);
-      } catch (error) {
-        // Wi-Fi changes can move the browser to another interface. The accepted
-        // operation keeps running; a lost poll is not an application failure.
-        if (error instanceof ApiError) throw error;
+    let accepted: ConfigOperation;
+    try {
+      accepted = await saveConfigPatch(patch, revisions);
+    } catch (error) {
+      if (!wifi || error instanceof ApiError || version !== generation()) throw error;
+      // The response itself can be lost. Never replay a write with an uncertain outcome.
+      // A channel change can interrupt both the POST and the first read.
+      let refreshed = false;
+      for (let attempt = 0; attempt < WIFI_RECOVERY_READS && version === generation(); ++attempt) {
+        if (attempt) await new Promise(resolve => window.setTimeout(resolve, CONFIG_POLL_MS));
+        try {
+          await reloadConfigGroups(groups);
+          refreshed = true;
+          break;
+        } catch (readError) {
+          if (readError instanceof ApiError || !(readError instanceof TypeError || (readError as Error).name === 'TimeoutError')) break;
+        }
       }
+      if (version !== generation()) throw new Error(t('deviceRestarted'));
+      const saved = refreshed && savedWifi();
+      if (saved) {
+        void reloadStatus().catch(() => undefined);
+        if (saved.state === 'applied' && components.length === 1 && patch.wifi_ssid !== undefined && patch.wifi_ssid !== previousWifi.wifi_ssid) {
+          return { inactive: false, requires_restart: false, unavailable: false };
+        }
+        throw new WifiSavedError(saved.error ? wifiErrorMessage(saved.error) : t('configApplyTimeout'));
+      }
+      throw new Error(t('configApplyTimeout'));
     }
     if (version !== generation()) throw new Error(t('deviceRestarted'));
+    updateProviders(accepted._meta);
+    const result = accepted.done ? accepted : await waitForOperation(accepted.operation_id, version);
+    if (version !== generation()) throw new Error(t('deviceRestarted'));
     await reloadConfigGroups(groups);
-    if (!result.ok) throw new Error(result.error || t('saveError'));
+    if (wifi) void reloadStatus().catch(() => undefined);
+    if (!result.ok) {
+      const reason = result.error || t('saveError');
+      const failed = result._meta.providers.find(item => item.id === 'wifi' && item.state === 'failed');
+      if (savedWifi()) {
+        throw new WifiSavedError(wifiErrorMessage(reason));
+      }
+      throw new Error(failed ? tf('wifiChangeFailed', { reason: wifiErrorMessage(reason) }) : reason);
+    }
     return {
       ...result,
       inactive: components.some((id) => providers()[id]?.state === 'saved'),
@@ -187,6 +285,7 @@ export async function saveConfig(patch: Partial<AppConfig>) {
       unavailable: components.some((id) => providers()[id]?.state === 'unavailable'),
     };
   } finally {
+    if (station && version === generation()) setWifiApplying(false);
     setApplying(false);
   }
 }

@@ -239,7 +239,7 @@ cJSON *claw_mcp_reference_query(const cJSON *args, size_t default_maximum)
     if (listing && value) {
         cJSON_AddNumberToObject(value, "next_offset", offset + count);
         cJSON_AddBoolToObject(value, "has_more", has_more);
-        cJSON_AddStringToObject(value, "note", "Catalogue includes compiled documentation. Use lua.modules for actual availability; examples are read, never auto-executed.");
+        cJSON_AddStringToObject(value, "note", "Catalogue includes compiled documentation. Use device.probe(topic=modules) for actual availability; examples are read, never auto-executed.");
     }
     cJSON_Delete(index);
     return value ? value : claw_mcp_tool_error("not_found", "Select a module or an exact path from kind=index");

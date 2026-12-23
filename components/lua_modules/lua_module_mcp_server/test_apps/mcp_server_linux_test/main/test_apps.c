@@ -152,7 +152,7 @@ void host_app_tests(const char *session, const char *stranger, const char *data_
     cJSON_Delete(run_upload(session, "launcher.json", manifest, false));
     run_simple(session, "app.validate", true);
     cJSON_Delete(run_upload(session, "scripts/main.lua",
-                            "assert(require('helper')==7); print('app ready'); while true do end", false));
+                            "assert(require('helper')==7); print('app ready'); local delay=require('test_scope').delay; while true do delay() end", false));
     cJSON_Delete(run_upload(session, "scripts/helper.lua", "not valid Lua!", false));
     run_simple(session, "app.validate", true);
     cJSON_Delete(run_upload(session, "scripts/helper.lua", "return 7", false));
@@ -241,8 +241,27 @@ void host_app_tests(const char *session, const char *stranger, const char *data_
     MCP_APPS_DELAY_MS(20);
     cJSON_Delete(run_job(stranger, "app.stop", id, true));
 
-    run_simple(session, "app.begin", false);
-    cJSON_Delete(run_upload(session, "launcher.json", manifest, false));
+    a = make_args();
+    cJSON_AddStringToObject(a, "action", "begin");
+    cJSON_AddStringToObject(a, "expected_revision", "00000000");
+    cJSON_Delete(call_tool(session, "app.project", a, true));
+    a = make_args();
+    cJSON_AddStringToObject(a, "action", "begin");
+    cJSON_AddStringToObject(a, "expected_revision", revision);
+    value = call_tool(session, "app.project", a, false);
+    TEST_ASSERT_EQUAL_STRING(revision, cJSON_GetStringValue(cJSON_GetObjectItem(value, "revision")));
+    cJSON *asset = cJSON_GetObjectItem(cJSON_GetObjectItem(value, "manifest"), "assets/data.bin");
+    TEST_ASSERT_EQUAL_STRING("64e51f17", cJSON_GetStringValue(cJSON_GetObjectItem(asset, "crc32")));
+    cJSON_Delete(value);
+    run_simple(stranger, "app.files", true);
+    a = make_args();
+    cJSON_AddStringToObject(a, "action", "delete_file");
+    cJSON_AddStringToObject(a, "path", "../launcher.json");
+    cJSON_Delete(call_tool(session, "app.project", a, true));
+    a = make_args();
+    cJSON_AddStringToObject(a, "action", "delete_file");
+    cJSON_AddStringToObject(a, "path", "scripts/helper.lua");
+    cJSON_Delete(call_tool(session, "app.project", a, false));
     cJSON_Delete(run_upload(session, "scripts/main.lua", "return {answer=args.value}", false));
     char *updated = run_validate(session);
     run_install(session, updated, revision, true); /* Running App retains its package. */
@@ -250,7 +269,7 @@ void host_app_tests(const char *session, const char *stranger, const char *data_
     cJSON_AddStringToObject(a, "expected_revision", revision);
     cJSON_Delete(call_tool(session, "app.remove", a, true));
 
-    cJSON_Delete(run_job(session, "app.stop", id, false));
+    cJSON_Delete(run_job(session, "job.cancel", id, false));
     wait_terminal(session, id);
     free(id);
 
@@ -270,7 +289,7 @@ void host_app_tests(const char *session, const char *stranger, const char *data_
     TEST_ASSERT_NOT_NULL(id);
     wait_terminal(session, id);
 
-    value = run_job(session, "app.status", id, false);
+    value = run_job(session, "job.result", id, false);
     TEST_ASSERT_EQUAL(42, (int)cJSON_GetNumberValue(
                           cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(value, "value"), "answer")));
     cJSON_Delete(value);

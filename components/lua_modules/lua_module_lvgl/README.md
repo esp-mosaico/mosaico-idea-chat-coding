@@ -16,6 +16,7 @@ Build LVGL widget interfaces through `local lvgl = require("lvgl")`.
 | `lvgl.bar(p, opts?)`, `lvgl.slider(p, opts?)`, `lvgl.arc(p, opts?)`, `lvgl.scale(p, opts?)` | Create progress, slider, arc, and scale widgets. |
 | `lvgl.checkbox(p, opts?)`, `lvgl.switch(p, opts?)`, `lvgl.dropdown(p, opts?)`, `lvgl.roller(p, opts?)` | Create boolean and option selector widgets. |
 | `lvgl.keyboard(p, opts?)`, `lvgl.textarea(p, opts?)`, `lvgl.list(p, opts?)`, `lvgl.table(p, opts?)` | Create keyboard, text input, list, and table widgets. |
+| `lvgl.qrcode(p, opts)` | Create a square QR code with a quiet zone when QR support is available. |
 | `lvgl.image(p, opts?)`, `lvgl.line(p, opts?)`, `lvgl.spinner(p, opts?)`, `lvgl.eaf(p, opts?)` | Create image, line, spinner, and EAF animation widgets. |
 | `lvgl.buttonmatrix(p, opts?)`, `lvgl.calendar(p, opts?)`, `lvgl.canvas(p, opts?)`, `lvgl.chart(p, opts?)` | Create matrix, calendar, canvas, and chart widgets. |
 | `lvgl.imagebutton(p, opts?)`, `lvgl.led(p, opts?)`, `lvgl.menu(p, opts?)`, `lvgl.msgbox(p_or_nil, opts?)` | Create interactive image button, LED, menu, and modal widgets. |
@@ -40,6 +41,7 @@ Build LVGL widget interfaces through `local lvgl = require("lvgl")`.
 ## Core Rules
 
 - Import with `local lvgl = require("lvgl")` and call `lvgl.init([opts])` before creating screens, styles, or widgets.
+- `lvgl.init({bg_color = "#092D38"})` sets the initial screen's opaque background before its first refresh. Use `"#RRGGBB"` or an integer from `0` to `0xFFFFFF`. Omit it to keep the theme default. Screens created later have their own styles.
 - All widget, style, font, span, and event handles become invalid after deletion or `lvgl.deinit()`; clean up UI state with `<close>` or `pcall`.
 - Only one Lua script can own LVGL at a time. `display.open(...)` cannot run concurrently with LVGL, while `display.OffscreenCanvas` works alongside LVGL via `image:set_pixels(canvas)`.
 - Call `lvgl.run([opts])` or `lvgl.process_events([timeout_ms, max_events])` so queued widget events and animation `on_complete` callbacks execute.
@@ -150,6 +152,7 @@ Colors accept a `0xRRGGBB` integer, `"#RRGGBB"`, or (for style color properties 
 
 - `lvgl.container(p, opts?)`: unstyled, transparent, non-scrollable, non-clickable container (`clickable` is enabled automatically when binding pointer/click events via `opts.on` or `obj:on(...)`, unless cleared via `flags = { clickable = false }`).
 - `lvgl.button(p, { text?, unstyled?, ... })`: pass `unstyled = true` to strip default theme styling (`set_text`, `get_text`).
+- `lvgl.qrcode(p, { data, size?, ... })` takes a nonempty string of up to 2048 bytes and a side length of 32–1024 pixels (default LVGL display DPI). It returns the widget synchronously and raises an error if the payload cannot fit. Recreate the widget to change the data.
 - `lvgl.label(p, { text?, long_mode?, ... })`: `long_mode` is `"wrap"`, `"dot"`, `"scroll"`, `"scroll_circular"`, or `"clip"` (`set_text`, `get_text`, `set_long_mode`).
 - `lvgl.bar` / `lvgl.slider(p, { min?, max?, value?, start_value?, mode?, ... })`: `mode` `"normal"`, `"symmetrical"`, `"range"` (`set_value(v, anim?)`, `get_value()`, `set_start_value(v, anim?)`, `get_start_value()`, `set_range(min, max)`).
 - `lvgl.arc(p, { min?, max?, value?, start_angle?, end_angle?, bg_start_angle?, bg_end_angle?, rotation?, mode?, ... })`: `set_value`, `get_value`, `set_range`, `set_angles`, `set_bg_angles`, `set_rotation`.

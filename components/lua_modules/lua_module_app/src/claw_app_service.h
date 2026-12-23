@@ -230,6 +230,16 @@ typedef struct {
 esp_err_t claw_app_service_voice_async(claw_app_service_handle_t handle, const claw_app_voice_request_t *request);
 
 /**
+ * @brief Check whether a job is the active foreground root of a read-only App opened by the launcher.
+ *
+ * @param[in] handle App service
+ * @param[in] job Exact runtime job ID
+ * @param[in] app_id Expected registry App ID
+ * @return True only for a matching launcher instance that is not stopping.
+ */
+bool claw_app_service_is_builtin_launcher_job(claw_app_service_handle_t handle, const char *job, const char *app_id);
+
+/**
  * @brief Mark the calling App's root job ready for user interaction.
  *
  * @param[in] handle App service

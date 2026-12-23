@@ -231,6 +231,7 @@ static esp_err_t dispatch_native(router_execution_t *execution, const claw_event
     }
     const claw_event_router_action_context_t action = {
         .sender_id = execution->packet->native_ingress ? execution->packet->event.sender_id : NULL,
+        .native_event = execution->packet->native_ingress ? &execution->packet->event : NULL,
         .event_id = execution->packet->event.event_id,
         .execution = &execution->native_context, .stop_requested = native_stopped, .stop_ctx = execution,
         .complete = native_complete, .complete_ctx = execution

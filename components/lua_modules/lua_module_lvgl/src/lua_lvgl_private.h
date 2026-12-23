@@ -83,6 +83,7 @@ typedef enum {
     LUA_LVGL_OBJ_IMAGE,
     LUA_LVGL_OBJ_LINE,
     LUA_LVGL_OBJ_ARC,
+    LUA_LVGL_OBJ_QRCODE,
     LUA_LVGL_OBJ_SPINNER,
     LUA_LVGL_OBJ_SCALE,
     LUA_LVGL_OBJ_CHECKBOX,
@@ -181,7 +182,8 @@ typedef struct {
 /* TTF file bytes shared by every font loaded from the same path. */
 typedef struct {
     char *path;
-    uint8_t *bytes;
+    uint8_t *owned_bytes;
+    const uint8_t *shared_bytes;
     size_t size;
     uint32_t refs;
 } lua_lvgl_font_data_t;

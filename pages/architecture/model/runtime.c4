@@ -43,7 +43,7 @@ model {
       }
       lua_modules = adapter 'app_lua_modules' {
         description '用 claw_lua_module_registry 添加无状态与服务型 Lua 模块，注入服务引用、claw_restart 句柄与格式化提交函数并安装'
-        metadata { source 'application/edge_agent/main/app_lua_modules.c' }
+        metadata { source 'application/edge_agent/main/app_lua_modules.c; application/edge_agent/main/app_wechat.c' }
       }
       restart = adapter 'claw_restart' {
         description 'main 持有的唯一重启调度对象：一个待执行重启，延时可取消；到期后 prepare 按序停止 app_runtime 再 esp_restart。格式化在调度锁内提交一次性标记，对应重启不可取消'
@@ -79,7 +79,7 @@ model {
       metadata { source 'application/edge_agent/components/http_server/http_server_llm_api.c; application/edge_agent/components/http_server/http_server_webim_sessions.c; application/edge_agent/components/http_server/http_server_webim_api.c; application/edge_agent/components/http_server/http_server_webim_stream.c; application/edge_agent/components/http_server/http_server_automation_api.c' }
     }
     config = component 'app_config' {
-      description '按组件修订号、按需管理任务、应用与回滚；组件拥有 schema'
+      description '管理组件修订号、应用与回滚。首次配网先保存再连接，更换网络时验证成功后保存'
       metadata { source 'application/edge_agent/components/app_config/' }
     }
     board = component 'Board Manager' {
@@ -134,11 +134,13 @@ model {
   esp.lua_modules.im.gateway -[calls]-> platforms '后端接受发送；不等同远端送达'
   browser -[calls]-> esp.http 'HTTP 配置与 Web IM 请求'
   esp.http -[event_flow]-> browser 'WebSocket 文字增量 / 工具进度；结束与重连同步历史'
-  mcp_client -[calls]-> esp.lua_modules.mcp_server.service '发现资料、上传与异步任务操作'
+  mcp_repository = external 'Mosaico GitHub' { description '提供开发指南、硬件资料、示例与源码' }
+  mcp_client -[calls]-> mcp_repository '按设备提供的链接直接读取开发资料'
+  mcp_client -[calls]-> esp.lua_modules.mcp_server.service '发现仓库、设备快照、会话截图、增量部署与任务管理'
   esp.main -[calls]-> esp.http '启动配置入口'
   esp.main -[calls]-> esp.board '初始化板级设备'
   esp.main -[calls]-> esp.mosaico '启动 Iris'
-  esp.main -[calls]-> esp.network.wifi_manager '配置 AP / STA'
+  esp.main -[calls]-> esp.network.wifi_manager '以 APSTA 启动，应用或恢复 Wi-Fi 配置，核对后台重连结果'
   esp.main -[calls]-> esp.network.captive_dns '按配网模式启动 DNS'
   esp.http -[calls]-> esp.config '读取组件配置；提交变更并查询应用结果'
   esp.config -[calls]-> esp.foundation.settings '读取组件 schema；保存单个版本化记录'
@@ -161,7 +163,7 @@ model {
   esp.main.lifecycle -[manages]-> esp.lua_modules.router.service '创建协调与结果线程；停止时排空动作、回调和规则事务'
   esp.main.lifecycle -[manages]-> esp.lua_modules.scheduler.service '创建 service；apply_settings 启停；stop 排空借用'
   esp.main.lifecycle -[manages]-> esp.lua_modules.time.time_sync '创建 service；apply_settings 启停；stop 排空借用'
-  esp.main.lifecycle -[manages]-> esp.lua_modules.mcp_server.service '创建 service；apply_settings 延迟装配并启停 HTTP/MCP 服务'
+  esp.main.lifecycle -[manages]-> esp.lua_modules.mcp_server.service 'Lua 就绪后默认启动 MCP 开发服务，按 Web 设置启停'
   esp.main.lua_modules -[registers]-> esp.lua_modules '注册编译可用的模块；注入借用句柄'
   esp.runtime.claw_lua_runtime -[calls]-> esp.lua_modules.agent 'require("agent")'
   esp.runtime.claw_lua_runtime -[calls]-> esp.lua_modules.skill 'require("skill")'
@@ -196,6 +198,11 @@ model {
   esp.main.lifecycle -[manages]-> esp.lua_modules.app.service '创建；Runtime 排空后释放'
   esp.ui.system_ui -[calls]-> esp.lua_modules.app.service '经宿主回调启动注册 App'
   esp.ui.system_ui -[calls]-> esp.main.ui_bridge '首页读取 Agent 活动和语音状态，首页按钮、App 下滑和 AI 键打开全屏对话页'
+  esp.lua_modules.im.api -[calls]-> esp.lua_modules.im.host '微信 Lua App 查询轮询状态，设备和网页互斥扫码'
+  esp.lua_modules.im.api -[calls]-> esp.main.lua_modules '回调校验设备扫码权限，按版本提交绑定并查询结果'
+  esp.main.lua_modules -[calls]-> esp.lua_modules.app.service '校验只读应用的 Launcher 前台实例'
+  esp.main.lua_modules -[calls]-> esp.config '提交用户确认的微信配置'
+  esp.lua_modules.system.api -[calls]-> esp.ui.system_ui '经宿主回调读取语言、选择退出后显示的配网页'
   esp.main.ui_bridge -[calls]-> esp.runtime.agent_host '非阻塞读取活跃轮次、审批等待与最近终态'
   esp.lua_modules.app.service -[calls]-> esp.runtime.app_registry '校验、目录提交与发布/卸载'
   esp.lua_modules.app.service -[calls]-> esp.runtime.claw_lua_runtime '绑定 App 身份、前后台策略和实例代次'
@@ -249,7 +256,7 @@ model {
   esp.http -[calls]-> esp.main.restart '设置页重启'
   esp.main.restart -[calls]-> esp.main.lifecycle '重启前 app_runtime_stop'
   esp.lua_modules.mcp_server.api -[calls]-> esp.lua_modules.mcp_server.service '导出与服务状态'
-  esp.lua_modules.mcp_server.service -[calls]-> esp.runtime.claw_lua_runtime '异步 job、日志、取消与只读语法/显示预检'
+  esp.lua_modules.mcp_server.service -[calls]-> esp.runtime.claw_lua_runtime '共享 job、日志、取消、语法检查与只读设备查询'
   esp.lua_modules.mcp -[calls]-> esp.network.mcp_protocol '复用 MCP 协议'
   esp.lua_modules.mcp -[calls]-> esp.network.mcp_mdns '发现服务'
   esp.lua_modules.mcp_server.service -[calls]-> esp.network.mcp_protocol '复用 MCP 协议'

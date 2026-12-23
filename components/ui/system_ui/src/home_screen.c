@@ -536,6 +536,35 @@ esp_err_t system_ui_create_home_locked(bool show_network)
     return ESP_OK;
 }
 
+const char *system_ui_get_language(void)
+{
+    if (system_ui_lock() != ESP_OK) {
+        return NULL;
+    }
+    const char *language = s_ui.language == SYSTEM_UI_LANGUAGE_EN ? "en" : "zh-CN";
+    system_ui_unlock();
+    return language;
+}
+
+esp_err_t system_ui_prepare_wifi_setup(void)
+{
+    esp_err_t err = ESP_ERR_NOT_SUPPORTED;
+#if CONFIG_SYSTEM_UI_HOME_LOBSTER
+    ESP_RETURN_ON_ERROR(system_ui_lock(), SYSTEM_UI_TAG, "lock failed");
+    if (s_ui.started && s_ui.home_lobster && s_ui.tileview && s_ui.home_tile) {
+        system_ui_home_lobster_show_network_locked();
+        if (system_ui_home_lobster_network_visible_locked()) {
+            // Leave the exclusive App screen active until the caller releases the display.
+            lv_tileview_set_tile(s_ui.tileview, s_ui.home_tile, LV_ANIM_OFF);
+            system_ui_home_update_locked();
+            err = ESP_OK;
+        }
+    }
+    system_ui_unlock();
+#endif
+    return err;
+}
+
 esp_err_t system_ui_show_home(void)
 {
     ESP_RETURN_ON_FALSE(s_ui.started && s_ui.home_screen, ESP_ERR_INVALID_STATE,

@@ -27,7 +27,8 @@ typedef struct {
     uint32_t revision, active;
     config_state_t state;
     esp_err_t error;
-    app_config_apply_fn apply;
+    bool retrying;
+    app_config_apply_fn apply, restore;
     void *apply_ctx;
 } provider_state_t;
 typedef struct {
@@ -122,12 +123,19 @@ esp_err_t app_config_read(app_config_handle_t handle, const char *component, voi
 
 esp_err_t app_config_bind(app_config_handle_t handle, const char *component, app_config_apply_fn apply, void *ctx)
 {
+    return app_config_bind_with_rollback(handle, component, apply, apply, ctx);
+}
+
+esp_err_t app_config_bind_with_rollback(app_config_handle_t handle, const char *component, app_config_apply_fn apply,
+                                        app_config_apply_fn restore, void *ctx)
+{
     int index = provider_index(component);
-    if (!handle || index < 0) {
+    if (!handle || index < 0 || (apply && !restore)) {
         return ESP_ERR_INVALID_ARG;
     }
     lock(handle);
     handle->providers[index].apply = apply;
+    handle->providers[index].restore = restore;
     handle->providers[index].apply_ctx = ctx;
     unlock(handle);
     return ESP_OK;
@@ -178,7 +186,8 @@ static esp_err_t add_metadata(app_config_handle_t handle, cJSON *root, uint32_t 
 {
     cJSON *meta = cJSON_AddObjectToObject(root, "_meta");
     cJSON *providers = meta ? cJSON_AddArrayToObject(meta, "providers") : NULL;
-    if (!providers) {
+    if (!providers || (handle->busy && (selected & handle->operation_components) &&
+                       !cJSON_AddNumberToObject(meta, "pending_operation_id", handle->operation))) {
         return ESP_ERR_NO_MEM;
     }
     for (size_t i = 0; i < app_config_provider_count; ++i) {
@@ -198,6 +207,7 @@ static esp_err_t add_metadata(app_config_handle_t handle, cJSON *root, uint32_t 
                 !cJSON_AddStringToObject(item, "apply_mode", provider->restart ? "restart" : "runtime") ||
                 !cJSON_AddNumberToObject(item, "revision", state->revision) ||
                 !cJSON_AddNumberToObject(item, "active_revision", state->active) ||
+                (state->retrying && !cJSON_AddBoolToObject(item, "retrying", true)) ||
                 !cJSON_AddStringToObject(item, "state", state_names[state->state]) ||
                 !cJSON_AddStringToObject(item, "error", state->error == ESP_OK ? "" : esp_err_to_name(state->error))) {
             return ESP_ERR_NO_MEM;
@@ -243,7 +253,21 @@ esp_err_t app_config_get_json(app_config_handle_t handle, const char *groups, co
         }
         uint32_t revision;
         err = load_value(handle, i, value, &revision);
+        // A late DHCP lease can activate the committed revision after the operation finished.
+        // Only confirm the exact saved settings. Keep any subsequent switch failure visible.
+        provider_state_t *state = &handle->providers[i];
+        if (err == ESP_OK && provider->schema == &wifi_settings_schema && state->state == CONFIG_FAILED &&
+                state->active != revision && state->revision == revision && state->apply && handle->options.wifi_active &&
+                handle->options.wifi_active(value, state->apply_ctx)) {
+            state->active = revision;
+            if (state->retrying) {
+                state->retrying = false;
+                state->state = CONFIG_APPLIED;
+                state->error = ESP_OK;
+            }
+        }
         if (err != ESP_OK && err != ESP_ERR_NO_MEM) {
+            state->retrying = false;
             handle->providers[i].state = CONFIG_FAILED;
             handle->providers[i].error = err;
             err = ESP_OK; // Keep other components and the repair form available.
@@ -419,6 +443,7 @@ static esp_err_t apply_component(app_config_handle_t handle, size_t index, const
     }
     uint32_t revision;
     char *old_record = NULL;
+    bool retrying = false;
     lock(handle);
     esp_err_t err = settings_store_read_record(handle->store, schema->record_key, &old_record);
     if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
@@ -447,12 +472,28 @@ static esp_err_t apply_component(app_config_handle_t handle, size_t index, const
     lock(handle);
     bool runtime_ready = handle->runtime_ready;
     handle->providers[index].state = CONFIG_APPLYING;
+    handle->providers[index].retrying = false;
     app_config_apply_fn apply = handle->providers[index].apply;
+    app_config_apply_fn restore = handle->providers[index].restore;
     void *apply_ctx = handle->providers[index].apply_ctx;
     unlock(handle);
     bool registered = apply != NULL;
     bool hot = registered && !repairing && provider->available && !provider->restart &&
                (!provider->runtime || runtime_ready);
+    // A first network has no fallback. Commit it before the radio can move the portal to a new channel.
+    bool enroll = hot && schema == &wifi_settings_schema && !((wifi_settings_t *)previous)->wifi_ssid[0] &&
+                  ((wifi_settings_t *)next)->wifi_ssid[0];
+    if (enroll) {
+        lock(handle);
+        err = settings_schema_save(handle->store, schema, next, revision + 1);
+        if (err == ESP_OK) {
+            handle->providers[index].revision = revision + 1;
+        }
+        unlock(handle);
+        if (err != ESP_OK) {
+            goto restore_record;
+        }
+    }
     if (hot) {
         err = apply(next, previous, apply_ctx);
         if (err == ESP_ERR_NOT_SUPPORTED) {
@@ -460,15 +501,15 @@ static esp_err_t apply_component(app_config_handle_t handle, size_t index, const
             registered = false;
             err = ESP_OK;
         } else if (err != ESP_OK) {
-            esp_err_t restored = apply(previous, next, apply_ctx);
-            if (restored != ESP_OK && handle->options.on_inconsistent) {
+            retrying = enroll;
+            if (!enroll && restore(previous, next, apply_ctx) != ESP_OK && handle->options.on_inconsistent) {
                 handle->options.on_inconsistent(schema->id, handle->options.ctx);
             }
             goto cleanup;
         }
     }
     lock(handle);
-    err = changed ? settings_schema_save(handle->store, schema, next, revision + 1) : ESP_OK;
+    err = changed && !enroll ? settings_schema_save(handle->store, schema, next, revision + 1) : ESP_OK;
     if (err == ESP_OK) {
         handle->providers[index].revision = revision + (changed ? 1 : 0);
         if (hot) {
@@ -478,13 +519,13 @@ static esp_err_t apply_component(app_config_handle_t handle, size_t index, const
         handle->providers[index].error = ESP_OK;
     }
     unlock(handle);
-    if (err != ESP_OK) {
-        if (hot) {
-            esp_err_t restored = apply(previous, next, apply_ctx);
-            if (restored != ESP_OK && handle->options.on_inconsistent) {
-                handle->options.on_inconsistent(schema->id, handle->options.ctx);
-            }
-        }
+    if (err == ESP_OK) {
+        goto cleanup;
+    }
+    if (hot && restore(previous, next, apply_ctx) != ESP_OK && handle->options.on_inconsistent) {
+        handle->options.on_inconsistent(schema->id, handle->options.ctx);
+    }
+restore_record: {
         // Reinstall the old complete value even if commit failure made durability uncertain.
         lock(handle);
         esp_err_t restored = old_record ? settings_store_write_record(handle->store, schema->record_key, old_record) :
@@ -498,6 +539,7 @@ static esp_err_t apply_component(app_config_handle_t handle, size_t index, const
 cleanup:
     if (err != ESP_OK) {
         lock(handle);
+        handle->providers[index].retrying = retrying;
         handle->providers[index].state = CONFIG_FAILED;
         handle->providers[index].error = err;
         unlock(handle);

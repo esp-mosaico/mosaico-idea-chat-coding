@@ -425,6 +425,7 @@ static void check_motion_damage(lv_display_t *display, uint32_t elapsed_ms)
 static void test_setup_home(void)
 {
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_create_home_locked(true));
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_prepare_wifi_setup());
     lv_obj_t *image = lv_obj_get_child(s_ui.home_tile, 0);
     lv_obj_t *content = lv_obj_get_child(s_ui.home_tile, 2);
     lv_obj_t *qr = lv_obj_get_child(content, 0);
@@ -460,7 +461,9 @@ static void test_setup_home(void)
 
     s_ui.font = (lv_font_t *)lv_font_get_default();
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
+    TEST_ASSERT_EQUAL_STRING("en", system_ui_get_language());
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_ZH_CN));
+    TEST_ASSERT_EQUAL_STRING("zh-CN", system_ui_get_language());
     advance(50);
     TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "热点"));
     TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "手动"));

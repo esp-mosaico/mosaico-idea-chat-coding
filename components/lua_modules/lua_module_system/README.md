@@ -12,6 +12,10 @@ Device identity, memory, task and restart information through `local system = re
 | `system.cpu(options?)` | Sample CPU usage over a time window when available. |
 | `system.restart(options?)` | Schedule a restart. Each restart through `lua_exec` requires user confirmation. |
 | `system.cancel_restart()` | Cancel a pending restart. |
+| `system.ui_language()` | Return the current UI language tag (`zh-CN` or `en`) when integrated with System UI. |
+| `system.open_wifi_setup()` | Select Wi-Fi setup on the home screen from a foreground App. |
+
+Both optional UI calls take no arguments and complete synchronously. After `open_wifi_setup()` returns `true`, release the exclusive display and exit the App to show network setup. It leaves credentials unchanged. Errors use `forbidden` outside a foreground App, `unsupported` if the home screen lacks setup, or `unavailable` for a UI access failure.
 
 ## Conventions
 

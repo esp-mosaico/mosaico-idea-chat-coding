@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -236,6 +237,51 @@ static claw_lua_job_status_t run_script(const char *name, const char *args_json)
     claw_lua_job_id_t id;
     submit(&request, &s_context, id);
     return wait_job(name, id, &s_context);
+}
+
+// Match the virtual LCD in display_service_port_linux.c.
+#define TEST_SCREEN_WIDTH 320
+#define TEST_SCREEN_HEIGHT 240
+
+TEST_CASE("foreground capture follows the display owner and stops at close", "[lvgl][display]")
+{
+    const struct {
+        const char *code;
+        esp_err_t (*capture)(claw_lua_runtime_handle_t, const char *, uint16_t *, uint16_t, uint16_t);
+    } cases[] = {
+        {
+            "local s <close> = assert(require('display').open()) "
+            "s:beginFrame({clear='#ff0000'}) s:endFrame() ", lua_module_display_capture
+        },
+        {"local lv = require('lvgl') lv.init({bg_color='#ff0000'}) ", lua_module_lvgl_capture},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        char code[512];
+        snprintf(code, sizeof(code), "%s local p=require('probe') p.set(p.READY) while p.get()~=p.FINISH do p.delay() end return true",
+                 cases[i].code);
+        atomic_store(&s_stage, PROBE_IDLE);
+        claw_lua_job_id_t id;
+        submit(&(claw_lua_request_t) {
+            .code = code
+        }, &s_context, id);
+        for (unsigned n = 0; n < LVGL_READY_POLLS && atomic_load(&s_stage) != PROBE_READY; ++n) {
+            vTaskDelay(1);
+        }
+        uint16_t *pixels = calloc(TEST_SCREEN_WIDTH * TEST_SCREEN_HEIGHT, sizeof(*pixels));
+        TEST_ASSERT_NOT_NULL(pixels);
+        esp_err_t wrong = cases[i].capture(s_runtime, "unrelated", pixels, TEST_SCREEN_WIDTH, TEST_SCREEN_HEIGHT);
+        esp_err_t active = cases[i].capture(s_runtime, id, pixels, TEST_SCREEN_WIDTH, TEST_SCREEN_HEIGHT);
+        uint16_t sample = pixels[TEST_SCREEN_WIDTH * TEST_SCREEN_HEIGHT / 2];
+        atomic_store(&s_stage, PROBE_FINISH);
+        claw_lua_job_status_t done = wait_job("capture", id, &s_context);
+        esp_err_t closed = cases[i].capture(s_runtime, id, pixels, TEST_SCREEN_WIDTH, TEST_SCREEN_HEIGHT);
+        free(pixels);
+        TEST_ASSERT_EQUAL(CLAW_LUA_JOB_DONE, done);
+        TEST_ASSERT_NOT_EQUAL(ESP_OK, wrong);
+        TEST_ASSERT_EQUAL(ESP_OK, active);
+        TEST_ASSERT_EQUAL_HEX16(0xf800, sample);
+        TEST_ASSERT_NOT_EQUAL(ESP_OK, closed);
+    }
 }
 
 TEST_CASE("lvgl feedback: a second job inspects and drives the owner UI", "[lvgl]")

@@ -9,14 +9,19 @@ local screen <close> = assert(display.open())
 local font <close> = assert(display.loadFont("Studio", "/system/fonts/NotoSansSC-Regular-sub.ttf"))
 local panel <close> = Panel.new(args and args.confirmed_slot)
 local state,view = Studio.new(),View.new(screen)
-view:draw(state,panel,0)
+if not panel.strip then state.page="connect" end
 local available,voice = pcall(require,"xiaozhi")
 local chat <close> = available and voice.open_chat() or nil
 view.chat=chat
 
+local function disconnected()
+    view.drag,state.page,state.dirty=nil,"connect",true
+end
+
 local function command(message)
     if message.command=="status" then return true end
     if message.command~="control" then return false,"unknown command" end
+    if not panel.strip then return false,"panel_"..panel.status end
     local ok,reason=state:control(message.payload or {})
     if ok then view.drag=nil end
     return ok,reason
@@ -53,11 +58,13 @@ while not view.quit do
     for event in screen:events() do view:touch(state,panel,event) end
     if view.quit then break end
     local msg=app.receive_command()
+    local old=panel.strip
+    panel:poll(dt,msg~=nil)
+    if old and not panel.strip then disconnected()
+    elseif state.page=="connect" and panel.strip then state.page,state.dirty="home",true end
     local ok,reason
     if msg then ok,reason=command(msg) end
-    local old=panel.strip
-    panel:poll(dt)
-    local home=state.page=="home" or (state.page=="settings" and view.previous=="home")
+    local home=state.page=="home" or state.page=="connect" or (state.page=="settings" and view.previous=="home")
     local mode=home and "idle" or state.mode
     local sample=panel:sample(mode,dt)
     local moving=not home and mode~="draw" and mode~="lamp"
@@ -65,7 +72,11 @@ while not view.quit do
         if home then
             for i=1,64 do state.pixels[i]=0 end
         else state:render(dt,sample) end
-        panel:show(state)
+        if not panel:show(state) then
+            disconnected()
+            panel:sample("idle",0)
+            if ok and msg.command=="control" then ok,reason=false,"panel_"..panel.status end
+        end
     end
     if msg and msg.command_id then reply(msg.command_id,ok,reason) end
     view:draw(state,panel,dt)

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "display_service.h"
+#include "display_service_font.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -151,6 +152,7 @@ typedef struct {
     lv_indev_t *touch_indev;
     lv_obj_t *idle_screen; // Initial blank screen, owned by the LVGL display.
     lv_obj_t *default_screen;
+    display_service_font_t system_font;
     lv_obj_t *dummy_input_blocker;
     SemaphoreHandle_t dummy_mutex;
     const char *dummy_owner;
@@ -1312,6 +1314,11 @@ void display_service_set_default_screen_locked(lv_obj_t *screen)
 lv_obj_t *display_service_default_screen(void)
 {
     return s_display.default_screen;
+}
+
+display_service_font_t *display_service_font_slot_locked(void)
+{
+    return &s_display.system_font;
 }
 
 static esp_err_t display_service_scene_acquire_ex(const display_service_scene_config_t *config)

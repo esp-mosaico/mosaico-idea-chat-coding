@@ -45,9 +45,11 @@ typedef struct {
 
 #define HTTPD_DEFAULT_CONFIG()                                                                 \
     {                                                                                          \
-        .server_port = 80, .ctrl_port = 32768, .task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT \
+        .server_port = 80, .ctrl_port = 32768, .recv_wait_timeout = 5, .send_wait_timeout = 5, \
+        .task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT \
     }
 #define HTTPD_RESP_USE_STRLEN (-1)
+#define HTTPD_SOCK_ERR_TIMEOUT (-3)
 
 esp_err_t httpd_start(httpd_handle_t *out, const httpd_config_t *config);
 esp_err_t httpd_stop(httpd_handle_t handle);

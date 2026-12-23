@@ -60,11 +60,8 @@ Only explicitly enabled commands appear in `apps` discovery. Read `app.receive_c
 
 ## MCP App development
 
-For a photo App, start with `app.reference({topic="quickstart"})` or read
-`espclaw://app/quickstart`. It returns upload-ready text files and a local JPEG
-input slot, with decoded upload limits, required modules and tool steps. Use
-`lua.probe({topic="display"})` to check the display service before starting.
-`app.reference` also serves the package `spec`, this `guide`, and a Lua `example`.
+Read the repository guide and package spec linked by `device.describe` on the client.
+Check `device.probe({topic="modules"})` and `device.probe({topic="display"})` before starting.
 
 Package-local Lua modules beside the entry script load with `require("helper")`;
 registered native modules retain precedence. Use `runtime.context().script_path`
@@ -72,12 +69,15 @@ to derive the package directory for assets. For the conventional `scripts/main.l
 entry, `script_path:match("^(.*)/scripts/[^/]+$")` gives the App directory. Join
 asset paths with `storage.join_path`; never hard-code a SYSTEM or DATA mount.
 
-1. `app.begin({app_id})` prepares or resumes a session project.
-2. `app.upload({app_id,path,content,encoding?,offset?,final?})` transfers every file,
+1. `app.project({action="begin",app_id=...})` prepares or resumes a session project.
+   Include `expected_revision` from `app.list` to seed a fresh project from an installed
+   DATA package. Compare the resulting `manifest` by file length and CRC32. Use action
+   `delete_file` with a relative `path` to remove obsolete staged files.
+2. `app.upload({app_id,path,content,encoding?,offset?,final?})` transfers new and changed files,
    including `launcher.json`, Lua files and assets. Paths are package relative;
    use `encoding="base64"` for binary data. Offset and `next_offset` count decoded
    bytes. Append only at the confirmed cursor; do not retry a lost mutation blindly.
-3. `app.files({app_id})` inventories staging. `app.validate({app_id})` checks the
+3. `app.project({action="files",app_id=...})` inventories staging. `app.validate({app_id})` checks the
    manifest, entry, referenced icon, quotas and the syntax of every Lua file.
    Manifest errors identify the failing `error.field` and `error.path` where
    applicable. It never executes the package. Keep its `revision`.
@@ -88,14 +88,14 @@ asset paths with `storage.join_path`; never hard-code a SYSTEM or DATA mount.
 5. `app.start({app_id,args?,replace?})` uses the same shared native App service as
    Launcher: registered entry and default args, exclusive display, no time limit,
    cooperative cancellation. Supplied args replace the manifest's entire args
-   object. Start returns acceptance; inspect `app.status({job_id})` and read
-   `app.logs({job_id,since_seq?,max_bytes?})`. Preserve `log_next_seq` and check
-   `log_truncated`. Large results remain readable through `lua.result`.
-6. `app.stop({job_id})` requests cancellation. Poll for terminal status before
+   object. Start returns acceptance; inspect `job.status({job_id})` and read
+   `job.logs({job_id,since_seq?,max_bytes?})`. Preserve `log_next_seq` and check
+   `log_truncated`. Large results remain readable through `job.result`.
+6. `job.cancel({job_id})` requests cancellation. Poll for terminal status before
    changing files. `replace=true` can replace this MCP session's work, with a
    bounded cleanup wait; it does not cancel another session's App.
 7. `app.remove({app_id,expected_revision})` removes a stopped DATA App. Removing an
-   override reveals the baked SYSTEM App. `app.discard({app_id})` only removes the
+   override reveals the baked SYSTEM App. `app.project({action="discard",app_id=...})` only removes the
    current session's staging project.
 
 Installed packages survive MCP session deletion and device reboot. Session DELETE,

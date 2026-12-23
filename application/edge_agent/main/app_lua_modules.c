@@ -17,6 +17,10 @@
 #include "lua_module_agent.h"
 #include "lua_module_app.h"
 #include "lua_module_im.h"
+#if CONFIG_APP_SYSTEM_UI_ENABLE
+#include "system_ui.h"
+#include "app_wechat.h"
+#endif
 #include "lua_module_router.h"
 #include "lua_module_runtime.h"
 #include "lua_module_scheduler.h"
@@ -332,10 +336,24 @@ static esp_err_t install_web_search(claw_lua_runtime_handle_t runtime, void *ctx
 static const claw_lua_module_desc_t s_web_search_desc = {.id = "web_search", .install = install_web_search};
 #endif
 
+#if CONFIG_APP_LUA_MODULE_WIFI || (CONFIG_APP_SYSTEM_UI_ENABLE && CONFIG_CLAW_IM_WECHAT)
+static esp_err_t settings_poll(void *ctx, uint32_t operation, bool *done, esp_err_t *result)
+{
+    return app_config_operation_result(ctx, operation, done, result);
+}
+#endif
+
 static esp_err_t install_im(claw_lua_runtime_handle_t runtime, void *ctx)
 {
-    claw_im_host_handle_t im = ctx;
-    return lua_module_im_register(runtime, claw_im_host_get_gateway(im), claw_im_host_get_session(im));
+    const install_ctx_t *install = ctx;
+    claw_im_host_handle_t im = install->config->im;
+    const lua_module_im_wechat_t *wechat = NULL;
+#if CONFIG_APP_SYSTEM_UI_ENABLE && CONFIG_CLAW_IM_WECHAT
+    lua_module_im_wechat_t binding = app_wechat_bind(im, install->config->apps, install->config->settings);
+    binding.poll = settings_poll;
+    wechat = &binding;
+#endif
+    return lua_module_im_register(runtime, claw_im_host_get_gateway(im), claw_im_host_get_session(im), wechat);
 }
 
 static const claw_lua_module_desc_t s_im_desc = {.id = "im", .install = install_im};
@@ -392,11 +410,6 @@ static esp_err_t wifi_submit(void *ctx, const char *ssid, const char *password, 
         cJSON_Delete(patch);
     }
     return err;
-}
-
-static esp_err_t wifi_poll(void *ctx, uint32_t operation, bool *done, esp_err_t *result)
-{
-    return app_config_operation_result(ctx, operation, done, result);
 }
 #endif
 
@@ -455,7 +468,7 @@ static esp_err_t add_modules(claw_lua_module_registry_handle_t registry, const a
         {&lua_module_scheduler_desc, config->scheduler},
         {&lua_module_agent_desc, config->agent},
         {&lua_module_router_desc, config->router},
-        {&s_im_desc, config->im},
+        {&s_im_desc, install},
 #if CONFIG_APP_LUA_MODULE_HTTP
         {&s_http_desc, install},
 #endif
@@ -498,6 +511,10 @@ esp_err_t app_lua_modules_install(const app_lua_modules_config_t *config, app_lu
 #if CONFIG_APP_LUA_MODULE_SYSTEM
         .system = {
             .restart = config->restart,
+#if CONFIG_APP_SYSTEM_UI_ENABLE
+            .ui_language = system_ui_get_language,
+            .open_wifi_setup = system_ui_prepare_wifi_setup,
+#endif
         },
 #endif
 #if CONFIG_APP_LUA_MODULE_TIME
@@ -514,7 +531,7 @@ esp_err_t app_lua_modules_install(const app_lua_modules_config_t *config, app_lu
 #if CONFIG_APP_LUA_MODULE_WIFI
         .wifi = {
             .wifi = config->wifi,
-            .connector = {.submit = wifi_submit, .poll = wifi_poll, .ctx = config->settings},
+            .connector = {.submit = wifi_submit, .poll = settings_poll, .ctx = config->settings},
         },
 #endif
     };

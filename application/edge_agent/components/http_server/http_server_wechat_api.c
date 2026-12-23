@@ -58,6 +58,16 @@ cleanup:
     return ret;
 }
 
+static esp_err_t login_error(httpd_req_t *req, esp_err_t err, const char *message)
+{
+    if (err == ESP_ERR_INVALID_STATE) {
+        ESP_RETURN_ON_ERROR(httpd_resp_set_status(req, "409 Conflict"), TAG, "Set login response status");
+        ESP_RETURN_ON_ERROR(httpd_resp_set_type(req, "application/json"), TAG, "Set login response type");
+        return httpd_resp_sendstr(req, "{\"error\":\"WeChat login is busy. Finish or cancel on the device first.\"}");
+    }
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, message);
+}
+
 static esp_err_t wechat_login_start_handler(httpd_req_t *req)
 {
     cJSON *root = NULL;
@@ -80,7 +90,7 @@ static esp_err_t wechat_login_start_handler(httpd_req_t *req)
         cJSON_Delete(root);
     }
     if (err != ESP_OK) {
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to start WeChat login");
+        return login_error(req, err, "Failed to start WeChat login");
     }
 
     status = calloc(1, sizeof(*status));
@@ -92,7 +102,7 @@ static esp_err_t wechat_login_start_handler(httpd_req_t *req)
     err = login_get_status(status);
     if (err != ESP_OK) {
         free(status);
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to fetch WeChat login status");
+        return login_error(req, err, "Failed to fetch WeChat login status");
     }
 
     cJSON *resp = cJSON_CreateObject();
@@ -125,7 +135,7 @@ static esp_err_t wechat_login_status_handler(httpd_req_t *req)
     err = login_get_status(status);
     if (err != ESP_OK) {
         free(status);
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to read WeChat login status");
+        return login_error(req, err, "Failed to read WeChat login status");
     }
 
     /* Credentials are NOT auto-saved here. The web frontend receives the
@@ -165,7 +175,7 @@ static esp_err_t wechat_login_cancel_handler(httpd_req_t *req)
 {
     esp_err_t err = login_cancel();
     if (err != ESP_OK) {
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to cancel WeChat login");
+        return login_error(req, err, "Failed to cancel WeChat login");
     }
 
     cJSON *resp = cJSON_CreateObject();

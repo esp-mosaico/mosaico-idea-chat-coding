@@ -13,6 +13,7 @@
 #define CLAW_IM_WECHAT_DEFAULT_VERSION "131329"
 #define CLAW_IM_WECHAT_CONTEXT_BYTES 2048
 #define CLAW_IM_WECHAT_CURSOR_BYTES 4096
+#define CLAW_IM_WECHAT_AUTH_FAILED ((esp_err_t)0x7d02)
 #define CLAW_IM_WECHAT_POLL_MS 35000
 typedef struct claw_im_wechat_api_t *claw_im_wechat_api_handle_t;
 typedef struct {

@@ -71,9 +71,9 @@ export const LiveBadge = () => <Badge text="运行时生效" variant="success" /
 
 系统设置按组件独立保存并返回实际生效状态，未编译进固件的功能开关会在界面中禁用。详细参数与 API Key 申请方法请见 [模型、IM 与搜索配置](@lang/guides/models-and-channels)。
 
-### 基础设置
+### 基本设置
 
-- **Wi‑Fi 设置** <LiveBadge />：配置目标 STA SSID 与密码（空密码表示开放网络）；除 ESP32-C5 外，目前仅支持 2.4 GHz Wi‑Fi。Wi‑Fi 切换可能导致页面短暂断开，20 秒测试失败会自动回退原配置。
+- **Wi‑Fi 设置** <LiveBadge />：输入网络名称和密码（开放网络留空）。除 ESP32-C5 外，目前仅支持 2.4 GHz Wi‑Fi。首次配网时，设备先保存凭据再连接，连接失败后会自动重试。更换已保存的网络时，若 20 秒内未能获取 IP，设备会恢复原配置。若手机配网弹窗关闭，可重新连接设备热点或通过局域网打开控制台，在**基本设置**查看连接状态。基本设置会分别显示当前连接和上次设置失败的原因。
 - 启用系统界面时，在**设备屏幕 → 设备界面语言**选择**简体中文**或 **English**，点**保存本页**。主页和语音页立即切换，重启后保留。网页语言、唤醒词和对话内容保持不变。<LiveBadge />
 - **SoftAP 设置** <LiveBadge />：可自定义 SoftAP SSID 与密码（至少 8 字符，留空则开放）；**强烈建议开启“连网后自动关闭 SoftAP”**。
 - **时区设置** <LiveBadge />：采用 POSIX TZ 字符串格式（例如北京/香港/新加坡为 `CST-8`，更多见 [zones.csv](https://github.com/nayarsystems/posix_tz_db/blob/master/zones.csv)），直接影响定时任务触发与 LLM 感知时间。
@@ -92,7 +92,7 @@ export const LiveBadge = () => <Badge text="运行时生效" variant="success" /
 
 ## 服务设置 <LiveBadge />
 
-服务页面可控制调度器、时间同步、MCP 服务端和小智语音，保存后立即应用。各个消息渠道的开关位于 IM 页面。Lua 模块由编译期 Kconfig 决定，网页端不提供开关。
+服务页面可控制调度器、时间同步、[MCP 服务端](@lang/guides/mcp-integration)和小智语音，保存后立即应用。MCP 服务端默认开启，客户端无需认证即可执行 Lua 和安装应用，仅限可信局域网使用。各个消息渠道的开关位于 IM 页面。Lua 模块由编译期 Kconfig 决定，网页端不提供开关。
 页面底部显示设备登录的 Skills Lab 账号，可退出登录并注销设备的访问令牌；登录在设备的应用商店或通过 ESP-Claw 完成，参见 [Skills Lab](@lang/guides/skills-lab)。
 
 编译了 `CONFIG_APP_XIAOZHI` 的音频板默认开启**小智语音**。设备联网后，点首页的**小智**（小屏显示 **AI**）。在 ESP-Mosaico 等大屏设备上使用许愿主题时，点**许个愿吧**。首次绑定时，用手机扫描设备上的二维码，或手动打开显示的网址。登录后点**添加设备**并输入屏上的激活码。看到**已绑定**后，点**开始对话**（许愿主题下为**开始许愿**）开启语音。点**稍后绑定**可退出；等待超时可重新获取激活码。使用自定义服务时，请按服务商的绑定提示操作。无屏设备可从串口启动对话，再运行 `lua exec 'return require("xiaozhi").status()'` 查看绑定信息。默认规则支持控制台命令 `auto emit_trigger manual voice start {}`。已有自定义规则的设备需添加一条规则，匹配来源 `manual`、类型 `voice`、键 `start`，使用 `run_script` 执行 `/system/router_scripts/xiaozhi_start.lua`。

@@ -30,8 +30,8 @@ return require("mcp_client").list_tools({
 
 可通过 `mcp_server.register_script` 将本地 Lua 脚本注册为 MCP 工具（最多 **16 个导出**，每个支持最多 6 个可选字符串属性和超时设置）：
 
-1. 在 MCP 服务端停止状态下注册脚本导出（定义保存在内存中，设备重启后需由启动脚本重新注册）。
-2. 调用 `mcp_server.start()`（或在 Web 控制台「服务设置」开启 MCP 服务端）。
+1. 保持网页「服务」页的 **MCP 服务端** 开启。确认没有正在运行的 MCP 任务后，从本地 Lua 脚本调用 `mcp_server.stop()` 暂停监听。停止服务会取消当前 MCP 任务。
+2. 调用 `mcp_server.register_script` 注册脚本，再调用 `mcp_server.start()` 恢复监听。注册信息只保存在内存中，重启后需重新注册。
 
 运行时行为：
 - 宿主持有 HTTP/mDNS 生命周期并复用 Lua Runtime；每次导出调用最多同步等待 **20 ms** 后返回任务快照，单次 HTTP 断连不会中断已接受的任务。
@@ -39,18 +39,22 @@ return require("mcp_client").list_tools({
 
 ## 3. 远程开发模式（从外部 AI / IDE 直连设备）
 
-在**可信局域网**内使用开启了 MCP 开发模式的固件（Kconfig 选项见 [配置参考](@lang/reference/configuration)），并在「服务设置」启用 MCP 服务端，即可通过支持 Streamable HTTP（`2025-03-26` / `2025-06-18` / `2025-11-25`）的客户端远程开发脚本与完整 App（App 开发流程另见 [开发与发布设备 App](@lang/guides/create-apps)）：
+Edge Agent 的 **MCP 服务端** 默认开启，Lua 初始化后自动监听并通过 mDNS 广播。可在网页「服务」页关闭或重新开启，保存后无需重启。使用支持 Streamable HTTP（`2025-03-26` / `2025-06-18` / `2025-11-25`）的客户端连接 `http://设备IP:18791/mcp`，即可开发脚本和 [设备 App](@lang/guides/create-apps)。
 
 | 阶段 | MCP 工具 / 资源 | 用途说明 |
 | --- | --- | --- |
-| **能力探测** | `device.describe`、`lua.modules`、`lua.reference`、`espclaw://lua/docs/{module}` | 查询设备实际注册的模块、阅读与当前固件严格匹配的文档和章节 |
+| **设备与资料** | `device.describe`、`device.probe`、`device.screenshot` | 获取仓库链接、查询设备状态，截取本会话前台任务的画面 |
 | **上传与检查** | `lua.upload`、`lua.check` | 分块上传 UTF-8 脚本获取不可变发布路径；`lua.check` 仅编译不执行 |
-| **运行与调试** | `lua.start`、`lua.jobs`、`lua.logs`、`lua.result` | 异步启动任务、轮询状态与日志、读取大结果 |
-| **取消与清理** | `lua.cancel`、`lua.remove` | 请求协作取消，测试完成后清理临时脚本 |
+| **运行与调试** | `lua.start`、`job.status`、`job.logs`、`job.result` | 异步启动任务、轮询状态与日志、读取大结果 |
+| **取消与清理** | `job.cancel`、`lua.remove` | 请求协作取消，测试完成后清理临时脚本 |
 
-- 只读查询不占用异步任务槽；提交响应丢失后请先用 `lua.jobs` 核对，切勿盲目重放有副作用的脚本。
+ESP-Mosaico 客户端从 `development.guide_url` 或 `raw_url` 直接读取 GitHub 指南。若指南不可用，使用 `hardware_url`、`expansion_url` 和 `app_spec_url`。云端 `revision` 与固件 `source_commit` 分开记录。默认 `main` 会变化，构建状态为 `dirty` 时还包含本地修改。
+
+使用 `device.probe` 的 `topic` 查询 `modules`、`system`、`hardware`、`display`、`expansion` 或 `resources`。开发 App 前核对模块、屏幕占用和扩展板类型。向 `device.screenshot` 传入正在运行的前台任务 `job_id`，从 MCP 图片内容中读取 JPEG。
+
+- 只读查询不占用异步任务槽；提交响应丢失后请先用 `job.status` 核对，切勿盲目重放有副作用的脚本。
 - 若启用外部任务栈，MCP HTTP 任务栈可按编译配置放入 PSRAM 以节省内部 RAM；若分配失败，监听启动会直接报错。
 
 <Aside type="caution" title="局域网安全边界">
-  MCP 开发端点**默认关闭且当前未启用鉴权**（会拒绝携带浏览器 `Origin` 头的请求），最多支持 8 个会话、单请求上限 16 KiB。请仅在可信局域网内调试时开启，勿暴露至公共网络。
+  MCP 服务端**无需认证**，能连接设备的客户端可运行 Lua 和安装应用。仅限可信局域网使用，勿暴露至公共网络。服务端拒绝带浏览器 `Origin` 头的请求，最多支持 8 个会话，单请求上限 16 KiB。
 </Aside>

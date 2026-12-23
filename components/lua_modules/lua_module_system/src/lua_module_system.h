@@ -33,6 +33,8 @@ int luaopen_system(lua_State *L);
  */
 typedef struct {
     claw_restart_handle_t restart; /*!< Borrowed restart scheduler, outliving the runtime; enables system.restart() and system.cancel_restart() */
+    const char *(*ui_language)(void); /*!< Read a static UI language tag */
+    esp_err_t (*open_wifi_setup)(void); /*!< Select Wi-Fi setup for display after the foreground App exits */
 } lua_module_system_config_t;
 
 /**

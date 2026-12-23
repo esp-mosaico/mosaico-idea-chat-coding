@@ -27,7 +27,7 @@ Fields, defaults, capacities, and validation live per component in <LinkToSource
 
 | Domain | Apply Behavior |
 | --- | --- |
-| `wifi` | Tests the new STA connection before saving; keeps prior AP during test and restores on 20 s failure |
+| `wifi` | Initial setup saves STA credentials before connecting. The device retries after 10 seconds if driver setup fails, the connection drops, or no IP arrives within 20 seconds. Switching networks keeps the existing hotspot during the test and saves new credentials after getting an IP. After a 20-second timeout, the device restores the previous settings and reconnects in the background. |
 | `llm` | Applies on the next Agent iteration; in-flight calls retain their original snapshot |
 | `im.telegram`, `im.qq`, `im.feishu`, `im.wechat` | Updates channels independently; disabling frees backend resources |
 | `web_search`, `http_policy` | Applies on the next call; in-flight calls keep their snapshot |
@@ -50,7 +50,7 @@ curl 'http://esp-claw.local/api/config/operations?operation_id=12'
 ```
 
 - `202` means accepted only; poll `/api/config/operations` until `done: true` and inspect `ok` and per-component states (`applied`, `applying`, `requires_restart`, `saved`, `failed`, `unavailable`).
-- Multi-component updates run sequentially and stop on the first failure; failed runtime updates retain the prior record and attempt rollback. Corrupt component records leave other settings readable until replaced or restored.
+- Multi-component updates run sequentially and stop on the first failure. Except during initial Wi‑Fi setup, failed runtime updates retain the prior record and attempt rollback. Corrupt component records leave other settings readable until replaced or restored.
 
 ## Wi‑Fi CLI
 
@@ -68,7 +68,7 @@ Set via `idf.py menuconfig` → `(Top)` → `App Config` and `IM Backends` (requ
 | --- | --- |
 | `APP_SYSTEM_UI_ENABLE` | Enables the LVGL System UI (Launcher and status bar, available on LCD boards) |
 | `APP_ENABLE_CLI`, `APP_EVENT_ROUTER`, `APP_SCHEDULER`, `APP_TIME_SYNC`, `APP_MCP_SERVER` | Toggle serial Console, Event Router, Scheduler, time sync, and MCP server |
-| `APP_MCP_DEVELOPMENT`, `APP_MCP_STACK_PSRAM` | Enable LAN MCP dev tools; place the 12 KiB MCP HTTP stack in PSRAM |
+| `APP_MCP_STACK_PSRAM` | Place the 12 KiB MCP HTTP stack in PSRAM. `APP_MCP_SERVER` includes Lua and App development tools. The server defaults to on and can be disabled in Web Console → Services. |
 | `APP_LUA_MODULE_*`, `APP_LUA_DRIVER_*` | Select Lua modules and hardware drivers compiled into firmware |
 | `CLAW_LUA_LOG_BYTES`, `CLAW_LUA_CONSOLE_OUTPUT`, `CLAW_LUA_NATIVE_RESERVE_BYTES` | Job log ring capacity, serial log mirroring, and native buffer reserve (512 KiB default on PSRAM boards) |
 | `CLAW_IM_*` | Select compiled IM backends (QQ, Feishu, Telegram, WeChat, Local/Web IM) |

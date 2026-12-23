@@ -54,6 +54,12 @@ Multiple IM backends can be enabled simultaneously; each channel updates and rel
 - **WeChat advanced URLs**: default to `https://ilinkai.weixin.qq.com` and CDN `https://novac2c.cdn.weixin.qq.com/c2c`; normally unchanged.
 - **Feishu interactive approvals**: to approve or reject critical actions via card buttons, enable `card.action.trigger` in your Feishu app ([Feishu docs](https://open.feishu.cn/document/feishu-cards/configuring-card-interactions)). International Lark is not supported yet.
 
+### Link WeChat on the device
+
+On supported devices, open the built-in **微信** (WeChat) Lua App from the launcher to check Wi-Fi and WeChat status. Only the built-in App opened from the launcher can start device QR login. Tap **Link WeChat** or **Relink WeChat**, scan with WeChat on your phone and approve the request. Check the account on the device and tap **Confirm link**. The device saves the settings, enables WeChat and shows **Connected** after the first successful poll. Go back before saving to cancel.
+
+**Set up Wi-Fi** opens the network setup guide. When connected, scan the code with a phone on the same network and change Wi-Fi in Basic Settings in the Web Console. When offline, follow the instructions to join the device hotspot first. Changing Wi-Fi preserves the WeChat link. Only one QR login can run at a time. Close the other login flow before switching between the device and the Web Console.
+
 ## Web Search & HTTP Allowlist
 
 ### Search Providers

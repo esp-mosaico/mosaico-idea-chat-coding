@@ -87,7 +87,7 @@ typedef struct {
     int8_t sta_rssi;                       /*!< Station signal strength in dBm, 0 while disconnected */
     char ap_ip[WIFI_MANAGER_IP_STR_SIZE];  /*!< SoftAP IPv4 address */
     char ap_ssid[WIFI_MANAGER_SSID_SIZE];  /*!< Active or composed SoftAP SSID */
-    const char *mode;                      /*!< Static mode name: "off", "provision", "apsta" or "sta_only" */
+    const char *mode;                      /*!< Static mode name: "off", "apsta" or "sta_only" */
     uint16_t last_disconnect_reason;       /*!< wifi_err_reason_t of the latest station disconnect, 0 if none */
 } wifi_manager_status_t;
 
@@ -143,7 +143,7 @@ esp_err_t wifi_manager_delete(wifi_manager_handle_t handle);
 /**
  * @brief Apply the initial settings and start the driver
  *
- *        Returns once the driver is started; the station keeps connecting in the background.
+ *        Starts in APSTA. The station stays idle without an SSID and connects in the background otherwise.
  *
  * @param[in] handle    Wi-Fi manager handle
  * @param[in] settings  Settings, copied
@@ -160,8 +160,8 @@ esp_err_t wifi_manager_start(wifi_manager_handle_t handle, const wifi_settings_t
 /**
  * @brief Validate and apply settings at runtime
  *
- *        Changed station credentials must obtain an IPv4 address within the test window before the SoftAP
- *        settings are applied; the failure code tells why they did not. Starts the driver when
+ *        First enrollment keeps retrying on timeout. A switch tests the new station before applying
+ *        SoftAP changes. The owner restores the saved settings on a failed switch. Starts the driver when
  *        wifi_manager_start() did not. Serialized with scans.
  *
  * @param[in] handle    Wi-Fi manager handle
@@ -177,6 +177,19 @@ esp_err_t wifi_manager_start(wifi_manager_handle_t handle, const wifi_settings_t
  *       - Others                 Error from esp_wifi APIs
  */
 esp_err_t wifi_manager_apply_settings(wifi_manager_handle_t handle, const wifi_settings_t *settings);
+
+/**
+ * @brief Restore saved settings after a failed switch without waiting for network availability
+ *
+ * @param[in] handle    Wi-Fi manager handle
+ * @param[in] settings  Previously saved settings, copied
+ *
+ * @return
+ *       - ESP_OK                 Settings restored, station reconnects in the background
+ *       - ESP_ERR_INVALID_ARG    Invalid arguments or settings
+ *       - Others                 Driver or allocation error
+ */
+esp_err_t wifi_manager_restore_settings(wifi_manager_handle_t handle, const wifi_settings_t *settings);
 
 /**
  * @brief Wait until the station obtains an IPv4 address
@@ -224,6 +237,16 @@ esp_err_t wifi_manager_add_listener(wifi_manager_handle_t handle, wifi_manager_e
 esp_err_t wifi_manager_remove_listener(wifi_manager_handle_t handle, wifi_manager_event_cb_t cb, void *user_ctx);
 
 /**
+ * @brief Check whether the saved configuration is connected outside a station trial
+ *
+ * @param[in] handle    Wi-Fi manager handle
+ * @param[in] settings  Saved settings to compare without exposing live credentials
+ *
+ * @return True if the station has an IP and all settings match, false on mismatch or NULL arguments
+ */
+bool wifi_manager_settings_connected(wifi_manager_handle_t handle, const wifi_settings_t *settings);
+
+/**
  * @brief Copy the current runtime status
  *
  * @param[in]  handle  Wi-Fi manager handle
@@ -262,7 +285,7 @@ esp_netif_t *wifi_manager_get_ap_netif(wifi_manager_handle_t handle);
 /**
  * @brief Scan for nearby access points, blocking until the scan completes
  *
- *        An AP-only driver switches to APSTA for the scan and back afterwards.
+ *        Scanning uses the existing APSTA or STA mode.
  *
  * @param[in]  handle       Wi-Fi manager handle
  * @param[out] records      Caller-supplied array receiving the records

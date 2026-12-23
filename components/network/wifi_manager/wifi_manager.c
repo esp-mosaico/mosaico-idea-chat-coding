@@ -29,19 +29,11 @@ static const char *TAG = "wifi_manager";
 #define WIFI_AP_IP_DEFAULT            "192.168.4.1"
 #define WIFI_AP_BEHAVIOR_KEEP         "keep"
 #define WIFI_AP_BEHAVIOR_CLOSE_ON_STA "close_on_sta"
-/*
- * Fixed reconnect cadence. Whenever the STA interface disconnects (or the
- * connect attempt fails), we schedule the next attempt this many ms later
- * and just keep trying. There is no retry counter, no exponential backoff
- * and no "give up" state: the AP is always reachable while STA is not
- * connected, so users can always fix credentials via the portal.
- */
 #define WIFI_RETRY_MS 10000
 
 typedef enum {
     WM_STATE_OFF = 0,
-    WM_STATE_PROVISION_AP, /* STA not configured, AP only. */
-    WM_STATE_APSTA,        /* STA configured; AP + STA both up. */
+    WM_STATE_APSTA,        /* STA stays idle until credentials are configured. */
     WM_STATE_STA_ONLY,     /* STA connected + close_on_sta closed the AP. */
 } wifi_mode_state_t;
 
@@ -68,6 +60,9 @@ struct wifi_manager_t {
     wifi_listener_t listeners[WIFI_LISTENER_MAX];
     // Runtime state guarded by state_lock; op_lock holders are the only writers of settings.
     wifi_settings_t settings;
+    wifi_settings_t pending_install; // Retained only while the saved credentials cannot be installed.
+    bool retry_install;
+    bool waiting_for_ip; // Timer expiry means address timeout rather than a new connection attempt.
     wifi_mode_state_t mode;
     bool connected;
     bool ap_active;
@@ -87,7 +82,6 @@ static atomic_bool s_instance_claimed;
 static const char *wifi_mode_name(wifi_mode_state_t mode)
 {
     switch (mode) {
-    case WM_STATE_PROVISION_AP: return "provision";
     case WM_STATE_APSTA:        return "apsta";
     case WM_STATE_STA_ONLY:     return "sta_only";
     default:                    return "off";
@@ -143,7 +137,7 @@ static void compose_ap_ssid(wifi_manager_handle_t handle, const wifi_settings_t 
     state_unlock(handle);
 }
 
-static esp_err_t apply_ap_config(wifi_manager_handle_t handle)
+static esp_err_t apply_ap_config(wifi_manager_handle_t handle, const wifi_settings_t *settings)
 {
     wifi_config_t *ap_cfg = calloc(1, sizeof(*ap_cfg));
     if (!ap_cfg) {
@@ -152,9 +146,9 @@ static esp_err_t apply_ap_config(wifi_manager_handle_t handle)
     state_lock(handle);
     ap_cfg->ap.ssid_len = strlen(handle->ap_ssid);
     memcpy(ap_cfg->ap.ssid, handle->ap_ssid, ap_cfg->ap.ssid_len);
-    if (handle->settings.ap_password[0] != '\0') {
+    if (settings->ap_password[0] != '\0') {
         ap_cfg->ap.authmode = WIFI_AUTH_WPA2_PSK;
-        strlcpy((char *)ap_cfg->ap.password, handle->settings.ap_password, sizeof(ap_cfg->ap.password));
+        strlcpy((char *)ap_cfg->ap.password, settings->ap_password, sizeof(ap_cfg->ap.password));
     } else {
         ap_cfg->ap.authmode = WIFI_AUTH_OPEN;
     }
@@ -177,29 +171,38 @@ static void refresh_ap_ip(wifi_manager_handle_t handle)
     state_unlock(handle);
 }
 
-static void arm_reconnect(wifi_manager_handle_t handle)
+// Serialize timer changes with disconnect and GOT_IP events. Start the watchdog before
+// calling the driver so even a synchronous failure or a missing DHCP event has a deadline.
+static void schedule_station_locked(wifi_manager_handle_t handle, bool waiting_for_ip)
 {
     esp_timer_stop(handle->reconnect_timer);
-    esp_err_t err = esp_timer_start_once(handle->reconnect_timer, (uint64_t)WIFI_RETRY_MS * 1000ULL);
+    handle->waiting_for_ip = waiting_for_ip;
+    uint32_t delay_ms = waiting_for_ip ? WIFI_APPLY_TEST_MS : WIFI_RETRY_MS;
+    esp_err_t err = esp_timer_start_once(handle->reconnect_timer, (uint64_t)delay_ms * 1000ULL);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to arm reconnect timer: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "Failed to arm station timer: %s", esp_err_to_name(err));
     }
 }
 
-static void connect_station(void *arg)
+static esp_err_t connect_station(wifi_manager_handle_t handle)
 {
-    wifi_manager_handle_t handle = arg;
     state_lock(handle);
-    bool should_connect = handle->sta_configured && !handle->connected;
+    if (!handle->sta_configured || handle->connected) {
+        state_unlock(handle);
+        return ESP_OK;
+    }
+    schedule_station_locked(handle, true);
     state_unlock(handle);
-    if (!should_connect) {
-        return;
-    }
     esp_err_t err = esp_wifi_connect();
-    if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
-        ESP_LOGW(TAG, "esp_wifi_connect failed: %s; retrying in %d ms", esp_err_to_name(err), WIFI_RETRY_MS);
-        arm_reconnect(handle);
+    if (err == ESP_OK || err == ESP_ERR_WIFI_CONN) {
+        return ESP_OK;
     }
+    state_lock(handle);
+    if (handle->sta_configured && !handle->connected) {
+        schedule_station_locked(handle, false);
+    }
+    state_unlock(handle);
+    return err;
 }
 
 /*
@@ -214,9 +217,6 @@ static void reopen_ap(wifi_manager_handle_t handle)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Failed to reopen AP: %s", esp_err_to_name(err));
         return;
-    }
-    if (apply_ap_config(handle) != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to restore AP configuration");
     }
     state_lock(handle);
     handle->mode = WM_STATE_APSTA;
@@ -237,6 +237,9 @@ static void on_sta_disconnected(wifi_manager_handle_t handle, const wifi_event_s
     handle->connected = false;
     bool configured = handle->sta_configured;
     bool reopen = handle->mode == WM_STATE_STA_ONLY;
+    if (configured) {
+        schedule_station_locked(handle, false);
+    }
     state_unlock(handle);
     xEventGroupClearBits(handle->events, WIFI_CONNECTED_BIT);
     if (was_connected) {
@@ -250,13 +253,12 @@ static void on_sta_disconnected(wifi_manager_handle_t handle, const wifi_event_s
         reopen_ap(handle);
     }
     ESP_LOGI(TAG, "STA disconnected: reason=%u next_retry_ms=%d", (unsigned)reason, WIFI_RETRY_MS);
-    arm_reconnect(handle);
 }
 
 static void on_sta_got_ip(wifi_manager_handle_t handle, const ip_event_got_ip_t *event)
 {
     state_lock(handle);
-    if (!handle->sta_configured) {
+    if (!handle->sta_configured || strcmp(handle->connected_ssid, handle->settings.wifi_ssid)) {
         state_unlock(handle);
         return;
     }
@@ -266,8 +268,8 @@ static void on_sta_got_ip(wifi_manager_handle_t handle, const ip_event_got_ip_t 
     handle->test_reason = 0;
     handle->last_disconnect_reason = 0;
     bool close_ap = close_on_sta(&handle->settings) && handle->ap_active;
-    state_unlock(handle);
     esp_timer_stop(handle->reconnect_timer);
+    state_unlock(handle);
     if (close_ap) {
         ESP_LOGI(TAG, "STA connected, closing AP per ap_behavior=close_on_sta");
         esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
@@ -292,6 +294,9 @@ static void on_sta_lost_ip(wifi_manager_handle_t handle)
     state_lock(handle);
     bool was_connected = handle->connected;
     handle->connected = false;
+    if (was_connected && handle->sta_configured) {
+        schedule_station_locked(handle, true);
+    }
     strlcpy(handle->sta_ip, WIFI_IP_UNSET, sizeof(handle->sta_ip));
     state_unlock(handle);
     xEventGroupClearBits(handle->events, WIFI_CONNECTED_BIT);
@@ -352,42 +357,63 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
     }
 }
 
-// Requires op_lock. Replaces the active settings and reconfigures the driver mode, SoftAP and station.
-static esp_err_t configure(wifi_manager_handle_t handle, const wifi_settings_t *settings)
+// Requires op_lock. Reuse the running SoftAP when changing only station credentials.
+static esp_err_t configure_ap(wifi_manager_handle_t handle, const wifi_settings_t *settings)
 {
-    compose_ap_ssid(handle, settings);
-    bool configured = settings->wifi_ssid[0] != '\0';
-    bool password = settings->wifi_password[0] != '\0';
-    ESP_LOGI(TAG, "Applying Wi-Fi config: sta_configured=%d sta_ssid_len=%u sta_password_empty=%d ap_password_empty=%d ap_behavior=%s",
-             configured, (unsigned)strlen(settings->wifi_ssid), !password, settings->ap_password[0] == '\0',
-             settings->ap_behavior[0] ? settings->ap_behavior : WIFI_AP_BEHAVIOR_KEEP);
+    state_lock(handle);
+    bool enable = handle->mode != WM_STATE_APSTA;
+    bool changed = !handle->started || strcmp(handle->settings.ap_ssid, settings->ap_ssid) ||
+                   strcmp(handle->settings.ap_password, settings->ap_password);
+    state_unlock(handle);
+    if (enable) {
+        ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_APSTA), TAG, "Enable APSTA");
+        state_lock(handle);
+        handle->mode = WM_STATE_APSTA;
+        state_unlock(handle);
+    }
+    if (changed) {
+        compose_ap_ssid(handle, settings);
+        esp_err_t err = apply_ap_config(handle, settings);
+        if (err != ESP_OK) {
+            compose_ap_ssid(handle, &handle->settings);
+            return err;
+        }
+    }
     state_lock(handle);
     handle->settings = *settings;
-    // Block retries until the driver has accepted the new station credentials.
+    state_unlock(handle);
+    return ESP_OK;
+}
+
+// Requires op_lock. Hold off retries until the new station configuration is installed.
+static esp_err_t configure(wifi_manager_handle_t handle, const wifi_settings_t *settings)
+{
+    bool configured = settings->wifi_ssid[0] != '\0';
+    bool password = settings->wifi_password[0] != '\0';
+    ESP_LOGI(TAG, "Configuring station: sta_configured=%d ap_behavior=%s", configured, settings->ap_behavior);
+    state_lock(handle);
+    bool disconnect = handle->sta_configured;
+    if (handle->retry_install && settings != &handle->pending_install) {
+        memset(&handle->pending_install, 0, sizeof(handle->pending_install));
+    }
+    handle->retry_install = false;
     handle->sta_configured = false;
     handle->connected = false;
     handle->last_disconnect_reason = 0;
     handle->connected_ssid[0] = '\0';
     strlcpy(handle->sta_ip, WIFI_IP_UNSET, sizeof(handle->sta_ip));
-    handle->mode = configured ? WM_STATE_APSTA : WM_STATE_PROVISION_AP;
     state_unlock(handle);
     xEventGroupClearBits(handle->events, WIFI_CONNECTED_BIT);
     ESP_RETURN_ON_ERROR(esp_timer_stop_blocking(handle->reconnect_timer, portMAX_DELAY), TAG, "Drain station retry");
-
-    if (!configured) {
-        esp_err_t err = esp_wifi_set_mode(WIFI_MODE_AP);
-        return err == ESP_OK ? apply_ap_config(handle) : err;
-    }
-    if (handle->started) {
-        wifi_mode_t mode;
-        ESP_RETURN_ON_ERROR(esp_wifi_get_mode(&mode), TAG, "Get current Wi-Fi mode");
-        if (mode == WIFI_MODE_STA || mode == WIFI_MODE_APSTA) {
-            // Stop any association with the previous credentials before changing them.
-            esp_err_t err = esp_wifi_disconnect();
-            if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_CONNECT) {
-                return err;
-            }
+    if (disconnect) {
+        esp_err_t err = esp_wifi_disconnect();
+        if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_CONNECT) {
+            return err;
         }
+    }
+    ESP_RETURN_ON_ERROR(configure_ap(handle, settings), TAG, "Prepare APSTA");
+    if (!configured) {
+        return ESP_OK;
     }
     wifi_config_t *sta_cfg = calloc(1, sizeof(*sta_cfg));
     if (!sta_cfg) {
@@ -398,13 +424,7 @@ static esp_err_t configure(wifi_manager_handle_t handle, const wifi_settings_t *
     sta_cfg->sta.threshold.authmode = password ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     sta_cfg->sta.pmf_cfg.capable = true;
     sta_cfg->sta.pmf_cfg.required = false;
-    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
-    if (err == ESP_OK) {
-        err = apply_ap_config(handle);
-    }
-    if (err == ESP_OK) {
-        err = esp_wifi_set_config(WIFI_IF_STA, sta_cfg);
-    }
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, sta_cfg);
     free(sta_cfg);
     if (err == ESP_OK) {
         state_lock(handle);
@@ -434,8 +454,64 @@ static esp_err_t apply_station(wifi_manager_handle_t handle, const wifi_settings
     if (settings->wifi_ssid[0] == '\0') {
         return ESP_OK;
     }
-    err = esp_wifi_connect();
-    return err == ESP_ERR_WIFI_CONN ? ESP_OK : err;
+    return connect_station(handle);
+}
+
+// Requires op_lock. A driver/configuration failure can occur before any disconnect event.
+static void retry_install_if_needed(wifi_manager_handle_t handle, const wifi_settings_t *settings)
+{
+    state_lock(handle);
+    if (!handle->sta_configured || !handle->started) {
+        handle->pending_install = *settings;
+        handle->retry_install = true;
+        schedule_station_locked(handle, false);
+    }
+    state_unlock(handle);
+}
+
+static void station_timer(void *arg)
+{
+    wifi_manager_handle_t handle = arg;
+    state_lock(handle);
+    // is_active also counts this callback. Ignore only a newer, future deadline.
+    uint64_t expiry;
+    if (handle->connected || (esp_timer_get_expiry_time(handle->reconnect_timer, &expiry) == ESP_OK &&
+                              expiry > (uint64_t)esp_timer_get_time())) {
+        state_unlock(handle);
+        return;
+    }
+    if (handle->retry_install) {
+        // Never wait for a scan or an apply that may itself be draining this timer.
+        if (xSemaphoreTake(handle->op_lock, 0) != pdTRUE) {
+            schedule_station_locked(handle, false);
+            state_unlock(handle);
+            return;
+        }
+        state_unlock(handle);
+        esp_err_t err = apply_station(handle, &handle->pending_install);
+        if (err != ESP_OK) {
+            retry_install_if_needed(handle, &handle->pending_install);
+        }
+        if (!handle->retry_install) {
+            memset(&handle->pending_install, 0, sizeof(handle->pending_install));
+        }
+        xSemaphoreGive(handle->op_lock);
+        return;
+    }
+    if (!handle->sta_configured) {
+        state_unlock(handle);
+        return;
+    }
+    bool expired = handle->waiting_for_ip;
+    if (expired) {
+        schedule_station_locked(handle, false);
+    }
+    state_unlock(handle);
+    // An associated station without a lease must leave the AP before reconnecting.
+    esp_err_t err = expired ? esp_wifi_disconnect() : connect_station(handle);
+    if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_CONNECT) {
+        ESP_LOGW(TAG, "Station recovery: %s", esp_err_to_name(err));
+    }
 }
 
 esp_err_t wifi_manager_reason_to_error(uint16_t reason)
@@ -507,21 +583,18 @@ static esp_err_t test_station(wifi_manager_handle_t handle, const wifi_settings_
 static esp_err_t apply_ap(wifi_manager_handle_t handle, const wifi_settings_t *settings)
 {
     state_lock(handle);
-    handle->settings = *settings;
-    bool configured = handle->sta_configured;
+    bool stay_closed = handle->mode == WM_STATE_STA_ONLY && handle->connected && close_on_sta(settings) &&
+                       !strcmp(handle->settings.ap_ssid, settings->ap_ssid) &&
+                       !strcmp(handle->settings.ap_password, settings->ap_password);
     state_unlock(handle);
-    compose_ap_ssid(handle, settings);
-    esp_err_t err = esp_wifi_set_mode(configured ? WIFI_MODE_APSTA : WIFI_MODE_AP);
-    if (err == ESP_OK) {
-        err = apply_ap_config(handle);
+    if (stay_closed) {
+        return ESP_OK;
     }
-    if (err != ESP_OK) {
-        return err;
-    }
+    ESP_RETURN_ON_ERROR(configure_ap(handle, settings), TAG, "Update SoftAP");
     state_lock(handle);
-    bool close_ap = handle->connected && close_on_sta(settings);
-    handle->mode = configured ? WM_STATE_APSTA : WM_STATE_PROVISION_AP;
+    bool close_ap = handle->connected && close_on_sta(settings) && handle->mode == WM_STATE_APSTA;
     state_unlock(handle);
+    esp_err_t err = ESP_OK;
     if (close_ap) {
         err = esp_wifi_set_mode(WIFI_MODE_STA);
         if (err == ESP_OK) {
@@ -544,11 +617,14 @@ static void destroy(wifi_manager_handle_t handle, esp_err_t *deinit_err)
     if (handle->lost_ip_handler) {
         esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_LOST_IP, handle->lost_ip_handler);
     }
+    if (handle->reconnect_timer) {
+        esp_timer_stop_blocking(handle->reconnect_timer, portMAX_DELAY);
+        esp_timer_stop(handle->reconnect_timer);
+    }
     if (handle->started) {
         esp_wifi_stop();
     }
     if (handle->reconnect_timer) {
-        esp_timer_stop(handle->reconnect_timer);
         esp_timer_delete(handle->reconnect_timer);
     }
     if (handle->wifi_initialized) {
@@ -600,7 +676,7 @@ static esp_err_t init_driver(wifi_manager_handle_t handle)
                                                             &handle->got_ip_handler), TAG, "Register got-IP event");
     ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_LOST_IP, wifi_event_handler, handle,
                                                             &handle->lost_ip_handler), TAG, "Register lost-IP event");
-    const esp_timer_create_args_t timer_args = {.callback = connect_station, .arg = handle, .name = "wifi_reconnect"};
+    const esp_timer_create_args_t timer_args = {.callback = station_timer, .arg = handle, .name = "wifi_reconnect"};
     return esp_timer_create(&timer_args, &handle->reconnect_timer);
 }
 
@@ -664,7 +740,10 @@ esp_err_t wifi_manager_start(wifi_manager_handle_t handle, const wifi_settings_t
         err = esp_wifi_start();
         handle->started = err == ESP_OK;
         if (handle->started) {
-            connect_station(handle);
+            esp_err_t attempt = connect_station(handle);
+            if (attempt != ESP_OK) {
+                ESP_LOGW(TAG, "Initial connection failed, retry scheduled: %s", esp_err_to_name(attempt));
+            }
         }
     }
     xSemaphoreGive(handle->op_lock);
@@ -678,32 +757,58 @@ esp_err_t wifi_manager_apply_settings(wifi_manager_handle_t handle, const wifi_s
     if (err != ESP_OK) {
         return err;
     }
-    wifi_settings_t *stage = calloc(1, sizeof(*stage));
-    if (!stage) {
-        return ESP_ERR_NO_MEM;
-    }
     xSemaphoreTake(handle->op_lock, portMAX_DELAY);
     // op_lock holders are the only writers, so the active settings are read without state_lock.
-    const wifi_settings_t *active = &handle->settings;
-    bool station_changed = !handle->started || strcmp(active->wifi_ssid, settings->wifi_ssid) ||
+    const wifi_settings_t *active = handle->retry_install ? &handle->pending_install : &handle->settings;
+    bool station_changed = !handle->started || handle->retry_install ||
+                           handle->sta_configured != (settings->wifi_ssid[0] != '\0') ||
+                           strcmp(active->wifi_ssid, settings->wifi_ssid) ||
                            strcmp(active->wifi_password, settings->wifi_password);
-    if (station_changed) {
+    if (station_changed && !active->wifi_ssid[0]) {
+        // First enrollment is already durable. Keep retrying it after the test window.
+        err = test_station(handle, settings);
+        if (err != ESP_OK) {
+            retry_install_if_needed(handle, settings);
+        }
+    } else if (station_changed) {
         // Test the new station with the previous SoftAP kept open, so a failure leaves the portal reachable.
+        wifi_settings_t *stage = malloc(sizeof(*stage));
+        if (!stage) {
+            xSemaphoreGive(handle->op_lock);
+            return ESP_ERR_NO_MEM;
+        }
         *stage = *active;
         strlcpy(stage->wifi_ssid, settings->wifi_ssid, sizeof(stage->wifi_ssid));
         strlcpy(stage->wifi_password, settings->wifi_password, sizeof(stage->wifi_password));
         strlcpy(stage->ap_behavior, WIFI_AP_BEHAVIOR_KEEP, sizeof(stage->ap_behavior));
         err = test_station(handle, stage);
+        free(stage);
     }
     if (err == ESP_OK) {
         err = apply_ap(handle, settings);
     }
     xSemaphoreGive(handle->op_lock);
-    free(stage);
     if (err == ESP_OK) {
         dispatch(handle, WIFI_MANAGER_EVENT_CONFIG_APPLIED, 0);
     }
-    return err; // The settings coordinator restores the prior complete settings on failure.
+    return err;
+}
+
+esp_err_t wifi_manager_restore_settings(wifi_manager_handle_t handle, const wifi_settings_t *settings)
+{
+    ESP_RETURN_ON_FALSE(handle && settings, ESP_ERR_INVALID_ARG, TAG, "Invalid restore arguments");
+    ESP_RETURN_ON_ERROR(settings_schema_validate(&wifi_settings_schema, settings, NULL), TAG, "Invalid Wi-Fi settings");
+    xSemaphoreTake(handle->op_lock, portMAX_DELAY);
+    bool restart = !handle->started || handle->retry_install ||
+                   handle->sta_configured != (settings->wifi_ssid[0] != '\0') ||
+                   strcmp(handle->settings.wifi_ssid, settings->wifi_ssid) ||
+                   strcmp(handle->settings.wifi_password, settings->wifi_password);
+    esp_err_t err = restart ? apply_station(handle, settings) : apply_ap(handle, settings);
+    if (restart && err != ESP_OK && settings->wifi_ssid[0]) {
+        retry_install_if_needed(handle, settings);
+    }
+    xSemaphoreGive(handle->op_lock);
+    return err;
 }
 
 esp_err_t wifi_manager_wait_connected(wifi_manager_handle_t handle, uint32_t timeout_ms)
@@ -765,6 +870,20 @@ esp_err_t wifi_manager_remove_listener(wifi_manager_handle_t handle, wifi_manage
     return err;
 }
 
+bool wifi_manager_settings_connected(wifi_manager_handle_t handle, const wifi_settings_t *settings)
+{
+    if (!handle || !settings) {
+        return false;
+    }
+    state_lock(handle);
+    const wifi_settings_t *live = &handle->settings;
+    bool match = handle->connected && !handle->testing && !strcmp(handle->connected_ssid, settings->wifi_ssid) &&
+                 !strcmp(live->wifi_password, settings->wifi_password) && !strcmp(live->ap_ssid, settings->ap_ssid) &&
+                 !strcmp(live->ap_password, settings->ap_password) && !strcmp(live->ap_behavior, settings->ap_behavior);
+    state_unlock(handle);
+    return match;
+}
+
 esp_err_t wifi_manager_get_status(wifi_manager_handle_t handle, wifi_manager_status_t *status)
 {
     ESP_RETURN_ON_FALSE(handle && status, ESP_ERR_INVALID_ARG, TAG, "Invalid status arguments");
@@ -823,27 +942,11 @@ esp_netif_t *wifi_manager_get_ap_netif(wifi_manager_handle_t handle)
 
 static esp_err_t scan_locked(wifi_manager_scan_record_t *records, uint16_t max_records, uint16_t *out_count)
 {
-    wifi_mode_t original_mode = WIFI_MODE_NULL;
     wifi_scan_config_t scan_cfg = {.show_hidden = true};
     wifi_ap_record_t *ap_records = NULL;
     uint16_t ap_count = 0;
 
-    esp_err_t err = esp_wifi_get_mode(&original_mode);
-    if (err != ESP_OK) {
-        return err;
-    }
-    wifi_mode_t scan_mode = original_mode;
-    if (original_mode == WIFI_MODE_AP) {
-        scan_mode = WIFI_MODE_APSTA;
-        err = esp_wifi_set_mode(scan_mode);
-        if (err != ESP_OK) {
-            return err;
-        }
-    } else if (original_mode != WIFI_MODE_STA && original_mode != WIFI_MODE_APSTA) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    err = esp_wifi_scan_start(&scan_cfg, true);
+    esp_err_t err = esp_wifi_scan_start(&scan_cfg, true);
     if (err == ESP_OK) {
         err = esp_wifi_scan_get_ap_num(&ap_count);
     }
@@ -862,12 +965,6 @@ static esp_err_t scan_locked(wifi_manager_scan_record_t *records, uint16_t max_r
         *out_count = ap_count;
     }
     free(ap_records);
-    if (scan_mode != original_mode) {
-        esp_err_t restore_err = esp_wifi_set_mode(original_mode);
-        if (err == ESP_OK) {
-            err = restore_err;
-        }
-    }
     return err;
 }
 
