@@ -40,7 +40,8 @@ enum {
     SEND_IMAGE_FAIL,
     BAD_UPLOAD_URL,
     CANCEL_REPLY,
-    LARGE_ID_REPLY
+    LARGE_ID_REPLY,
+    EXPIRED_REPLY
 };
 
 static StaticSemaphore_t s_history_mutex_buf;
@@ -223,7 +224,9 @@ static int64_t mock_http_fetch_headers(esp_http_client_handle_t handle)
         TEST_ASSERT_TRUE(cJSON_IsString(cJSON_GetObjectItem(body, "get_updates_buf")));
         atomic_fetch_add(&s_polls, 1);
         response = "{\"ret\":0,\"get_updates_buf\":\"next\",\"longpolling_timeout_ms\":35000,\"msgs\":[]}";
-        if (fault == LARGE_ID_REPLY) {
+        if (fault == EXPIRED_REPLY) {
+            response = "{\"ret\":-1,\"errcode\":-14}";
+        } else if (fault == LARGE_ID_REPLY) {
             response = "{\"ret\":0,\"get_updates_buf\":\"next\",\"msgs\":["
                        "{\"message_id\":9007199254740992},{\"message_id\":9007199254740993},"
                        "{\"message_id\":18446744073709551615}]}";
@@ -553,6 +556,9 @@ TEST_CASE("wechat API polling, chunked text, media upload and OOM", "[im_platfor
     cJSON_Delete(result);
 
     reset_state();
+    atomic_store(&s_mode, EXPIRED_REPLY);
+    TEST_ASSERT_EQUAL(CLAW_IM_WECHAT_AUTH_FAILED, claw_im_wechat_api_poll(h, "cursor", 1000, NULL, &result));
+    TEST_ASSERT_NULL(result);
     atomic_store(&s_mode, LARGE_ID_REPLY);
     TEST_ASSERT_EQUAL(ESP_OK, claw_im_wechat_api_poll(h, "cursor", 1000, NULL, &result));
     const char *ids[] = {"9007199254740992", "9007199254740993", "18446744073709551615"};

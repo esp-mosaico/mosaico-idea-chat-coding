@@ -3,6 +3,7 @@ idf_component_register(
          "../../../src/christmas.c"
          "../../../src/home_screen.c"
          "../../../src/voice_panel.c"
+         "../../../src/wechat_panel.c"
          "../../../src/lobster/home_lobster.c"
          "../../../src/lobster/lobster_meshes.c"
          "../../../src/lobster/lobster_playback.c"

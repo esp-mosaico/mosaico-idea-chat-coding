@@ -480,6 +480,14 @@ esp_err_t system_ui_launcher_load_locked(void)
     s_ui.launcher_page_count = 0;
     system_ui_launcher_set_default_layout();
 
+    if (s_ui.wechat) {
+        system_ui_launcher_app_t *app = calloc(1, sizeof(*app));
+        ESP_RETURN_ON_FALSE(app, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "allocate WeChat entry");
+        app->wechat = true;
+        strcpy(app->id, "system.wechat");
+        strlcpy(app->title, system_ui_caption("微信", "WeChat"), sizeof(app->title));
+        system_ui_launcher_insert_app_sorted(app);
+    }
     ret = app_registry_foreach(system_ui_launcher_add_entry, NULL);
     if (ret == ESP_ERR_INVALID_STATE) {
         ESP_LOGI(SYSTEM_UI_TAG, "launcher registry not ready");
@@ -552,6 +560,10 @@ static void system_ui_launcher_app_event_cb(lv_event_t *event)
         return;
     }
 
+    if (app->wechat) {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(system_ui_wechat_show_locked());
+        return;
+    }
     if (system_ui_callback_lock() != ESP_OK) {
         return;
     }
@@ -629,7 +641,9 @@ static esp_err_t system_ui_launcher_create_app_card(lv_obj_t *tile,
     ESP_RETURN_ON_FALSE(lv_obj_add_event_cb(icon_box, system_ui_launcher_app_event_cb, LV_EVENT_CLICKED, app) != NULL,
                         ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "register launcher icon click failed");
 
-    if (icon) {
+    if (app->wechat) {
+        ESP_RETURN_ON_ERROR(system_ui_wechat_icon_locked(icon_box, grid->icon), SYSTEM_UI_TAG, "create WeChat icon");
+    } else if (icon) {
         lv_obj_t *image = lv_image_create(icon_box);
         ESP_RETURN_ON_FALSE(image != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create launcher image failed");
         lv_image_set_src(image, icon);
@@ -655,6 +669,9 @@ static esp_err_t system_ui_launcher_create_app_card(lv_obj_t *tile,
 
     lv_obj_t *label = lv_label_create(card);
     ESP_RETURN_ON_FALSE(label != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create launcher label failed");
+    if (app->wechat) {
+        app->native_label = label;
+    }
     lv_label_set_text(label, app->title);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
 #if CONFIG_SYSTEM_UI_THEME_CHRISTMAS

@@ -94,7 +94,7 @@ esp_err_t claw_im_wechat_qr_delete(claw_im_wechat_qr_handle_t h)
     return ESP_OK;
 }
 
-esp_err_t claw_im_wechat_qr_start_login(claw_im_wechat_qr_handle_t h, const char *account, bool force)
+static esp_err_t start_login(claw_im_wechat_qr_handle_t h, const char *account, bool force, bool device)
 {
     if (!h) {
         return ESP_ERR_INVALID_ARG;
@@ -115,7 +115,10 @@ esp_err_t claw_im_wechat_qr_start_login(claw_im_wechat_qr_handle_t h, const char
         if (xSemaphoreTake(h->mutex, pdMS_TO_TICKS(WECHAT_QR_LOCK_MS)) != pdTRUE) {
             err = ESP_ERR_TIMEOUT;
         } else {
-            if (!h->status.active || force) {
+            if (device != h->device_owned && (h->device_owned || h->status.active)) {
+                err = ESP_ERR_INVALID_STATE;
+            } else if (!h->status.active || force) {
+                h->device_owned = device;
                 atomic_fetch_add(&h->generation, 1);
                 memset(&h->status, 0, sizeof(h->status));
                 h->status.active = true;
@@ -142,6 +145,7 @@ esp_err_t claw_im_wechat_qr_start_login(claw_im_wechat_qr_handle_t h, const char
             atomic_store(&h->live, false);
             err = ESP_ERR_NO_MEM;
             xSemaphoreTake(h->mutex, portMAX_DELAY);
+            h->device_owned = false;
             h->status.active = false;
             wechat_qr_status_set_locked(h, "error", "无法启动扫码登录。");
             xSemaphoreGive(h->mutex);
@@ -151,7 +155,17 @@ esp_err_t claw_im_wechat_qr_start_login(claw_im_wechat_qr_handle_t h, const char
     return err;
 }
 
-esp_err_t claw_im_wechat_qr_get_status(claw_im_wechat_qr_handle_t h, claw_im_wechat_qr_status_t *out)
+esp_err_t claw_im_wechat_qr_start_login(claw_im_wechat_qr_handle_t h, const char *account, bool force)
+{
+    return start_login(h, account, force, false);
+}
+
+esp_err_t claw_im_wechat_qr_device_start(claw_im_wechat_qr_handle_t h)
+{
+    return start_login(h, NULL, true, true);
+}
+
+static esp_err_t read_status(claw_im_wechat_qr_handle_t h, claw_im_wechat_qr_status_t *out, bool device)
 {
     if (!h || !out) {
         return ESP_ERR_INVALID_ARG;
@@ -159,30 +173,60 @@ esp_err_t claw_im_wechat_qr_get_status(claw_im_wechat_qr_handle_t h, claw_im_wec
     if (xSemaphoreTake(h->mutex, pdMS_TO_TICKS(WECHAT_QR_LOCK_MS)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
+    if (device != h->device_owned) {
+        xSemaphoreGive(h->mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
     *out = h->status;
     xSemaphoreGive(h->mutex);
     return ESP_OK;
 }
 
-esp_err_t claw_im_wechat_qr_cancel_login(claw_im_wechat_qr_handle_t h)
+esp_err_t claw_im_wechat_qr_get_status(claw_im_wechat_qr_handle_t h, claw_im_wechat_qr_status_t *out)
+{
+    return read_status(h, out, false);
+}
+
+esp_err_t claw_im_wechat_qr_device_read(claw_im_wechat_qr_handle_t h, claw_im_wechat_qr_status_t *out)
+{
+    return read_status(h, out, true);
+}
+
+static esp_err_t cancel_login(claw_im_wechat_qr_handle_t h, bool device)
 {
     if (!h) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (xSemaphoreTake(h->lifecycle, 0) != pdTRUE) {
+    // A concurrent web request may briefly own lifecycle while checking ownership.
+    if (xSemaphoreTake(h->lifecycle, device ? pdMS_TO_TICKS(WECHAT_QR_LOCK_MS) : 0) != pdTRUE) {
         return ESP_ERR_INVALID_STATE;
     }
     esp_err_t err = ESP_OK;
     if (xSemaphoreTake(h->mutex, pdMS_TO_TICKS(WECHAT_QR_LOCK_MS)) != pdTRUE) {
         err = ESP_ERR_TIMEOUT;
     } else {
-        atomic_fetch_add(&h->generation, 1);
-        memset(&h->status, 0, sizeof(h->status));
-        wechat_qr_status_set_locked(h, "cancelled", "已取消微信登录。");
+        if (device != h->device_owned) {
+            err = device ? ESP_OK : ESP_ERR_INVALID_STATE;
+        } else {
+            h->device_owned = false;
+            atomic_fetch_add(&h->generation, 1);
+            memset(&h->status, 0, sizeof(h->status));
+            wechat_qr_status_set_locked(h, "cancelled", "已取消微信登录。");
+        }
         xSemaphoreGive(h->mutex);
     }
     xSemaphoreGive(h->lifecycle);
     return err;
+}
+
+esp_err_t claw_im_wechat_qr_cancel_login(claw_im_wechat_qr_handle_t h)
+{
+    return cancel_login(h, false);
+}
+
+esp_err_t claw_im_wechat_qr_device_cancel(claw_im_wechat_qr_handle_t h)
+{
+    return cancel_login(h, true);
 }
 
 esp_err_t claw_im_wechat_qr_stop(claw_im_wechat_qr_handle_t h, uint32_t timeout_ms)

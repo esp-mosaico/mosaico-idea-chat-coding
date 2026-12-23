@@ -12,6 +12,7 @@
 #include "claw_im_qq.h"
 #include "claw_im_tg.h"
 #include "claw_im_wechat.h"
+#include "wechat_api.h"
 #include "unity.h"
 
 enum { TG, QQ, FEISHU, WECHAT, LOCAL, BACKENDS };
@@ -30,6 +31,8 @@ enum { TG, QQ, FEISHU, WECHAT, LOCAL, BACKENDS };
 typedef struct {
     unsigned starts[BACKENDS], stops[BACKENDS], sets[BACKENDS], creates[BACKENDS], deletes[BACKENDS];
     int fail_start;
+    void (*wechat_poll)(esp_err_t, void *);
+    void *wechat_ctx;
     unsigned decisions;
     unsigned session_deletes, catalog_deletes, routed_messages, published_events;
     bool directed_message;
@@ -322,6 +325,8 @@ esp_err_t __wrap_claw_im_feishu_set_credentials(claw_im_feishu_handle_t h, const
 
 esp_err_t __wrap_claw_im_wechat_create(const claw_im_wechat_config_t *c, claw_im_wechat_handle_t *out)
 {
+    s_probe.wechat_poll = c->on_poll;
+    s_probe.wechat_ctx = c->poll_ctx;
     ++s_probe.creates[WECHAT];
     *out = (claw_im_wechat_handle_t)(uintptr_t)(WECHAT + 1);
     return ESP_OK;
@@ -441,6 +446,36 @@ TEST_CASE("im host starts only Local and keeps Agent bookkeeping without claimin
     TEST_ASSERT_EQUAL(1, s_probe.session_deletes);
     TEST_ASSERT_EQUAL(1, s_probe.catalog_deletes);
     TEST_ASSERT_NULL(s_probe.agent_observer);
+}
+
+TEST_CASE("WeChat health follows polls and resets across network and backend changes", "[im][host]")
+{
+    const claw_im_host_config_t config = host_config();
+    claw_im_host_handle_t host = create_host(&config);
+    wechat_settings_t settings = {.wechat_enabled = "true"};
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_host_apply_wechat(host, &settings));
+    TEST_ASSERT_EQUAL(CLAW_WECHAT_UNBOUND, claw_im_host_wechat_state(host));
+    strcpy(settings.wechat_token, "one");
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_host_apply_wechat(host, &settings));
+    TEST_ASSERT_EQUAL(CLAW_WECHAT_CONNECTING, claw_im_host_wechat_state(host));
+    TEST_ASSERT_NOT_NULL(s_probe.wechat_poll);
+    s_probe.wechat_poll(ESP_OK, s_probe.wechat_ctx);
+    TEST_ASSERT_EQUAL(CLAW_WECHAT_CONNECTED, claw_im_host_wechat_state(host));
+    claw_im_host_wechat_disconnected(host);
+    TEST_ASSERT_EQUAL(CLAW_WECHAT_CONNECTING, claw_im_host_wechat_state(host));
+    s_probe.wechat_poll(ESP_ERR_TIMEOUT, s_probe.wechat_ctx);
+    TEST_ASSERT_EQUAL(CLAW_WECHAT_RETRYING, claw_im_host_wechat_state(host));
+    s_probe.wechat_poll(CLAW_IM_WECHAT_AUTH_FAILED, s_probe.wechat_ctx);
+    TEST_ASSERT_EQUAL(CLAW_WECHAT_AUTH_FAILED, claw_im_host_wechat_state(host));
+    strcpy(settings.wechat_token, "two");
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_host_apply_wechat(host, &settings));
+    TEST_ASSERT_EQUAL(CLAW_WECHAT_CONNECTING, claw_im_host_wechat_state(host));
+    s_probe.wechat_poll(ESP_OK, s_probe.wechat_ctx);
+    TEST_ASSERT_EQUAL(CLAW_WECHAT_CONNECTED, claw_im_host_wechat_state(host));
+    strcpy(settings.wechat_enabled, "false");
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_host_apply_wechat(host, &settings));
+    TEST_ASSERT_EQUAL(CLAW_WECHAT_DISABLED, claw_im_host_wechat_state(host));
+    destroy_host(host);
 }
 
 TEST_CASE("im host settings create, update, free and roll back only the targeted backend", "[im][host]")

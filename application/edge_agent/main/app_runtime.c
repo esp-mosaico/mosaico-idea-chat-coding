@@ -1014,6 +1014,19 @@ claw_app_service_handle_t app_runtime_acquire_apps(app_runtime_handle_t rt)
     return rt && claw_lifecycle_acquire(rt->lifecycle) ? rt->apps : NULL;
 }
 
+claw_im_host_handle_t app_runtime_acquire_im(app_runtime_handle_t rt, app_config_handle_t *settings)
+{
+    if (!rt || !settings || !claw_lifecycle_acquire(rt->lifecycle)) {
+        return NULL;
+    }
+    if (!rt->core.im) {
+        app_runtime_release(rt);
+        return NULL;
+    }
+    *settings = rt->settings;
+    return rt->core.im;
+}
+
 agent_host_handle_t app_runtime_acquire_agent(app_runtime_handle_t rt)
 {
     return rt && claw_lifecycle_acquire(rt->lifecycle) ? rt->core.agent : NULL;

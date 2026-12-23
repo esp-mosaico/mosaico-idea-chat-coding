@@ -154,6 +154,9 @@ static esp_err_t headers(claw_im_wechat_api_handle_t h, claw_im_wechat_http_hand
     return err;
 }
 
+#define WECHAT_SESSION_EXPIRED (-14)
+#define WECHAT_HTTP_UNAUTHORIZED 401
+
 static bool success(const cJSON *root)
 {
     if (!cJSON_IsObject(root)) {
@@ -320,8 +323,12 @@ static esp_err_t request_json(claw_im_wechat_api_handle_t h, const char *url, co
     if (err == ESP_OK) {
         err = wechat_api_parse_json(result.body, result.body_bytes, out);
         if (err == ESP_OK && !success(*out)) {
-            err = ESP_ERR_INVALID_RESPONSE;
+            const cJSON *code = cJSON_GetObjectItemCaseSensitive(*out, "errcode");
+            err = authenticated && long_poll && cJSON_IsNumber(code) && code->valuedouble == WECHAT_SESSION_EXPIRED ?
+                  CLAW_IM_WECHAT_AUTH_FAILED : ESP_ERR_INVALID_RESPONSE;
         }
+    } else if (long_poll && authenticated && result.status == WECHAT_HTTP_UNAUTHORIZED) {
+        err = CLAW_IM_WECHAT_AUTH_FAILED;
     }
     if (err != ESP_OK) {
         cJSON_Delete(*out);

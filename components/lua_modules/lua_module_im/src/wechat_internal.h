@@ -38,6 +38,8 @@ struct claw_im_wechat_t {
     size_t max_file_bytes;
     char *cursor; // Poll worker only; reset after drain when the client changes.
     uint32_t poll_ms;
+    void (*on_poll)(esp_err_t result, void *ctx);
+    void *poll_ctx;
     struct wechat_chat_t chats[WECHAT_CHAT_ITEMS]; // chats_mutex, including outbound snapshots.
     size_t chat_next, context_bytes;
     uint64_t seen[WECHAT_DEDUP_ITEMS]; // Inbound worker only; no replay after partial effects.

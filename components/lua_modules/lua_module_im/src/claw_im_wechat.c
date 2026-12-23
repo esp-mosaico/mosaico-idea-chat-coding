@@ -55,6 +55,8 @@ esp_err_t claw_im_wechat_create(const claw_im_wechat_config_t *c, claw_im_wechat
         return ESP_ERR_NO_MEM;
     }
     h->gateway = c->gateway;
+    h->on_poll = c->on_poll;
+    h->poll_ctx = c->poll_ctx;
     h->drained = true;
     strcpy(h->root, c->storage_root_dir ? c->storage_root_dir : "");
     h->enable_attachments = c->enable_inbound_attachments;
