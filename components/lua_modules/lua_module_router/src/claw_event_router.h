@@ -216,6 +216,7 @@ typedef struct {
     void (*complete)(esp_err_t result, void *ctx); /*!< One-shot completion callback for an accepted action */
     void *complete_ctx;                          /*!< Context pointer passed to complete */
     const char *event_id; /*!< Borrowed ID of the originating router event. */
+    const claw_event_t *native_event; /*!< Original native event borrowed during the action callback, NULL for other publishers */
 } claw_event_router_action_context_t;
 
 /**

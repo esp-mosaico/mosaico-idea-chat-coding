@@ -289,17 +289,32 @@ TEST_CASE("catalog stores web deliveries beside the transcript", "[im][catalog]"
     TEST_ASSERT_EQUAL(0, cJSON_GetNumberValue(cJSON_GetObjectItem(cJSON_GetArrayItem(notices, 0), "after")));
     cJSON_Delete(page);
 
-    claw_agent_double.history_json = "{\"messages\":[{\"seq\":1,\"role\":\"assistant\",\"text\":\"ping\"}],\"total\":1,\"run_state\":\"idle\"}";
+    // Multiple output segments can reach Web IM before the turn commits.
+    unsigned refreshes = 0;
+    claw_im_catalog_set_change_callback(catalog, count_notifications, &refreshes);
     msg.session_id = first->session_id;
     msg.agent_output = true;
+    claw_agent_double.history_json = "{\"messages\":[],\"total\":0,\"run_state\":\"running\"}";
+    msg.message = "checking";
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_deliver(catalog, &msg));
+    msg.message = "ping";
     TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_deliver(catalog, &msg));
     TEST_ASSERT_EQUAL(1, s_notice_count);
+    TEST_ASSERT_EQUAL(2, refreshes);
+    claw_agent_double.history_json = "{\"messages\":[{\"seq\":1,\"role\":\"assistant\",\"text\":\"ping\"}],\"total\":1,\"run_state\":\"idle\"}";
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_deliver(catalog, &msg));
+    TEST_ASSERT_EQUAL(1, s_notice_count);
+    TEST_ASSERT_EQUAL(3, refreshes);
+    claw_im_catalog_set_change_callback(catalog, NULL, NULL);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_read_history(catalog, first->session_id, 0, CATALOG_PAGE_LIMIT, &page));
+    TEST_ASSERT_EQUAL(0, cJSON_GetArraySize(cJSON_GetObjectItem(page, "notices")));
+    cJSON_Delete(page);
+    msg.agent_output = false;
     msg.message = "from first";
     TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_deliver(catalog, &msg));
     TEST_ASSERT_EQUAL_STRING(first->id, s_notice_session);
     // Unbound notifications are independent even when the last reply has the same text.
     msg.session_id = 0;
-    msg.agent_output = false;
     msg.message = "ping";
     TEST_ASSERT_EQUAL(ESP_OK, claw_im_catalog_deliver(catalog, &msg));
     TEST_ASSERT_EQUAL_STRING(second->id, s_notice_session);

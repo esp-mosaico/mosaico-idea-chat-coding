@@ -73,6 +73,11 @@ static esp_err_t native_send(void *ctx, const claw_event_router_message_t *messa
     (void)ctx;
     assert(action->execution->source == CLAW_EXECUTION_ROUTER);
     assert(action->execution->session_id == 42);
+    if (!strcmp(action->event_id, "native-origin")) {
+        assert(action->native_event && !strcmp(action->native_event->text, " /session new"));
+    } else {
+        assert(!action->native_event);
+    }
     assert(!action->stop_requested(action->stop_ctx));
     atomic_fetch_add(&native_calls, 1);
     if (!strcmp(message->message, "reject")) {
@@ -1207,6 +1212,12 @@ TEST_CASE("router lifecycle with live Lua scripts, recovery and console", "[rout
     xSemaphoreTake(result_lock, portMAX_DELAY);
     TEST_ASSERT(latest.route == CLAW_EVENT_ROUTER_DROPPED && latest.failed_actions == 1 && latest.action_count == 3);
     xSemaphoreGive(result_lock);
+    // A native publisher exposes the original text even to a rule that rewrites it.
+    event(&e, "native-origin");
+    e.session_id = host.session_id;
+    TEST_ASSERT(claw_event_router_publish_native(router, &e, host.principal) == ESP_OK);
+    wait_count(&callbacks, 8);
+    TEST_ASSERT(atomic_load(&native_calls) == 4);
     file(script, "local p=require('probe'); if args.gate then p.gate() end; p.record(args.value); return true");
     // Active cancellation stays owned and terminal stop retains a blocked native call.
     atomic_store(&gate_release, false);

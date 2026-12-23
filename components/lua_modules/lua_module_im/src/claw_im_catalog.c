@@ -753,18 +753,6 @@ static esp_err_t read_agent_history(uint32_t id, size_t before, size_t limit, cJ
     return *out ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
 }
 
-static bool same_assistant(const cJSON *history, const char *text)
-{
-    const cJSON *messages = cJSON_GetObjectItemCaseSensitive(history, "messages");
-    if (!cJSON_IsArray(messages) || cJSON_GetArraySize(messages) == 0) {
-        return false;
-    }
-    const cJSON *last = cJSON_GetArrayItem(messages, cJSON_GetArraySize(messages) - 1);
-    const char *role = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(last, "role"));
-    const char *body = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(last, "text"));
-    return role && body && strcmp(role, "assistant") == 0 && strcmp(body, text) == 0;
-}
-
 static esp_err_t attach_notices(claw_im_catalog_handle_t handle, uint32_t session_id, cJSON *history)
 {
     cJSON_DeleteItemFromObject(history, "notices");
@@ -875,20 +863,21 @@ esp_err_t claw_im_catalog_deliver(claw_im_catalog_handle_t handle, const claw_im
     if (err != ESP_OK) {
         return err;
     }
+    // OUTPUT_END can precede the turn commit. Web IM already receives the
+    // stream and reloads the transcript, so never persist this as a notice.
+    if (message->agent_output && message->session_id) {
+        claw_im_catalog_notify(handle);
+        return ESP_OK;
+    }
     cJSON *history = NULL;
     err = read_agent_history(session_id, 0, 1, &history);
     if (err != ESP_OK) {
         return err;
     }
-    bool echo = message->agent_output && same_assistant(history, text);
     double after = cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(history, "total"));
     cJSON_Delete(history);
     if (!whole_number(after, CATALOG_MAX_ACTIVITY_ORDER)) {
         return ESP_ERR_INVALID_RESPONSE;
-    }
-    if (echo) {
-        claw_im_catalog_notify(handle);
-        return ESP_OK;
     }
     if (strlen(text) > NOTICE_TEXT_MAX) {
         return ESP_ERR_INVALID_SIZE;
