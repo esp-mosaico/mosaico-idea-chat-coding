@@ -425,6 +425,7 @@ static void check_motion_damage(lv_display_t *display, uint32_t elapsed_ms)
 static void test_setup_home(void)
 {
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_create_home_locked(true));
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_prepare_wifi_setup());
     lv_obj_t *image = lv_obj_get_child(s_ui.home_tile, 0);
     lv_obj_t *content = lv_obj_get_child(s_ui.home_tile, 2);
     lv_obj_t *qr = lv_obj_get_child(content, 0);
@@ -460,7 +461,9 @@ static void test_setup_home(void)
 
     s_ui.font = (lv_font_t *)lv_font_get_default();
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
+    TEST_ASSERT_EQUAL_STRING("en", system_ui_get_language());
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_ZH_CN));
+    TEST_ASSERT_EQUAL_STRING("zh-CN", system_ui_get_language());
     advance(50);
     TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "热点"));
     TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(hint), "手动"));
@@ -481,69 +484,6 @@ static void test_setup_home(void)
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_set_language(SYSTEM_UI_LANGUAGE_EN));
     s_ui.font = NULL;
     system_ui_delete_home_locked();
-}
-
-static void mock_wechat(void *ctx, system_ui_wechat_action_t action, system_ui_wechat_view_t *view)
-{
-    system_ui_wechat_phase_t *phase = ctx;
-    if (action == SYSTEM_UI_WECHAT_START) {
-        *phase = SYSTEM_UI_WX_SCAN;
-        view->login = true;
-        strcpy(view->qr, "https://example.org/link");
-    } else if (action == SYSTEM_UI_WECHAT_SAVE) {
-        TEST_ASSERT_EQUAL(SYSTEM_UI_WX_CONFIRM, view->phase);
-        *phase = SYSTEM_UI_WX_SAVING;
-        view->login = false;
-    }
-    view->phase = *phase;
-}
-
-static void test_wechat_panel(void)
-{
-    system_ui_wechat_phase_t phase = SYSTEM_UI_WX_UNBOUND;
-    s_ui.wechat = mock_wechat;
-    s_ui.wechat_ctx = &phase;
-    s_ui.network = (system_ui_network_snapshot_t) {
-        .sta_connected = true, .sta_ssid = "Lab"
-    };
-    TEST_ASSERT_EQUAL(ESP_OK, system_ui_wechat_show_locked());
-    system_ui_wechat_work();
-    lv_obj_t *page = lv_obj_get_child(s_ui.home_screen, -1);
-    lv_obj_t *status = lv_obj_get_child(page, 2);
-    lv_obj_t *primary = lv_obj_get_child(page, 4);
-    lv_obj_t *network = lv_obj_get_child(page, 5);
-    lv_obj_t *qr = lv_obj_get_child(page, 6);
-    TEST_ASSERT_EQUAL_STRING("Not linked", lv_label_get_text(status));
-    TEST_ASSERT_NOT_NULL(strstr(lv_label_get_text(lv_obj_get_child(page, 3)), "Lab"));
-    lv_obj_send_event(primary, LV_EVENT_CLICKED, NULL);
-    system_ui_wechat_work();
-    lv_obj_update_layout(page);
-    TEST_ASSERT_TRUE(lv_obj_is_visible(qr));
-    TEST_ASSERT_FALSE(lv_obj_is_visible(network));
-    TEST_ASSERT_TRUE(lv_obj_get_y(qr) >= lv_obj_get_y(status) + lv_obj_get_height(status));
-    TEST_ASSERT_TRUE(lv_obj_get_y(qr) + lv_obj_get_height(qr) <= lv_obj_get_y(primary));
-    phase = SYSTEM_UI_WX_CONFIRM;
-    advance(1000);
-    system_ui_wechat_work();
-    TEST_ASSERT_FALSE(lv_obj_is_visible(qr));
-    TEST_ASSERT_EQUAL_STRING("Confirm link", lv_label_get_text(lv_obj_get_child(primary, 0)));
-    lv_obj_send_event(primary, LV_EVENT_CLICKED, NULL);
-    system_ui_wechat_work();
-    TEST_ASSERT_EQUAL_STRING("Saving…", lv_label_get_text(status));
-    phase = SYSTEM_UI_WX_CONNECTED;
-    advance(1000);
-    system_ui_wechat_work();
-    TEST_ASSERT_EQUAL_STRING("Connected", lv_label_get_text(status));
-    s_ui.network.sta_connected = false;
-    advance(1000);
-    system_ui_wechat_work();
-    TEST_ASSERT_FALSE(lv_obj_is_visible(primary));
-    TEST_ASSERT_TRUE(lv_obj_is_visible(network));
-    lv_obj_send_event(network, LV_EVENT_CLICKED, NULL);
-    TEST_ASSERT_NULL(s_ui.wechat_panel);
-    TEST_ASSERT_TRUE(system_ui_home_lobster_network_visible_locked());
-    s_ui.wechat = NULL;
-    s_ui.wechat_ctx = NULL;
 }
 
 static void test_home_layout(int32_t width, int32_t height, bool animated)
@@ -600,9 +540,6 @@ static void test_home_layout(int32_t width, int32_t height, bool animated)
         }
         TEST_ASSERT_GREATER_THAN(2500U, red_pixels);
         lv_draw_buf_destroy(snapshot);
-    }
-    if (animated) {
-        test_wechat_panel();
     }
     system_ui_delete_home_locked();
     if (animated) {

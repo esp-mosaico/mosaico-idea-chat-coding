@@ -376,6 +376,41 @@ static int lua_lvgl_arc(lua_State *L)
     return lua_lvgl_finish_widget_create_unlock(L, obj, LUA_LVGL_OBJ_ARC, &common, NULL, NULL);
 }
 
+#if LV_USE_QRCODE
+#define QR_MAX_BYTES 2048
+#define QR_MIN_SIZE 32
+#define QR_MAX_SIZE 1024
+
+static int lua_lvgl_qrcode(lua_State *L)
+{
+    lua_lvgl_obj_ud_t *parent = lua_lvgl_check_ud(L, 1);
+    static const char *const fields[] = {"data", "size", NULL};
+    lua_lvgl_begin_opts(L, 2, "qrcode", fields);
+    int size = lua_lvgl_get_opt_int_field(L, 2, "size", LV_DPI_DEF);
+    luaL_argcheck(L, size >= QR_MIN_SIZE && size <= QR_MAX_SIZE, 2, "invalid QR size");
+    lua_getfield(L, 2, "data");
+    luaL_checktype(L, -1, LUA_TSTRING);
+    size_t length;
+    const char *data = lua_tolstring(L, -1, &length);
+    luaL_argcheck(L, length && length <= QR_MAX_BYTES, 2, "invalid QR data length");
+    lua_lvgl_common_opts_t common;
+    lua_lvgl_parse_common_opts_only(L, 2, &common);
+    lv_obj_t *obj = lua_lvgl_lock_create_widget(L, parent, lv_qrcode_create, "qrcode", &common, NULL, NULL);
+    lv_qrcode_set_size(obj, size);
+    lv_qrcode_set_quiet_zone(obj, true);
+    lv_qrcode_set_light_color(obj, lv_color_white());
+    lv_qrcode_set_dark_color(obj, lv_color_black());
+    const lv_draw_buf_t *buf = lv_canvas_get_draw_buf(obj);
+    if (!buf || buf->header.w != size || lv_qrcode_update(obj, data, length) != LV_RESULT_OK) {
+        lv_obj_delete(obj);
+        lua_lvgl_unlock(L);
+        lua_lvgl_free_common_opts(L, &common);
+        return luaL_error(L, "cannot render QR data at this size");
+    }
+    return lua_lvgl_finish_widget_create_unlock(L, obj, LUA_LVGL_OBJ_QRCODE, &common, NULL, NULL);
+}
+#endif
+
 static int lua_lvgl_spinner(lua_State *L)
 {
     lua_lvgl_obj_ud_t *parent_ud = lua_lvgl_check_ud(L, 1);
@@ -874,6 +909,9 @@ const luaL_Reg lua_lvgl_core_widget_funcs[] = {
     {"bar", lua_lvgl_bar},
     {"slider", lua_lvgl_slider},
     {"arc", lua_lvgl_arc},
+#if LV_USE_QRCODE
+    {"qrcode", lua_lvgl_qrcode},
+#endif
     {"spinner", lua_lvgl_spinner},
     {"checkbox", lua_lvgl_checkbox},
     {"switch", lua_lvgl_switch},

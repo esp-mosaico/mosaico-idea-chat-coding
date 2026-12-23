@@ -16,7 +16,6 @@ menu "App Config"
     config APP_SYSTEM_UI_ENABLE
         bool "LVGL system UI runtime"
         depends on ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT
-        select LV_USE_QRCODE if CLAW_IM_WECHAT
         default y
         help
             Enable the system-level LVGL UI runtime. When the Lua LVGL module
@@ -367,6 +366,7 @@ menu "Lua Modules"
 
     config APP_LUA_MODULE_LVGL
         bool "Enable LVGL Lua module"
+        select LV_USE_QRCODE
         default y
 
     config APP_LUA_MODULE_MAGNETOMETER

@@ -5,7 +5,10 @@
  */
 #pragma once
 
-#include "system_ui_types.h"
+#include "app_config.h"
+#include "claw_app_service.h"
+#include "lua_module_im.h"
 
-// Serialized on the UI event task. Only this adapter handles device QR credentials.
-void app_wechat_update(void *ctx, system_ui_wechat_action_t action, system_ui_wechat_view_t *view);
+// Bind the device login policy and settings backend for the lifetime of the Lua runtime.
+lua_module_im_wechat_t app_wechat_bind(claw_im_host_handle_t host, claw_app_service_handle_t apps,
+                                       app_config_handle_t settings);

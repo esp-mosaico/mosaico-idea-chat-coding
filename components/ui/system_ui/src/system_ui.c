@@ -100,13 +100,7 @@ static void system_ui_event_task(void *arg)
             break;
         }
 
-        if (atomic_exchange(&s_ui.wechat_cancel, false) && s_ui.wechat) {
-            s_ui.wechat(s_ui.wechat_ctx, SYSTEM_UI_WECHAT_CANCEL, NULL);
-        }
         switch (event.type) {
-        case SYSTEM_UI_WORK_EVENT_WECHAT:
-            system_ui_wechat_work();
-            break;
         case SYSTEM_UI_WORK_EVENT_LAUNCHER_SELECT:
             system_ui_handle_launcher_select_event(event.generation);
             break;
@@ -136,9 +130,6 @@ static void system_ui_event_task(void *arg)
         }
     }
 
-    if (s_ui.wechat) {
-        s_ui.wechat(s_ui.wechat_ctx, SYSTEM_UI_WECHAT_CANCEL, NULL);
-    }
     s_ui.event_task = NULL;
     vTaskDelete(NULL);
 }
@@ -210,7 +201,6 @@ static void system_ui_state_observer_cb(display_service_state_event_t event, voi
     switch (event) {
     case DISPLAY_SERVICE_STATE_EVENT_EXCLUSIVE_LVGL_ENTERED:
     case DISPLAY_SERVICE_STATE_EVENT_EXCLUSIVE_RAW_ENTERED:
-        system_ui_wechat_delete_locked();
         break;
     case DISPLAY_SERVICE_STATE_EVENT_EXCLUSIVE_LVGL_EXITED:
     case DISPLAY_SERVICE_STATE_EVENT_EXCLUSIVE_RAW_EXITED:
@@ -305,9 +295,6 @@ esp_err_t system_ui_start(const system_ui_config_t *config)
     s_ui.height = (uint32_t)lv_display_get_vertical_resolution(display);
     ESP_GOTO_ON_FALSE(s_ui.width > 0 && s_ui.height > 0, ESP_ERR_INVALID_STATE, fail, SYSTEM_UI_TAG,
                       "display resolution is invalid");
-    s_ui.wechat = config ? config->wechat : NULL;
-    s_ui.wechat_ctx = config ? config->wechat_ctx : NULL;
-    atomic_store(&s_ui.wechat_cancel, false);
     ESP_GOTO_ON_ERROR(system_ui_start_event_task(), fail, SYSTEM_UI_TAG, "start event task failed");
     ESP_GOTO_ON_ERROR(display_service_set_state_observer(system_ui_state_observer_cb, NULL), fail, SYSTEM_UI_TAG,
                       "set state observer failed");

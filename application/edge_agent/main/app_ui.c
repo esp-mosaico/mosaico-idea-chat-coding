@@ -12,7 +12,6 @@
 #include "esp_log.h"
 #include "system_ui.h"
 #include "system_ui_settings.h"
-#include "app_wechat.h"
 
 static const char *TAG = "app_ui";
 
@@ -211,10 +210,6 @@ static esp_err_t voice_read(void *ctx, uint32_t generation, system_ui_voice_snap
 esp_err_t app_ui_start(app_runtime_handle_t runtime, app_config_handle_t settings, bool show_wifi_setup)
 {
     system_ui_config_t ui = {.show_wifi_setup = show_wifi_setup};
-#if CONFIG_CLAW_IM_WECHAT
-    ui.wechat = app_wechat_update;
-    ui.wechat_ctx = runtime;
-#endif
     system_ui_settings_t preferences;
     esp_err_t err = app_config_read(settings, system_ui_settings_schema.id, &preferences, sizeof(preferences));
     if (err == ESP_OK) {

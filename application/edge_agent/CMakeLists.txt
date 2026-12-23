@@ -44,6 +44,12 @@ else()
     )
 endif()
 
+if(NOT CONFIG_APP_SYSTEM_UI_ENABLE OR NOT CONFIG_CLAW_IM_WECHAT OR NOT CONFIG_APP_LUA_MODULE_WIFI
+   OR NOT CONFIG_APP_LUA_MODULE_LVGL OR NOT CONFIG_APP_LUA_MODULE_SYSTEM)
+    list(APPEND EDGE_AGENT_BOARD_FATFS_SYSTEM_COPY_COMMANDS
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${EDGE_AGENT_FATFS_SYSTEM_BUILD_ROOT}/apps/wechat")
+endif()
+
 # Prepare the read-only system partition build tree: mirror the source
 # system_fs_image/ into a build-side staging dir that skill/lua syncs
 # can also write into before it is packed.

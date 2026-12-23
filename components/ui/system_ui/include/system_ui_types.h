@@ -136,51 +136,6 @@ typedef enum {
     SYSTEM_UI_LANGUAGE_EN,    /*!< English */
 } system_ui_language_t;
 
-/** @brief Commands serialized by the UI event task outside the display lock. */
-typedef enum {
-    SYSTEM_UI_WECHAT_READ,    /*!< Refresh the connection or pending login */
-    SYSTEM_UI_WECHAT_START,   /*!< Generate or refresh a login code */
-    SYSTEM_UI_WECHAT_SAVE,    /*!< Commit the confirmed device login */
-    SYSTEM_UI_WECHAT_CANCEL,  /*!< Release the device login only */
-} system_ui_wechat_action_t;
-
-/** @brief Connection and binding phases displayed on the device. */
-typedef enum {
-    SYSTEM_UI_WX_LOADING,      /*!< Waiting for runtime startup */
-    SYSTEM_UI_WX_DISABLED,     /*!< Channel switched off */
-    SYSTEM_UI_WX_UNBOUND,      /*!< Credentials missing */
-    SYSTEM_UI_WX_CONNECTING,   /*!< Waiting for first poll */
-    SYSTEM_UI_WX_CONNECTED,    /*!< Poll succeeded */
-    SYSTEM_UI_WX_RETRYING,     /*!< Waiting for recovery */
-    SYSTEM_UI_WX_AUTH_FAILED,  /*!< Session rejected */
-    SYSTEM_UI_WX_STARTING,     /*!< Fetching QR */
-    SYSTEM_UI_WX_SCAN,         /*!< Waiting for scan */
-    SYSTEM_UI_WX_SCANNED,      /*!< Waiting for phone confirmation */
-    SYSTEM_UI_WX_CONFIRM,      /*!< Ready for local confirmation */
-    SYSTEM_UI_WX_SAVING,       /*!< Awaiting configuration result */
-    SYSTEM_UI_WX_BUSY,         /*!< Web login in progress */
-    SYSTEM_UI_WX_FAILED,       /*!< Login failed or code expired */
-    SYSTEM_UI_WX_SAVE_FAILED,  /*!< Configuration could not be applied */
-} system_ui_wechat_phase_t;
-
-/** @brief Device page state. Never contains a bot token. */
-typedef struct {
-    system_ui_wechat_phase_t phase; /*!< Current phase */
-    uint32_t revision;             /*!< Expected configuration revision at login */
-    uint32_t operation;            /*!< Pending configuration operation, zero if none */
-    bool login;                    /*!< Device owns the login */
-    char qr[256];                  /*!< QR payload for the scanning phase */
-    char account[64];              /*!< Bot ID for confirmation */
-} system_ui_wechat_view_t;
-
-/**
- * @brief Update the device WeChat view on the UI event task.
- * @param[in] ctx  Borrowed until UI quiescence
- * @param[in] action  Requested operation
- * @param[in,out] view  Page snapshot, NULL for cancellation
- */
-typedef void (*system_ui_wechat_cb_t)(void *ctx, system_ui_wechat_action_t action, system_ui_wechat_view_t *view);
-
 /**
  * @brief Startup configuration for system_ui_start()
  */
@@ -192,8 +147,6 @@ typedef struct {
     uint32_t font_size;                             /*!< UI font size in pixels (0 uses default) */
     system_ui_agent_activity_cb_t get_agent_activity; /*!< Optional agent activity polling callback */
     void *agent_activity_ctx;                       /*!< User context passed to get_agent_activity */
-    system_ui_wechat_cb_t wechat;                  /*!< Optional built-in WeChat page provider */
-    void *wechat_ctx;                              /*!< Borrowed provider context */
     system_ui_voice_config_t voice;                 /*!< Optional system voice panel and AI key */
     system_ui_language_t language;                  /*!< Initial display language (defaults to Simplified Chinese) */
     bool show_wifi_setup;                           /*!< Open the network page at startup on homes that support it */

@@ -10,7 +10,6 @@
 #include "agent_host.h"
 #include "app_config.h"
 #include "claw_app_service.h"
-#include "claw_im_host.h"
 #include "claw_hw_registry.h"
 #include "claw_lua_runtime.h"
 #include "claw_restart.h"
@@ -60,7 +59,6 @@ http_server_runtime_lease_t app_runtime_http_lease(app_runtime_handle_t handle);
 // Non-NULL results hold a lease that must be returned with app_runtime_release().
 claw_lua_runtime_handle_t app_runtime_acquire_lua(app_runtime_handle_t handle);
 claw_app_service_handle_t app_runtime_acquire_apps(app_runtime_handle_t handle);
-claw_im_host_handle_t app_runtime_acquire_im(app_runtime_handle_t handle, app_config_handle_t *settings);
 agent_host_handle_t app_runtime_acquire_agent(app_runtime_handle_t handle);
 #if CONFIG_APP_XIAOZHI
 claw_xiaozhi_handle_t app_runtime_acquire_voice(app_runtime_handle_t handle);

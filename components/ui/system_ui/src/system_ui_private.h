@@ -120,8 +120,6 @@ typedef struct system_ui_launcher_app_t {
     uint8_t *icon_data;
     size_t icon_data_size;
     uint16_t icon_side;
-    bool wechat; // Native entry, never selected by an App package ID.
-    lv_obj_t *native_label;
     int order;
     struct system_ui_launcher_app_t *next;
 } system_ui_launcher_app_t;
@@ -135,7 +133,6 @@ typedef enum {
     SYSTEM_UI_WORK_EVENT_STOP = 0,
     SYSTEM_UI_WORK_EVENT_LAUNCHER_SELECT,
     SYSTEM_UI_WORK_EVENT_NETWORK_STATUS,
-    SYSTEM_UI_WORK_EVENT_WECHAT,
     SYSTEM_UI_WORK_EVENT_VOICE_KEY,
     SYSTEM_UI_WORK_EVENT_VOICE_OPEN,
     SYSTEM_UI_WORK_EVENT_VOICE_ATTACH,
@@ -206,10 +203,6 @@ typedef struct {
     system_ui_timer_period_t swipe_refresh, swipe_anim, swipe_touch;
     system_ui_language_t language; // Guarded by the display lock along with all labels.
     lv_timer_t *home_clock_timer;
-    system_ui_wechat_cb_t wechat;
-    void *wechat_ctx;
-    struct system_ui_wechat_panel *wechat_panel;
-    atomic_bool wechat_cancel;
     system_ui_voice_config_t voice;
     system_ui_voice_panel_handle_t voice_panel;
     system_ui_voice_key_handle_t voice_key;
@@ -332,12 +325,6 @@ void system_ui_home_lobster_refresh_locked(void);
 esp_err_t system_ui_launcher_load_locked(void);
 esp_err_t system_ui_launcher_create_pages_locked(void);
 void system_ui_launcher_delete_locked(void);
-
-esp_err_t system_ui_wechat_show_locked(void);
-void system_ui_wechat_delete_locked(void);
-void system_ui_wechat_work(void);
-void system_ui_wechat_language_locked(void);
-esp_err_t system_ui_wechat_icon_locked(lv_obj_t *box, int32_t side);
 
 esp_err_t system_ui_voice_shortcut_locked(int32_t x, int32_t y, int32_t w, int32_t h);
 esp_err_t system_ui_voice_show_locked(bool toggle);
