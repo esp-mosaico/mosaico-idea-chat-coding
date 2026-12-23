@@ -44,7 +44,7 @@ async function until(check, label) {
   assert.fail(`Timed out: ${label}`);
 }
 
-async function setup(width, page = 'basic', approval = undefined, config = {}) {
+async function setup(width, page = 'basic', approval = undefined, config = {}, device = {}) {
   const w = new Window({
     url: `http://device.test/?lang=en#${page}`,
     settings: { disableJavaScriptFileLoading: true, disableCSSFileLoading: true },
@@ -135,6 +135,10 @@ async function setup(width, page = 'basic', approval = undefined, config = {}) {
     );
     const path = url.pathname;
     requests.push({ path, search: url.search, method: options.method ?? 'GET', body: options.body });
+    if (device.fetch) {
+      const custom = await device.fetch({ path, url, options, respond, metadata, values });
+      if (custom) return custom;
+    }
     if (path === '/api/llm/models') {
       const result = await modelResponse(JSON.parse(options.body));
       return respond(result.body ?? result, result.status ?? 200);
@@ -556,6 +560,35 @@ test('Mobile edits mount the save bar outside the page scroller', async () => {
       () => !app.w.document.querySelector('.app-footer .save-panel'),
       'save bar dismissed',
     );
+    assert.deepEqual(app.errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Web IM restores saved replies and notices without showing tool results as user bubbles', async () => {
+  const messages = [
+    { seq: 1, role: 'user', text: 'Check the board' },
+    { seq: 2, role: 'user', text: '[detached:results]\n\n[detached:completed]\ntool: lua_exec\ncall_id: one\nresult:\n{"ok":true}' },
+    { seq: 3, role: 'assistant', text: 'Board ready' },
+  ];
+  const app = await setup(1440, 'webim', undefined, {}, {
+    fetch({ path, respond }) {
+      if (path.endsWith('/messages')) {
+        return respond({ messages, notices: [{ id: 1, after: 2, text: 'Connected' }],
+          total: messages.length, revision: 1, has_more: false, next_before: 0,
+          run_state: 'idle', boot_id: 'ui-test' });
+      }
+    },
+  });
+  try {
+    const doc = app.w.document;
+    await until(() => doc.querySelector('[data-role="assistant"]'), 'saved answer');
+    assert.deepEqual([...doc.querySelectorAll('.chat-message')].map(row => [row.dataset.role, row.textContent]), [
+      ['user', 'Check the board'],
+      ['notice', 'Connected'],
+      ['assistant', 'Board ready'],
+    ]);
     assert.deepEqual(app.errors, []);
   } finally {
     await app.close();
