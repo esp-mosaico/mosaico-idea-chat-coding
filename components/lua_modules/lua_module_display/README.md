@@ -144,7 +144,7 @@ Failure codes are `busy` (another job or the LVGL UI owns the screen; `open` doe
 | `framebufferBytes` | Bytes the screen allocated for framebuffers; `0` when it draws into the panel's own |
 | `touch` | Whether the built-in screen has touch input |
 
-`display.status()` returns `{ state, job_id }` without opening the screen. `state` is `available` (no exclusive owner), `busy` (a Lua screen or another exclusive session owns the display; `job_id` names the Lua owner when known), `not_started` (the display service has not started yet; `open()` starts it), or `unknown` (its lock could not be acquired). Check `lvgl.status()` separately for an LVGL owner. This is a snapshot and does not grant access. MCP exposes it through `lua.probe({topic="display"})`, which also reports `module_unavailable` if the display binding is disabled.
+`display.status()` returns `{ state, job_id }` without opening the screen. `state` is `available` (no exclusive owner), `busy` (a Lua screen or another exclusive session owns the display; `job_id` names the Lua owner when known), `not_started` (the display service has not started yet; `open()` starts it), or `unknown` (its lock could not be acquired). Check `lvgl.status()` separately for an LVGL owner. This is a snapshot and does not grant access. MCP exposes it through `device.probe({topic="display"})`, which also reports `module_unavailable` if the display binding is disabled.
 
 ### Screenshot feedback
 

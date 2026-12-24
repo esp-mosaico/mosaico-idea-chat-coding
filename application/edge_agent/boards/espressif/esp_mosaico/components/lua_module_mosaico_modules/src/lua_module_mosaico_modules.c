@@ -720,18 +720,14 @@ static int lua_modules_get(lua_State *L)
     return 1;
 }
 
-static int lua_modules_list(lua_State *L)
+static int lua_modules_snapshot(lua_State *L)
 {
-    esp_err_t err = ensure_manager();
-    if (err != ESP_OK) {
-        return push_module_error(L, err);
-    }
     mosaico_module_mgr_info_t *info = lua_newuserdatauv(L, sizeof(*info), 0);
     memset(info, 0, sizeof(*info));
 
     lua_createtable(L, MOSAICO_MODULE_MGR_SLOT_COUNT, 0);
     for (int slot = MOSAICO_MODULE_MGR_SLOT_LEFT; slot < MOSAICO_MODULE_MGR_SLOT_COUNT; ++slot) {
-        err = mosaico_module_mgr_get_info((mosaico_module_mgr_slot_t)slot, info);
+        esp_err_t err = mosaico_module_mgr_get_info((mosaico_module_mgr_slot_t)slot, info);
         if (err != ESP_OK) {
             return push_module_error(L, err);
         }
@@ -740,6 +736,12 @@ static int lua_modules_list(lua_State *L)
     }
     lua_remove(L, -2);
     return 1;
+}
+
+static int lua_modules_list(lua_State *L)
+{
+    esp_err_t err = ensure_manager();
+    return err == ESP_OK ? lua_modules_snapshot(L) : push_module_error(L, err);
 }
 
 static int lua_modules_rescan(lua_State *L)
@@ -1294,6 +1296,7 @@ int luaopen_mosaico_modules(lua_State *L)
     static const luaL_Reg functions[] = {
         {"get", lua_modules_get},
         {"list", lua_modules_list},
+        {"snapshot", lua_modules_snapshot},
         {"rescan", lua_modules_rescan},
         {"watch", lua_modules_watch},
         {"claim", lua_modules_claim},

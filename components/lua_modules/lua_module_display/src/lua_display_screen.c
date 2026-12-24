@@ -161,6 +161,9 @@ static int lua_display_begin_frame(lua_State *L)
     if (display_frame_active(screen->handle)) {
         return luaL_error(L, "display frame is already active");
     }
+    if (screen->publish) {
+        screen->publish(L, NULL);
+    }
     esp_err_t err = display_begin(screen->handle, clear, color, discard);
     if (err != ESP_OK) {
         return lua_display_error(L, "beginFrame", err);
@@ -191,6 +194,9 @@ static int lua_display_end_frame(lua_State *L)
     esp_err_t err = display_present(screen->handle, full, &updated);
     if (err != ESP_OK) {
         return lua_display_error(L, "endFrame", err);
+    }
+    if (screen->publish) {
+        screen->publish(L, screen->handle);
     }
     lua_pushboolean(L, updated);
     return 1;

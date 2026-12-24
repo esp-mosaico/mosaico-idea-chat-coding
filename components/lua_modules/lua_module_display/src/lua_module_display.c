@@ -31,6 +31,8 @@ typedef struct {
     bool opened, recovering;
     lua_display_screen_t orphan;           /* Screen whose owner exited before it could be closed */
     char job_id[CLAW_LUA_JOB_ID_SIZE];     /* Job that owns the open screen */
+    const uint8_t *visible;                /* Borrowed between endFrame and next beginFrame or close */
+    uint16_t width, height;
 } lua_display_module_t;
 
 static char s_registry_screen_key;
@@ -42,6 +44,41 @@ static lua_display_module_t *display_module(lua_State *L)
         luaL_error(L, "display module is not registered with this runtime");
     }
     return module;
+}
+
+// Only the owner calls display_snapshot; withdraw under the same guard before reuse or deletion.
+static void publish_frame(lua_State *L, display_handle_t handle)
+{
+    lua_display_module_t *module = display_module(L);
+    const display_config_t *config = handle ? display_get_config(handle) : NULL;
+    const uint8_t *pixels = NULL;
+    if (config && config->pixel_format == DISPLAY_PIXEL_FORMAT_RGB565 && display_snapshot(handle, &pixels) != ESP_OK) {
+        pixels = NULL;
+    }
+    if (xSemaphoreTake(module->guard, portMAX_DELAY) == pdTRUE) {
+        module->visible = pixels;
+        module->width = pixels ? config->info.width : 0;
+        module->height = pixels ? config->info.height : 0;
+        xSemaphoreGive(module->guard);
+    }
+}
+
+esp_err_t lua_module_display_capture(claw_lua_runtime_handle_t runtime, const char *job_id,
+                                     uint16_t *pixels, uint16_t width, uint16_t height)
+{
+    lua_display_module_t *module = claw_lua_runtime_module_instance(runtime, luaopen_display);
+    if (!module || !job_id || !pixels) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (xSemaphoreTake(module->guard, pdMS_TO_TICKS(DISPLAY_STATUS_LOCK_MS)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    bool ok = module->visible && !strcmp(job_id, module->job_id) && width == module->width && height == module->height;
+    if (ok) {
+        memcpy(pixels, module->visible, (size_t)width * height * sizeof(*pixels));
+    }
+    xSemaphoreGive(module->guard);
+    return ok ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
 static void lua_display_exit_request(display_service_session_handle_t session, void *user_ctx)
@@ -86,6 +123,7 @@ static esp_err_t lua_display_close_native(lua_State *L, lua_display_module_t *mo
     if (screen->handle == NULL && screen->pending_session == NULL && screen->input == NULL) {
         return ESP_OK;
     }
+    publish_frame(L, NULL);
     esp_err_t err = lua_display_screen_stop(screen);
     if (err != ESP_OK) {
         return err;
@@ -263,6 +301,7 @@ static int lua_display_open(lua_State *L)
     *screen = (lua_display_screen_t) {
         0
     };
+    screen->publish = publish_frame;
     luaL_setmetatable(L, LUA_DISPLAY_SCREEN_MT);
     esp_err_t err = try_open(L, module, lua_gettop(L));
     return err == ESP_OK ? 1 : open_failure(L, err);

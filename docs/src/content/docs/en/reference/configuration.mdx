@@ -117,7 +117,7 @@ Set via `idf.py menuconfig` → `(Top)` → `App Config` and `IM Backends` (requ
 | `SYSTEM_UI_SCENE_SUPPORT` | Compiles animated character and packaged scene theme support (requires PSRAM, color RGB565/RGB565A8 rendering, and `!SYSTEM_UI_MONOCHROME`) |
 | `SYSTEM_UI_DEFAULT_THEME_ID` | Compile-time default scene theme ID (depends on `SYSTEM_UI_SCENE_SUPPORT`, defaults to `"classic"`, validated at CMake configure time) |
 | `APP_ENABLE_CLI`, `APP_EVENT_ROUTER`, `APP_SCHEDULER`, `APP_TIME_SYNC`, `APP_MCP_SERVER` | Toggle serial Console, Event Router, Scheduler, time sync, and MCP server |
-| `APP_MCP_DEVELOPMENT`, `APP_MCP_STACK_PSRAM` | Enable LAN MCP dev tools; place the 12 KiB MCP HTTP stack in PSRAM |
+| `APP_MCP_STACK_PSRAM` | Place the 12 KiB MCP HTTP stack in PSRAM. `APP_MCP_SERVER` includes Lua and App development tools. The server defaults to on and can be disabled in Web Console → Services. |
 | `APP_LUA_MODULE_*`, `APP_LUA_DRIVER_*` | Select Lua modules and hardware drivers compiled into firmware |
 | `APP_LUA_EXEC_YIELD_MS` | Default `lua_exec` foreground wait before yielding a running job ID (ms, default `10000`; `0` disables auto-yield) |
 | `CLAW_LUA_LOG_BYTES`, `CLAW_LUA_CONSOLE_OUTPUT`, `CLAW_LUA_NATIVE_RESERVE_BYTES` | Job log ring capacity, serial log mirroring, and native buffer reserve (512 KiB default on PSRAM boards) |

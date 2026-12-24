@@ -268,6 +268,7 @@ cJSON *claw_mcp_development_call(claw_mcp_server_handle_t server, mcp_session_t 
                 !cJSON_AddNumberToObject(value, "max_request_bytes", MCP_SERVER_MAX_INPUT_BYTES) ||
                 !cJSON_AddNumberToObject(value, "max_chunk_bytes", MCP_SERVER_CHUNK_BYTES) ||
                 !cJSON_AddNumberToObject(value, "max_upload_bytes", MCP_SERVER_MAX_UPLOAD_BYTES) ||
+                !cJSON_AddNumberToObject(value, "lua_inline_result_bytes", MCP_SERVER_INLINE_BYTES) ||
                 !cJSON_AddNumberToObject(value, "workspace_file_limit", MCP_SERVER_MAX_FILES)) {
             cJSON_Delete(value);
             return NULL;
@@ -282,7 +283,8 @@ cJSON *claw_mcp_development_call(claw_mcp_server_handle_t server, mcp_session_t 
             return NULL;
         }
         const esp_app_desc_t *description = esp_app_get_description();
-        if (!cJSON_AddStringToObject(value, "firmware_version", description->version) ||
+        if ((server->config.describe && !server->config.describe(value)) ||
+                !cJSON_AddStringToObject(value, "firmware_version", description->version) ||
                 !cJSON_AddStringToObject(value, "idf_version", description->idf_ver) ||
                 !cJSON_AddStringToObject(value, "lua_version", LUA_VERSION) ||
                 !cJSON_AddNumberToObject(value, "lua_integer_bits", sizeof(lua_Integer) * CHAR_BIT)) {
@@ -290,6 +292,19 @@ cJSON *claw_mcp_development_call(claw_mcp_server_handle_t server, mcp_session_t 
             return NULL;
         }
         return value;
+    }
+    if (!strcmp(name, "device.probe")) {
+        const char *topic = text(args, "topic");
+        if (!strcmp(topic, "resources")) {
+            return inspect(server, &context, CLAW_LUA_INSPECT_RESOURCES, args);
+        }
+        if (text(args, "resource")) {
+            return claw_mcp_tool_error("invalid_filter", "Only resources accepts a resource filter");
+        }
+        if (!strcmp(topic, "modules")) {
+            return inspect(server, &context, CLAW_LUA_INSPECT_MODULES, NULL);
+        }
+        return inspect(server, &context, CLAW_LUA_INSPECT_DEVICE, args);
     }
     if (!strcmp(name, "lua.modules")) {
         return inspect(server, &context, CLAW_LUA_INSPECT_MODULES, NULL);
@@ -336,7 +351,7 @@ cJSON *claw_mcp_development_call(claw_mcp_server_handle_t server, mcp_session_t 
         }
         return value;
     }
-    if (!strcmp(name, "lua.jobs")) {
+    if (!strcmp(name, "job.status")) {
         if (id) {
             return get_job(server, &context, id);
         }
@@ -354,7 +369,7 @@ cJSON *claw_mcp_development_call(claw_mcp_server_handle_t server, mcp_session_t 
         cJSON_AddItemToObjectCS(value, "jobs", jobs);
         return value;
     }
-    if (!strcmp(name, "lua.cancel")) {
+    if (!strcmp(name, "job.cancel")) {
         if (!id || !id[0]) {
             return claw_mcp_tool_error("invalid_argument", "Missing job_id");
         }
@@ -379,7 +394,7 @@ cJSON *claw_mcp_development_call(claw_mcp_server_handle_t server, mcp_session_t 
         claw_lua_runtime_snapshot_free(&snapshot);
         return value;
     }
-    if (!strcmp(name, "lua.logs")) {
+    if (!strcmp(name, "job.logs")) {
         const char *sequence = text(args, "since_seq");
         uint64_t since = 0;
         if (sequence) {
@@ -398,7 +413,7 @@ cJSON *claw_mcp_development_call(claw_mcp_server_handle_t server, mcp_session_t 
                                      number(args, "max_bytes", MCP_SERVER_INLINE_BYTES), &json) == ESP_OK
                ? parse_owned(json) : claw_mcp_tool_error("not_found", "Logs absent or outside this session");
     }
-    if (!strcmp(name, "lua.result")) {
+    if (!strcmp(name, "job.result")) {
         cJSON *job = get_job(server, &context, id);
         const char *result = text(cJSON_GetObjectItemCaseSensitive(job, "result_ref"), "path");
         if (!result) {

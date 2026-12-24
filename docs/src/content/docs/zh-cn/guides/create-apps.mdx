@@ -64,10 +64,10 @@ return require("app").publish("light_switch")
 
 若已在局域网开启 MCP 开发服务（见 [MCP 互联与远程开发](@lang/guides/mcp-integration)），外部 AI 客户端或 IDE 可完成全套远程开发与真机调试闭环：
 
-1. **获取规范与探测屏幕**：读取 `app.reference({topic = "quickstart"})`（或 `espclaw://app/quickstart`、`spec` / `guide` / `example`），并调用 `lua.probe({topic = "display"})` 检查显示服务是否就绪及当前独占状态（不会点亮或抢占屏幕）。
-2. **上传与校验**：依次调用 `app.begin` → `app.upload`（二进制文件使用 Base64，按解码字节偏移分块）→ `app.files` → `app.validate`。校验会检查清单、入口、图标、配额与全部 Lua 文件语法并返回一个 CRC32 `revision`。
+1. 读取 `device.describe` 中的云端指南与 App 规范。调用 `device.probe({topic = "display"})` 查看屏幕占用情况。
+2. 调用 `app.project` 的 `begin` 操作创建暂存项目。增量更新时传入 `app.list` 返回的 DATA 包 `expected_revision`，按 `manifest` 比较长度和 CRC32，用 `delete_file` 删除过期文件。通过 `app.upload` 上传变更文件，二进制使用 Base64 和解码字节偏移。用 `files` 检查暂存清单，再用 `app.validate` 校验完整包和 Lua 语法，保存返回的 `revision`。
 3. **版本控制安装**：调用 `app.install` 并传入校验返回的 `revision`（更新既有 App 时需同时提供当前已安装包的 `expected_revision` 防并发覆盖）。
-4. **真机调试**：用 `app.start` 启动（与 Launcher 共用原生 App 服务），通过当前会话的 `app.status` / `app.logs` / `app.stop` 调试；使用 `app.discard` 清理工作区，或用 `app.remove` 卸载已停止的 DATA App。
+4. 通过 `app.start` 启动，使用本会话的 `job.status`、`job.logs`、`job.result` 和 `job.cancel` 调试。用 `app.project` 的 `discard` 操作清理暂存区。用 `app.remove` 卸载已停止的 DATA App。
 
 <Aside type="note" title="安装原子性与异常恢复">
   `app.install` 通过目录备份与重命名提交并在普通错误时自动回滚，但跨两次重命名期间断电不具备硬件事务保证。若因断电遗留 `.<id>.previous` 备份目录，需显式恢复或清理后才能继续安装；若安装成功但旧备份清理失败，会返回 `cleanup_pending = true`。

@@ -17,7 +17,7 @@ def verify(url: str, report: Path, rounds: int):
     checks, paths = [], []
     started = time.time()
     def status():
-        with urllib.request.urlopen(client.status_url, timeout=3) as response:
+        with urllib.request.urlopen(client.status_url, timeout=client.timeout) as response:
             return json.load(response)
     before = status()
     output = dict(started_at_unix=started, before=before, checks=checks)
@@ -36,9 +36,12 @@ def verify(url: str, report: Path, rounds: int):
         check('guide resource', bool(guide_resource['contents'][0]['text']))
         doc_resource = client.rpc('resources/read', dict(uri='espclaw://lua/docs/runtime'))
         check('module documentation resource', 'runtime.' in doc_resource['contents'][0]['text'])
-        check('job list uses structured object', isinstance(client.call('lua.jobs')['jobs'], list))
+        check('job list uses structured object', isinstance(client.call('job.status')['jobs'], list))
         guide = client.call('device.describe')
-        capabilities = client.call('lua.modules')
+        for topic in ('hardware', 'display', 'expansion', 'system', 'resources'):
+            snapshot = client.call('device.probe', dict(topic=topic))
+            check('bounded inspection '+topic, bool(snapshot))
+        capabilities = client.call('device.probe', dict(topic='modules'))
         modules = capabilities['modules']
         check('actual runtime budgets are discoverable', int(capabilities['limits']['max_concurrent']) > 0 and int(capabilities['limits']['max_vm_bytes']) > 0)
         check('bootstrap without executing user Lua', bool(guide['guide']) and any(m['name'] == 'runtime' for m in modules))
@@ -72,22 +75,22 @@ def verify(url: str, report: Path, rounds: int):
         check('script larger than wire request uploaded in chunks', published['next_offset'] == len(large_source.encode()))
         check('uploaded source CRC32', published['crc32'] == f'{zlib.crc32(large_source.encode()):08x}')
         check('chunked script preflight', client.call('lua.check', dict(path=published['path']))['valid'])
-        logs = client.call('lua.logs', dict(job_id=receipt['job_id']))
+        logs = client.call('job.logs', dict(job_id=receipt['job_id']))
         check('UTF-8 logs and cursor', '你好 MCP' in logs['log'] and isinstance(logs['log_next_seq'], str))
-        check('incremental log cursor', client.call('lua.logs', dict(job_id=receipt['job_id'], since_seq=logs['log_next_seq']))['log'] == '')
+        check('incremental log cursor', client.call('job.logs', dict(job_id=receipt['job_id'], since_seq=logs['log_next_seq']))['log'] == '')
         loop = script('loop.lua', "local d=require('time'); while true do print('tick'); d.sleep_ms(20) end")
         jobs = [client.call('lua.start', dict(path=loop, timeout_ms=0))['job_id'] for _ in range(4)]
         time.sleep(.15)
         output['saturated'] = status()
-        check('all worker slots occupied', all(client.call('lua.jobs', dict(job_id=j))['status'] == 'running' for j in jobs))
+        check('all worker slots occupied', all(client.call('job.status', dict(job_id=j))['status'] == 'running' for j in jobs))
         check('worker overload is explicit', 'error' in client.call('lua.start', dict(path=loop), allow_error=True))
         check('module inspection while saturated', bool(client.call('lua.modules')['modules']))
         check('documentation while saturated', bool(client.call('lua.reference', dict(module='time'))['text']))
-        check('cross-session log access denied', 'error' in stranger.call('lua.logs', dict(job_id=jobs[0]), allow_error=True))
-        check('cross-session cancellation denied', 'error' in stranger.call('lua.cancel', dict(job_id=jobs[0]), allow_error=True))
+        check('cross-session log access denied', 'error' in stranger.call('job.logs', dict(job_id=jobs[0]), allow_error=True))
+        check('cross-session cancellation denied', 'error' in stranger.call('job.cancel', dict(job_id=jobs[0]), allow_error=True))
         check('cross-session source execution denied', 'error' in stranger.call('lua.start', dict(path=path), allow_error=True))
         for job_id in jobs:
-            client.call('lua.cancel', dict(job_id=job_id))
+            client.call('job.cancel', dict(job_id=job_id))
         check('all cancelled jobs cleaned up', all(client.wait(j)['status'] == 'stopped' for j in jobs))
         timeout_path = script('timeout.lua', 'while true do end')
         job_id = client.call('lua.start', dict(path=timeout_path, timeout_ms=50))['job_id']
@@ -98,26 +101,26 @@ def verify(url: str, report: Path, rounds: int):
         check('runtime traceback preserved', failed['status'] == 'failed' and 'EXPECTED' in failed['error']['message'])
         large_path = script('large.lua', "return string.rep('大',5000)")
         job_id = client.call('lua.start', dict(path=large_path))['job_id']
-        check('large result reference', 'result_ref' in client.wait(job_id))
+        check('large result reference', len(('大' * 5000).encode()) > guide['lua_inline_result_bytes'] and
+              'result_ref' in client.wait(job_id))
         offset, pieces = 0, []
-        for _ in range(64):
-            page = client.call('lua.result', dict(job_id=job_id, offset=offset, max_bytes=127))
+        # Start with a size that would split a UTF-8 character, then fetch full pages.
+        for page_number in range(32):
+            size = 127 if page_number < 3 else 4096
+            page = client.call('job.result', dict(job_id=job_id, offset=offset, max_bytes=size))
             pieces.append(page['text'])
-            check('result pagination advances', page['next_offset'] > offset)
+            delta = page['next_offset'] - offset
+            check('UTF-8 cursor advances by returned bytes', delta == len(page['text'].encode()) and 0 < delta <= size)
             offset = page['next_offset']
             if not page['has_more']:
                 break
         else:
-            # Read the remaining bytes with larger pages, preserving UTF-8 boundaries.
-            while True:
-                page = client.call('lua.result', dict(job_id=job_id, offset=offset, max_bytes=4096))
-                pieces.append(page['text']); offset = page['next_offset']
-                if not page['has_more']: break
+            raise AssertionError('Result pagination did not terminate')
         check('large UTF-8 result reconstructed', json.loads(''.join(pieces)) == '大' * 5000)
-        check('cross-session result denied', 'error' in stranger.call('lua.result', dict(job_id=job_id), allow_error=True))
+        check('cross-session result denied', 'error' in stranger.call('job.result', dict(job_id=job_id), allow_error=True))
         check('path traversal rejected', 'error' in client.call('lua.upload', dict(name='../bad.lua', content='return 1'), allow_error=True))
         try:
-            client.call('lua.logs', dict(job_id=job_id, max_bytes=1.5))
+            client.call('job.logs', dict(job_id=job_id, max_bytes=1.5))
             raise AssertionError('fractional limit accepted')
         except ValueError:
             checks.append('typed argument validation')

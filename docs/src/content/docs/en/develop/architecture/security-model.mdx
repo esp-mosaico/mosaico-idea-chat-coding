@@ -37,7 +37,7 @@ Approval rules:
 
 - **Outbound HTTP allowlist**: Lua `http` and `sh` `curl`/`wget` obey `http_policy`; redirects are capped at 5 hops (re-checking the allowlist per hop) and block URL credentials, HTTPS-to-HTTP downgrades, and cross-origin forwarding of custom headers or bodies.
 - **Web Console & SoftAP**: the Web Console runs over plain HTTP without authentication on the local network and handles sensitive credentials. **Never expose it to the public Internet**, and set a SoftAP password or enable auto-disable after Wi‑Fi connects.
-- **MCP Development endpoint**: disabled by default (must be explicitly compiled in; see [Configuration & Kconfig](@lang/reference/configuration)), has no built-in authentication (though it rejects browser `Origin` headers), and must only be enabled on trusted LANs.
+- **MCP server** is on by default. Clients that can reach it can run Lua and install Apps without authentication. The server rejects browser `Origin` headers. Use only on a trusted LAN and disable the [MCP server](@lang/guides/mcp-integration) in Web Console → Services when unused.
 
 ## 5. Third-Party Packages & Vulnerability Reporting
 

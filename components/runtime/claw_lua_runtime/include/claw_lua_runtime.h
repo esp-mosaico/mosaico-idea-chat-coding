@@ -140,6 +140,7 @@ typedef struct {
     claw_hw_registry_handle_t hw_registry;  /*!< Optional borrowed hardware registry handle */
     claw_lua_job_event_cb_t on_job_event;   /*!< Optional callback invoked on job status transitions */
     void *user_ctx;                         /*!< User context passed to on_job_event */
+    const char *device_probe;               /*!< Optional immutable host inspection chunk, borrowed for runtime lifetime */
 } claw_lua_runtime_config_t;
 
 /**
@@ -415,6 +416,8 @@ typedef enum {
     CLAW_LUA_INSPECT_MODULES, /*!< Query available modules and runtime limits */
     CLAW_LUA_INSPECT_CHECK,   /*!< Syntax-check inline code or a script path without executing it */
     CLAW_LUA_INSPECT_DISPLAY, /*!< Probe display module availability and state */
+    CLAW_LUA_INSPECT_RESOURCES, /*!< Read shared hardware registry without claiming resources */
+    CLAW_LUA_INSPECT_DEVICE,  /*!< Run the fixed host probe with JSON arguments */
 } claw_lua_inspect_t;
 
 /**

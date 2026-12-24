@@ -20,6 +20,9 @@
 #include "claw_app_service.h"
 #include "claw_lifecycle.h"
 #include "claw_mcp_service.h"
+#if CONFIG_APP_MCP_SERVER
+#include "app_mcp.h"
+#endif
 #include "claw_paths.h"
 #include "claw_time_sync_service.h"
 #include "esp_board_manager.h"
@@ -196,6 +199,10 @@ static esp_err_t read_startup_settings(app_config_handle_t settings, app_startup
 static esp_err_t create_lua_runtime(app_runtime_handle_t rt)
 {
     claw_lua_runtime_config_t config = CLAW_LUA_RUNTIME_DEFAULT_CONFIG();
+#if CONFIG_APP_MCP_SERVER
+    extern const char probe[] asm("_binary_app_mcp_probe_lua_start");
+    config.device_probe = probe;
+#endif
 #if CONFIG_APP_LUA_MODULE_AUDIO
     if (config.task_stack_bytes < LUA_AUDIO_TASK_STACK_BYTES) {
         config.task_stack_bytes = LUA_AUDIO_TASK_STACK_BYTES;
@@ -227,8 +234,10 @@ static esp_err_t create_services(app_runtime_handle_t rt, const app_startup_sett
         .runtime = rt->lua,
         .apps = rt->apps,
         .discovery = rt->mcp_discovery,
-#ifdef CONFIG_APP_MCP_DEVELOPMENT
         .development_enabled = true,
+        .describe = app_mcp_describe,
+#ifdef CONFIG_ESP_BOARD_ESP_MOSAICO
+        .screenshot = app_mcp_screenshot,
 #endif
 #ifdef CONFIG_APP_MCP_STACK_PSRAM
         .http_stack_in_psram = true,
@@ -487,9 +496,6 @@ static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings
     ESP_RETURN_ON_ERROR(create_router_and_im(rt), TAG, "Create router and IM host");
     ESP_RETURN_ON_ERROR(install_lua_modules(rt, settings), TAG, "Install Lua modules");
     ESP_RETURN_ON_ERROR(claw_lua_runtime_start(rt->lua), TAG, "Start Lua runtime");
-    if (rt->mcp) {
-        ESP_RETURN_ON_ERROR(claw_mcp_service_start(rt->mcp), TAG, "Start MCP development listener");
-    }
     ESP_RETURN_ON_ERROR(init_apps(rt), TAG, "Init Apps");
     ESP_RETURN_ON_ERROR(start_agent(rt, &settings->llm), TAG, "Start AgentSystem");
     if (rt->core.router) {
@@ -505,6 +511,9 @@ static esp_err_t start_inner(app_runtime_handle_t rt, const app_startup_settings
         }
     }
     ESP_RETURN_ON_ERROR(apply_startup_settings(rt, settings), TAG, "Configure services");
+    if (rt->mcp) {
+        ESP_RETURN_ON_ERROR(claw_mcp_service_start(rt->mcp), TAG, "Start MCP development listener");
+    }
     if (rt->cli) {
         const app_cli_services_t cli = {
             .hardware = rt->hardware,

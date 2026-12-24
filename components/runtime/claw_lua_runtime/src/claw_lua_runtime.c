@@ -1275,6 +1275,18 @@ esp_err_t claw_lua_runtime_register_module(claw_lua_runtime_handle_t handle, con
     return ESP_OK;
 }
 
+void *claw_lua_runtime_module_instance(claw_lua_runtime_handle_t runtime, lua_CFunction open)
+{
+    if (runtime && open) {
+        for (lua_module_entry_t *entry = runtime->modules; entry; entry = entry->next) {
+            if (entry->open == open) {
+                return entry->ctx;
+            }
+        }
+    }
+    return NULL;
+}
+
 void *claw_lua_module_context(lua_State *L, const char *name)
 {
     claw_lua_runtime_handle_t handle = claw_lua_runtime_from_state(L);

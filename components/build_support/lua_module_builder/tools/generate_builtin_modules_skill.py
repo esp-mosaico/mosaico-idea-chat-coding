@@ -198,6 +198,8 @@ def write_reference_index(skill_output_dir: Path, sources: list[ComponentSource]
     """One firmware-matched catalogue for device and external Agents."""
     references = []
     section_index = bytearray()
+    section_ids = {}
+    quickstart = None
     destination = skill_output_dir / GENERATED_SKILL_ID / 'scripts' / 'reference_index.json'
     destination.parent.mkdir(parents=True, exist_ok=True)
     quickstart_output = destination.with_name('app_quickstart.json')
@@ -235,6 +237,7 @@ def write_reference_index(skill_output_dir: Path, sources: list[ComponentSource]
                          bytes=len(content), sha256=hashlib.sha256(content).hexdigest())
             if kind in ('doc', 'package_spec'):
                 sections = markdown_sections(content)
+                section_ids[(name, kind)] = {section['id'] for section in sections}
                 if sections:
                     encoded = json.dumps(sections, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
                     if len(encoded) > 8192:
@@ -243,6 +246,12 @@ def write_reference_index(skill_output_dir: Path, sources: list[ComponentSource]
                     section_index.extend(encoded)
                     section_index.extend(b'\n')
             references.append(entry)
+    # A renamed heading must not leave a dangling link in the bundled starter.
+    if quickstart:
+        for reference in quickstart['references']:
+            key = (reference['module'], reference['kind'])
+            if key in section_ids and reference['section'] not in section_ids[key]:
+                raise LuaSyncError(f'Unknown App quickstart section: {reference}')
     encoded = json.dumps(dict(version=2, references=references), ensure_ascii=False,
                          separators=(',', ':')) + '\n'
     destination.write_text(encoded, encoding='utf-8')

@@ -90,7 +90,7 @@ export const LiveBadge = () => <Badge text="运行时生效" variant="success" /
 
 ## 服务设置 <LiveBadge />
 
-服务页面用于运行时启停**调度器（Scheduler）**、**时间同步（Time Sync）**与 **MCP 服务端**（Lua 模块则由编译期 Kconfig 决定，网页端不提供开关）。页面底部同时显示当前登录的 Skills Lab 账号，支持退出登录并注销设备访问令牌，详情见 [Skills Lab 应用商店](@lang/guides/skills-lab)。
+服务页面用于运行时启停**调度器（Scheduler）**、**时间同步（Time Sync）**与 **[MCP 服务端](@lang/guides/mcp-integration)**（Lua 模块则由编译期 Kconfig 决定，网页端不提供开关）。MCP 服务端默认开启，客户端无需认证即可执行 Lua 和安装应用，仅限可信局域网使用。页面底部同时显示当前登录的 Skills Lab 账号，支持退出登录并注销设备访问令牌，详情见 [Skills Lab 应用商店](@lang/guides/skills-lab)。
 
 <LinkCard href="@lang/reference/lua/" title="Lua 模块参考" description="查看当前固件包含的 Lua 模块与能力分类" />
 

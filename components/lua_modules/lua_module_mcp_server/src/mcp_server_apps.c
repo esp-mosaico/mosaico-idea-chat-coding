@@ -95,7 +95,7 @@ cJSON *claw_mcp_app_check(claw_mcp_server_handle_t server, const mcp_session_t *
     return value ? value : failure ? failure : claw_mcp_tool_error("validation_failed", esp_err_to_name(err));
 }
 
-cJSON *claw_mcp_app_reference(claw_mcp_server_handle_t server, const cJSON *args)
+cJSON *claw_mcp_app_reference(claw_mcp_server_handle_t server, const cJSON *args, size_t maximum)
 {
     if (!server->config.apps) {
         return claw_mcp_tool_error("unavailable", "Host did not enable App development");
@@ -113,7 +113,7 @@ cJSON *claw_mcp_app_reference(claw_mcp_server_handle_t server, const cJSON *args
     cJSON_AddStringToObject(query, "module", "app");
     cJSON_AddStringToObject(query, "kind", quickstart ? "quickstart" : !strcmp(topic, "spec") ? "package_spec" :
                             !strcmp(topic, "example") ? "example" : "doc");
-    cJSON *result = claw_mcp_references(server, query);
+    cJSON *result = claw_mcp_reference_query(query, quickstart ? MCP_SERVER_CHUNK_BYTES : maximum);
     cJSON_Delete(query);
     if (!quickstart || !result || cJSON_HasObjectItem(result, "error")) {
         return result;
@@ -173,17 +173,17 @@ cJSON *claw_mcp_apps_call(claw_mcp_server_handle_t server, mcp_session_t *sessio
         return claw_mcp_tool_error("unavailable", "Host did not enable App development");
     }
     if (!strcmp(name, "app.reference")) {
-        return claw_mcp_app_reference(server, args);
+        return claw_mcp_app_reference(server, args, MCP_SERVER_CHUNK_BYTES);
     }
     if (!strcmp(name, "app.list")) {
         return list(server, args);
     }
-    if (!strcmp(name, "app.begin") || !strcmp(name, "app.upload") || !strcmp(name, "app.files") || !strcmp(name, "app.discard")) {
+    if (!strcmp(name, "app.project") || !strcmp(name, "app.begin") || !strcmp(name, "app.upload") || !strcmp(name, "app.files") || !strcmp(name, "app.discard")) {
         return claw_mcp_app_workspace_call(session, name, args);
     }
     if (!strcmp(name, "app.status") || !strcmp(name, "app.logs") || !strcmp(name, "app.stop")) {
-        return claw_mcp_development_call(server, session, !strcmp(name, "app.status") ? "lua.jobs" :
-                                         !strcmp(name, "app.logs") ? "lua.logs" : "lua.cancel", args);
+        return claw_mcp_development_call(server, session, !strcmp(name, "app.status") ? "job.status" :
+                                         !strcmp(name, "app.logs") ? "job.logs" : "job.cancel", args);
     }
     const char *id = field(args, "app_id");
     if (!app_registry_id_is_valid(id)) {

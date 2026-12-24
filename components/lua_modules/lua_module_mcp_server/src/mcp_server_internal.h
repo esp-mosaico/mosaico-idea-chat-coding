@@ -21,7 +21,7 @@
 #define MCP_SERVER_MAX_FILES 32
 #define MCP_SERVER_POLL_MS 20
 #if CONFIG_LUA_MODULE_MCP_SERVER_DEVELOPMENT
-#define MCP_SERVER_GUIDE "ESP-Claw development: start with device.describe and lua.modules. For a photo App use app.reference(topic=quickstart) or espclaw://app/quickstart for upload-ready project files, the local JPEG input and preflight. App spec and guide are available via app.reference. To look up a Lua API, list a module's sections with lua.reference(kind=sections, module=...), then read a section by id. Check display readiness with lua.probe(topic=display). Upload, validate and install the complete App with the validated revision before starting. Keep the session for App status, logs and stop; DELETE cancels session debug jobs and retains installed Apps."
+#define MCP_SERVER_GUIDE "Start with device.describe. When available, fetch development.guide_url on the client or use the hardware, expansion and App spec links if the guide is missing. Cloud docs may describe older tool names. Follow tools/list and verify modules and hardware with device.probe. Use lua.upload/check/start for scripts or app.project, app.upload, app.validate, app.install and app.start for packages. Keep this session for job.status/logs/result/cancel. DELETE cancels debug jobs and retains installed Apps."
 #endif
 typedef struct {
     claw_mcp_script_config_t config;
@@ -57,7 +57,7 @@ cJSON *claw_mcp_development_call(claw_mcp_server_handle_t server, mcp_session_t 
 bool claw_mcp_development_catalog(cJSON *tools);
 cJSON *claw_mcp_references(claw_mcp_server_handle_t server, const cJSON *args);
 cJSON *claw_mcp_reference_query(const cJSON *args, size_t default_maximum);
-cJSON *claw_mcp_app_reference(claw_mcp_server_handle_t server, const cJSON *args);
+cJSON *claw_mcp_app_reference(claw_mcp_server_handle_t server, const cJSON *args, size_t maximum);
 bool claw_mcp_owned_path(const mcp_session_t *session, const char *path);
 
 size_t claw_mcp_utf8_prefix(const char *text, size_t length);

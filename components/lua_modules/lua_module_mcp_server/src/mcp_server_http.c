@@ -128,7 +128,8 @@ static cJSON *initialize_result(const mcp_session_t *session, bool development)
     return result;
 }
 #if CONFIG_LUA_MODULE_MCP_SERVER_DEVELOPMENT
-#define MCP_RESOURCE_MAX_BYTES (32 * 1024)
+// Leave room for the display reference while retaining a fixed single-resource limit.
+#define MCP_RESOURCE_MAX_BYTES (48 * 1024)
 #define LUA_DOC_PREFIX "espclaw://lua/docs/"
 #define APP_DOC_PREFIX "espclaw://app/"
 
@@ -136,7 +137,7 @@ static cJSON *resources_list(bool apps, bool templates)
 {
     if (templates) {
         return cJSON_Parse("{\"resourceTemplates\":["
-                           "{\"uriTemplate\":\"espclaw://lua/docs/{module}\",\"name\":\"Lua module reference (up to 32 KiB)\",\"mimeType\":\"text/markdown\"},"
+                           "{\"uriTemplate\":\"espclaw://lua/docs/{module}\",\"name\":\"Lua module reference (up to 48 KiB)\",\"mimeType\":\"text/markdown\"},"
                            "{\"uriTemplate\":\"espclaw://lua/docs/{module}/sections\",\"name\":\"Lua API section list\",\"mimeType\":\"application/json\"},"
                            "{\"uriTemplate\":\"espclaw://lua/docs/{module}/sections/{section}\",\"name\":\"Lua API section\",\"mimeType\":\"text/markdown\"}]}");
     }
@@ -189,7 +190,7 @@ static cJSON *resource_query(claw_mcp_server_handle_t server, const char *uri, c
         }
         if ((!strcmp(topic, "quickstart") || !strcmp(topic, "spec") || !strcmp(topic, "guide") || !strcmp(topic, "example")) &&
                 cJSON_AddStringToObject(args, "topic", topic)) {
-            value = claw_mcp_app_reference(server, args);
+            value = claw_mcp_app_reference(server, args, MCP_RESOURCE_MAX_BYTES);
         }
     }
     cJSON_Delete(args);
@@ -280,11 +281,21 @@ static esp_err_t http_handle(httpd_req_t *request)
     while (received < request->content_len && !atomic_load(&server->stopping)) {
         int size = httpd_req_recv(request, body + received, request->content_len - received);
         if (size <= 0) {
-            break;
+            // An incomplete body must never be parsed or reused as the next request.
+            free(body);
+            if (size == HTTPD_SOCK_ERR_TIMEOUT) {
+                httpd_resp_set_hdr(request, "Connection", "close");
+                http_error(request, "408 Request Timeout", "Incomplete MCP request");
+            }
+            return ESP_FAIL;
         }
         received += size;
     }
-    cJSON *root = received == request->content_len ? mcp_protocol_parse_json(body, received) : NULL;
+    if (received != request->content_len) {
+        free(body);
+        return ESP_FAIL;
+    }
+    cJSON *root = mcp_protocol_parse_json(body, received);
     free(body);
     const cJSON *id = cJSON_GetObjectItemCaseSensitive(root, "id");
     const char *method = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "method"));
@@ -384,8 +395,6 @@ esp_err_t claw_mcp_http_start(claw_mcp_server_handle_t server)
     if (server->config.http_stack_in_psram) {
         options->task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     }
-    options->recv_wait_timeout = 2;
-    options->send_wait_timeout = 2;
     esp_err_t err = httpd_start(&server->http, options);
     free(options);
     const httpd_method_t methods[] = {HTTP_POST, HTTP_GET, HTTP_DELETE};

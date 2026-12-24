@@ -7,6 +7,7 @@
 #pragma once
 
 #include "claw_lua_runtime.h"
+#include "cJSON.h"
 #include "mcp_mdns.h"
 #include "claw_app_service.h"
 
@@ -55,6 +56,8 @@ typedef struct {
     mcp_mdns_handle_t discovery;       /*!< Borrowed immutable host identity and mDNS publisher. Required */
     bool development_enabled;          /*!< Explicit host opt-in to file upload and job management tools */
     bool http_stack_in_psram;          /*!< Allocate HTTP server stack in PSRAM; host guarantees cache-safe flash writes */
+    bool (*describe)(cJSON *value); /*!< Optional host metadata provider. Append fields or return false on allocation failure */
+    esp_err_t (*screenshot)(claw_lua_runtime_handle_t runtime, const char *job_id, char **jpeg_base64); /*!< Optional provider of a malloc-owned base64 JPEG for an authorized job */
 } claw_mcp_server_config_t;
 
 /**

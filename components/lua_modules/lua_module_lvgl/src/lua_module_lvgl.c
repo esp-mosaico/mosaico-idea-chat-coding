@@ -6,6 +6,38 @@
 #include "lua_lvgl_private.h"
 #include "claw_paths.h"
 
+esp_err_t lua_module_lvgl_capture(claw_lua_runtime_handle_t runtime, const char *job_id,
+                                  uint16_t *pixels, uint16_t width, uint16_t height)
+{
+#if LV_USE_SNAPSHOT
+    lua_lvgl_state_t *lv = claw_lua_runtime_module_instance(runtime, luaopen_lvgl);
+    if (!lv || !job_id || !pixels || !width || !height || width > UINT32_MAX / sizeof(*pixels) / height) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint32_t stride = width * sizeof(*pixels);
+    lv_draw_buf_t draw;
+    if (lv_draw_buf_init(&draw, width, height, LV_COLOR_FORMAT_RGB565, stride, pixels, stride * height) != LV_RESULT_OK) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    esp_err_t err = lua_lvgl_state_lock(lv);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = ESP_ERR_INVALID_STATE;
+    if (lv->exclusive_locked && lv->runtime_initialized && lv->display && !strcmp(job_id, lv->job_id) &&
+            lv->width == width && lv->height == height && display_service_session_is_valid(lv->display_session)) {
+        lv_obj_t *screen = lv_display_get_screen_active(lv->display);
+        if (screen && lv_snapshot_take_to_draw_buf(screen, LV_COLOR_FORMAT_RGB565, &draw) == LV_RESULT_OK) {
+            err = ESP_OK;
+        }
+    }
+    lua_lvgl_state_unlock(lv);
+    return err;
+#else
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
 static void lua_lvgl_register_funcs(lua_State *L, const luaL_Reg *funcs)
 {
     for (; funcs && funcs->name; funcs++) {

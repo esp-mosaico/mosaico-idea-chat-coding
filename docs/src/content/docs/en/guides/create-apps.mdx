@@ -64,10 +64,10 @@ Use `app.remove(id)` to uninstall a DATA App (SYSTEM Apps return `readonly_app`;
 
 With MCP development enabled on a trusted LAN (see [MCP Integration & Dev](@lang/guides/mcp-integration)), an external AI client or IDE can upload, validate, and debug complete Apps on hardware:
 
-1. **Read guidance & probe display**: query `app.reference({topic = "quickstart"})` (or `espclaw://app/quickstart`, `spec`, `guide`, `example`) and `lua.probe({topic = "display"})` to verify display readiness without opening the panel.
-2. **Upload & validate**: call `app.begin` → `app.upload` (Base64 for binaries, offset in decoded bytes) → `app.files` → `app.validate`. Validation checks the manifest, entry, icon, quotas, and Lua syntax across all scripts, returning a CRC32 `revision`.
+1. Read the guide and App specification linked by `device.describe`. Check display ownership with `device.probe({topic = "display"})`.
+2. Use `app.project` with action `begin` to prepare staging. For incremental updates pass the installed DATA revision from `app.list` as `expected_revision`, compare lengths and CRC32 in `manifest`, and remove obsolete files with `delete_file`. Use `app.upload` for changed files with Base64 and decoded byte offsets for binaries. Review `files`, then use `app.validate` to check the package and Lua syntax. Keep its `revision`.
 3. **Version-checked install**: call `app.install` with the validated `revision` (plus `expected_revision` when updating an existing App).
-4. **Debug on device**: launch with `app.start` (sharing the native App service with Launcher) and inspect via session-scoped `app.status` / `app.logs` / `app.stop`. Clean up staging workspaces with `app.discard`, or uninstall stopped DATA Apps with `app.remove`.
+4. Launch with `app.start` and debug using the session’s `job.status`, `job.logs`, `job.result` and `job.cancel`. Discard staging with `app.project` action `discard`. Use `app.remove` to uninstall a stopped DATA App.
 
 <Aside type="note" title="Installation recovery">
   `app.install` backs up directories, commits via rename, and rolls back ordinary errors, though power loss between renames is not atomic. A leftover `.<id>.previous` backup blocks subsequent installs until recovered; if install succeeds but cleanup fails, the response sets `cleanup_pending = true`.

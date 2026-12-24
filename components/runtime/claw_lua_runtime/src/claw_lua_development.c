@@ -206,7 +206,7 @@ esp_err_t claw_lua_runtime_inspect(claw_lua_runtime_handle_t handle, claw_lua_in
 {
     if (!handle || !context || !context->principal || !context->principal[0] || !out_json ||
             context->source < CLAW_EXECUTION_MODEL || context->source > CLAW_EXECUTION_MCP ||
-            query > CLAW_LUA_INSPECT_DISPLAY || query < CLAW_LUA_INSPECT_MODULES) {
+            query > CLAW_LUA_INSPECT_DEVICE || query < CLAW_LUA_INSPECT_MODULES) {
         return ESP_ERR_INVALID_ARG;
     }
     *out_json = NULL;
@@ -233,6 +233,12 @@ esp_err_t claw_lua_runtime_inspect(claw_lua_runtime_handle_t handle, claw_lua_in
     if (query == CLAW_LUA_INSPECT_DISPLAY) {
         code = "if not package.preload.display then return {state='module_unavailable'} end "
                "return require('display').status()";
+    }
+    if (query == CLAW_LUA_INSPECT_RESOURCES) {
+        code = "local r,e=require('runtime').resources(args.resource) return {resources=r,error=e}";
+    }
+    if (query == CLAW_LUA_INSPECT_DEVICE) {
+        code = config->device_probe ? config->device_probe : "return {state='module_unavailable'}";
     }
     claw_lua_request_t request = {
         .code = code,

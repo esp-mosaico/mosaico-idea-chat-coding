@@ -123,7 +123,8 @@ typedef struct {
 esp_err_t __wrap_httpd_start(httpd_handle_t *out, const httpd_config_t *config)
 {
     TEST_ASSERT_NULL(s_server);
-    TEST_ASSERT_EQUAL(2, config->recv_wait_timeout);
+    TEST_ASSERT_EQUAL(5, config->recv_wait_timeout);
+    TEST_ASSERT_EQUAL(5, config->send_wait_timeout);
     TEST_ASSERT_EQUAL(12 * 1024, config->stack_size);
     s_last_task_caps = config->task_caps;
     if (atomic_exchange(&s_fail_start, false)) {

@@ -198,19 +198,21 @@ static cJSON *inventory(const char *directory)
         return claw_mcp_tool_error("invalid_project", "Finish uploads before reading the bounded project inventory");
     }
     cJSON *result = cJSON_CreateObject(), *files = result ? cJSON_AddArrayToObject(result, "files") : NULL;
-    for (size_t i = 0; files && i < app_package_file_count(package); ++i) {
-        cJSON *path = cJSON_CreateString(app_package_file(package, i));
-        if (!path) {
-            cJSON_Delete(result);
-            result = NULL;
-            break;
-        }
-        cJSON_AddItemToArray(files, path);
-    }
+    cJSON *manifest = files ? cJSON_AddObjectToObject(result, "manifest") : NULL;
+    size_t count = app_package_file_count(package);
+    app_package_fingerprint_t *data = count ? calloc(count, sizeof(*data)) : NULL;
     char revision[APP_PACKAGE_REVISION_SIZE];
-    bool ok = files && result && app_package_revision(package, revision) == ESP_OK &&
+    bool ok = manifest && (!count || data) && app_package_measure(package, revision, data) == ESP_OK &&
               cJSON_AddStringToObject(result, "revision", revision) &&
               cJSON_AddNumberToObject(result, "total_bytes", app_package_bytes(package));
+    for (size_t i = 0; ok && i < count; ++i) {
+        const char *name = app_package_file(package, i);
+        cJSON *entry = cJSON_AddObjectToObject(manifest, name);
+        ok = entry && cJSON_AddStringToObject(entry, "crc32", data[i].crc32) &&
+             cJSON_AddNumberToObject(entry, "bytes", data[i].bytes) &&
+             cJSON_AddItemToArray(files, cJSON_CreateString(name));
+    }
+    free(data);
     app_package_delete(package);
     if (!ok) {
         cJSON_Delete(result);
@@ -315,6 +317,99 @@ done:
     return result;
 }
 
+typedef struct {
+    const char *id;
+    const char *directory;
+    bool copied;
+} project_seed_t;
+
+static bool copy_entry(const char *source, const char *target, const char *name)
+{
+    char *src = NULL, *dst = NULL;
+    bool ok = asprintf(&src, "%s/%s", source, name) >= 0 && asprintf(&dst, "%s/%s", target, name) >= 0;
+    if (ok) {
+        char *slash = strrchr(dst, '/');
+        *slash = 0;
+        ok = make_directories(dst);
+        *slash = '/';
+    }
+    FILE *in = ok ? fopen(src, "rb") : NULL;
+    FILE *out = in ? fopen(dst, "wb") : NULL;
+    free(src);
+    free(dst);
+    size_t n, total = 0;
+    unsigned char block[1024];
+    ok = out != NULL;
+    while (ok && (n = fread(block, 1, sizeof(block), in))) {
+        total += n;
+        ok = total <= APP_PACKAGE_MAX_FILE_BYTES && fwrite(block, 1, n, out) == n;
+    }
+    ok = ok && !ferror(in);
+    if (in && fclose(in)) {
+        ok = false;
+    }
+    if (out && fclose(out)) {
+        ok = false;
+    }
+    return ok;
+}
+
+// app_registry_foreach holds the registry lock so installation cannot swap the source mid-copy.
+static esp_err_t seed_entry(const app_registry_entry_t *entry, void *ctx)
+{
+    project_seed_t *seed = ctx;
+    if (strcmp(entry->app_id, seed->id)) {
+        return ESP_OK;
+    }
+    if (entry->manage_mode != APP_REGISTRY_MANAGE_MODE_RUNTIME) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    app_package_handle_t package = NULL;
+    esp_err_t err = app_package_create(&(app_package_config_t) {
+        .directory = entry->app_dir
+    }, &package);
+    for (size_t i = 0; err == ESP_OK && i < app_package_file_count(package); ++i) {
+        if (!copy_entry(entry->app_dir, seed->directory, app_package_file(package, i))) {
+            err = ESP_FAIL;
+        }
+    }
+    app_package_delete(package);
+    seed->copied = err == ESP_OK;
+    return err;
+}
+
+static cJSON *seed_project(const char *id, const char *directory, const char *expected)
+{
+    project_seed_t seed = {.id = id, .directory = directory};
+    esp_err_t err = app_registry_foreach(seed_entry, &seed);
+    cJSON *result = err == ESP_OK && seed.copied ? inventory(directory) : NULL;
+    const char *actual = field(result, "revision");
+    if (actual && !strcmp(expected, actual) && cJSON_AddStringToObject(result, "app_id", id)) {
+        return result;
+    }
+    cJSON_Delete(result);
+    if (remove_tree(directory, 0) != ESP_OK) {
+        return claw_mcp_tool_error("cleanup_required", "Discard the incomplete project before retrying");
+    }
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        return claw_mcp_tool_error("snapshot_failed", "Cannot copy installed package into staging");
+    }
+    return claw_mcp_tool_error("revision_conflict", "Use the current installed DATA revision");
+}
+
+static cJSON *delete_file(const char *directory, const char *relative)
+{
+    if (!app_package_path_valid(relative) || !canonical_child(directory, relative)) {
+        return claw_mcp_tool_error("invalid_path", "Select a canonical staged file");
+    }
+    char *path = NULL;
+    struct stat st;
+    bool ok = asprintf(&path, "%s/%s", directory, relative) >= 0 && !package_stat(path, &st) &&
+              S_ISREG(st.st_mode) && !unlink(path);
+    free(path);
+    return ok ? cJSON_Parse("{\"deleted\":true}") : claw_mcp_tool_error("remove_failed", "Cannot remove staged file");
+}
+
 cJSON *claw_mcp_app_workspace_call(const mcp_session_t *session, const char *name, const cJSON *args)
 {
     const char *id = field(args, "app_id");
@@ -324,6 +419,16 @@ cJSON *claw_mcp_app_workspace_call(const mcp_session_t *session, const char *nam
     }
     cJSON *result = NULL;
     struct stat st;
+    const char *action = field(args, "action"), *expected = field(args, "expected_revision");
+    if (action) {
+        bool deleting = !strcmp(action, "delete_file");
+        if ((expected && strcmp(action, "begin")) || (field(args, "path") != NULL) != deleting) {
+            result = claw_mcp_tool_error("invalid_project_action", "Only begin accepts expected_revision and only delete_file takes path");
+            goto done;
+        }
+        name = deleting ? "delete_file" : !strcmp(action, "begin") ? "app.begin" :
+               !strcmp(action, "files") ? "app.files" : "app.discard";
+    }
     if (!strcmp(name, "app.begin")) {
         char *parent = strdup(directory);
         if (!parent) {
@@ -346,11 +451,20 @@ cJSON *claw_mcp_app_workspace_call(const mcp_session_t *session, const char *nam
             closedir(dir);
         }
         free(parent);
-        if (stat(directory, &st) && count >= MCP_APP_PROJECTS_MAX) {
+        bool exists = !package_stat(directory, &st);
+        if (exists && expected) {
+            result = claw_mcp_tool_error("project_exists", "Discard or finish the existing project before seeding a new one");
+            goto done;
+        }
+        if (!exists && count >= MCP_APP_PROJECTS_MAX) {
             result = claw_mcp_tool_error("project_limit", "At most four App projects per session");
             goto done;
         }
         if (!make_directories(directory)) {
+            goto done;
+        }
+        if (expected) {
+            result = seed_project(id, directory, expected);
             goto done;
         }
         result = cJSON_CreateObject();
@@ -364,7 +478,9 @@ cJSON *claw_mcp_app_workspace_call(const mcp_session_t *session, const char *nam
             cJSON_AddBoolToObject(result, "discarded", true);
         }
     } else if (stat(directory, &st) || !S_ISDIR(st.st_mode)) {
-        result = claw_mcp_tool_error("project_not_found", "Call app.begin in this session first");
+        result = claw_mcp_tool_error("project_not_found", "Call app.project with action=begin first");
+    } else if (!strcmp(name, "delete_file")) {
+        result = delete_file(directory, field(args, "path"));
     } else if (!strcmp(name, "app.upload")) {
         result = upload(directory, args);
     } else if (!strcmp(name, "app.files")) {
