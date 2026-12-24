@@ -320,7 +320,10 @@ static esp_err_t load_scene(claw_path_root_t root, const char *id, const cJSON *
         .text = SYSTEM_UI_COLOR_TEXT,
         .muted = SYSTEM_UI_COLOR_MUTED,
         .surface = SYSTEM_UI_COLOR_SURFACE,
+        .panel = SYSTEM_UI_COLOR_PANEL,
         .border = SYSTEM_UI_COLOR_BORDER,
+        .accent = SYSTEM_UI_COLOR_ACCENT,
+        .accent_text = SYSTEM_UI_COLOR_ACCENT_TEXT,
     };
     const cJSON *palette = cJSON_GetObjectItemCaseSensitive(manifest, "palette");
     const cJSON *assets = cJSON_GetObjectItemCaseSensitive(manifest, "assets");
@@ -337,7 +340,10 @@ static esp_err_t load_scene(claw_path_root_t root, const char *id, const cJSON *
             !read_color(palette, "muted", &theme->palette.muted) ||
             !read_optional_color(palette, "background", &theme->palette.backdrop) ||
             !read_optional_color(palette, "surface", &theme->palette.surface) ||
+            !read_optional_color(palette, "panel", &theme->palette.panel) ||
             !read_optional_color(palette, "border", &theme->palette.border) ||
+            !read_optional_color(palette, "accent", &theme->palette.accent) ||
+            !read_optional_color(palette, "accent_text", &theme->palette.accent_text) ||
             !valid_png_name(background) ||
             (cJSON_GetObjectItemCaseSensitive(assets, "head_attachment") && !valid_png_name(head)) ||
             (cJSON_GetObjectItemCaseSensitive(assets, "launcher_header") && !valid_png_name(launcher_header)) ||

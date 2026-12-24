@@ -61,11 +61,18 @@ static system_ui_home_layout_t compute_home_layout(const system_ui_home_t *home)
     bool inline_time = width >= SYSTEM_UI_HOME_INLINE_TIME_MIN_WIDTH && height < SYSTEM_UI_HOME_INLINE_TIME_MAX_HEIGHT;
     int32_t compact_y = header_y - 2 + (inline_time ? 0 : status_h);
     int32_t compact_h = inline_time ? status_h : system_ui_max_i32(SYSTEM_UI_HOME_COMPACT_CLOCK_HEIGHT, line_h);
-    int32_t caption_y = height - system_ui_max_i32(line_h + pad / 2, height * SYSTEM_UI_HOME_CAPTION_INSET_PCT / 100);
-    int32_t clock_h = system_ui_clamp_i32(height * 30 / 100, 68, 118);
+    system_ui_voice_shortcut_metrics_t voice = system_ui_voice_shortcut_metrics(&home->voice);
+    int32_t caption_y = voice.bottom
+                        ? height - voice.footer - line_h
+                        : height - system_ui_max_i32(line_h + pad / 2, height * SYSTEM_UI_HOME_CAPTION_INSET_PCT / 100);
+    int32_t clock_usable_h = voice.bottom ? height - voice.footer : height;
+    int32_t clock_h = system_ui_clamp_i32(clock_usable_h * 30 / 100, 68, 118);
     int32_t clock_w = system_ui_clamp_i32(width - system_ui_clamp_i32(short_side / 8, 28, 64), 176, 380);
-    int32_t clock_center_y = system_ui_clamp_i32(height * SYSTEM_UI_HOME_CLOCK_CENTER_PCT / 100, clock_h / 2 + 64, height - 48);
-    int32_t date_y = system_ui_clamp_i32(height * SYSTEM_UI_HOME_DATE_Y_PCT / 100, clock_center_y + clock_h / 2 + 4, height - 42);
+    int32_t clock_center_y = system_ui_clamp_i32(clock_usable_h * SYSTEM_UI_HOME_CLOCK_CENTER_PCT / 100,
+                                                 clock_h / 2 + 64, clock_usable_h - 48);
+    int32_t date_y = system_ui_clamp_i32(clock_usable_h * SYSTEM_UI_HOME_DATE_Y_PCT / 100,
+                                         clock_center_y + clock_h / 2 + 4, clock_usable_h - 42);
+    int32_t network_bottom = voice.bottom ? height - pad : caption_y + line_h;
 
     return (system_ui_home_layout_t) {
         .pad = pad,
@@ -81,6 +88,7 @@ static system_ui_home_layout_t compute_home_layout(const system_ui_home_t *home)
         .compact_h = compact_h,
         .content_top = compact_y + compact_h + pad / 3,
         .content_bottom = caption_y - system_ui_clamp_i32(short_side / 30, 4, 16),
+        .network_bottom = network_bottom,
         .caption_y = caption_y,
     };
 }
@@ -155,6 +163,9 @@ static void home_clock_timer_cb(lv_timer_t *timer)
     }
     // A display observer can time out. Recover on the existing 1 Hz tick without drawing hidden UI.
     system_ui_home_sync_visibility_locked(home);
+    if (home_is_visible(home)) {
+        system_ui_voice_refresh_shortcut_locked(&home->voice);
+    }
 }
 
 static void home_visibility_event(lv_event_t *event)
@@ -276,6 +287,12 @@ static void sync_content_locked(system_ui_home_t *home)
     system_ui_scene_view_set_hidden_locked(&home->scene_view, card);
     compact = system_ui_scene_view_has_character(&home->scene_view);
 #endif
+    system_ui_voice_set_shortcut_hidden_locked(&home->voice, card);
+    if (home->content_host) {
+        system_ui_home_layout_t layout = compute_home_layout(home);
+        int32_t bottom = card ? layout.network_bottom : (layout.caption_y + layout.line_h);
+        lv_obj_set_height(home->content_host, system_ui_max_i32(1, bottom - layout.content_top));
+    }
     // The compact header remains above the network card.
     if (home->time_label) {
         lv_obj_set_flag(home->time_label, LV_OBJ_FLAG_HIDDEN, card && !compact);
@@ -392,7 +409,7 @@ static void create_content_host_locked(system_ui_home_t *home, const system_ui_h
     }
     bool small = system_ui_short_side_from(home->width, home->height) < SYSTEM_UI_HOME_SMALL_TEXT_THRESHOLD;
     const lv_font_t *font = system_ui_fonts_body(home->hooks.fonts, small);
-    (void)system_ui_home_network_configure(&home->network_view, home->width, home->height, top, bottom, layout->pad, font);
+    (void)system_ui_home_network_configure(&home->network_view, home->width, home->height, top, layout->network_bottom, layout->pad, font);
 }
 
 static esp_err_t apply_home_layout_locked(system_ui_home_t *home, const system_ui_home_layout_t *layout,
@@ -441,8 +458,9 @@ static esp_err_t apply_home_layout_locked(system_ui_home_t *home, const system_u
     int32_t line_h = lv_font_get_line_height(font);
     int32_t content_w = (int32_t)home->width - layout->pad * 2;
     int32_t right_reserved = compact && layout->inline_time ? system_ui_min_i32(content_w, small ? line_h * 5 / 2 : SYSTEM_UI_HOME_COMPACT_TIME_WIDTH) : 0;
+    bool bottom_voice = system_ui_voice_shortcut_metrics(&home->voice).bottom;
     int32_t voice_inset = 0;
-    if (home->voice.ops.open) {
+    if (home->voice.ops.open && !bottom_voice) {
         int32_t shortcut_w = home->width >= SYSTEM_UI_HOME_VOICE_WIDE_WIDTH ? 84 : 44;
         voice_inset = shortcut_w + 6;
         if (!right_reserved && home->width >= SYSTEM_UI_HOME_VOICE_WIDE_WIDTH) {
@@ -457,7 +475,9 @@ static esp_err_t apply_home_layout_locked(system_ui_home_t *home, const system_u
     lv_color_t muted = system_ui_color(palette.muted);
     lv_color_t text = system_ui_color(palette.text);
 
-    lv_obj_set_width(lv_obj_get_parent(home->status_label), status_w);
+    lv_obj_t *status_bar = lv_obj_get_parent(home->status_label);
+    lv_obj_set_width(status_bar, status_w);
+    lv_obj_align(status_bar, LV_ALIGN_TOP_LEFT, layout->pad + voice_inset, layout->header_y - 2);
     lv_obj_set_size(home->status_label, status_w, line_h);
     lv_obj_set_style_text_font(home->status_label, font, 0);
     lv_obj_set_style_text_font(home->date_label, font, 0);
@@ -466,8 +486,9 @@ static esp_err_t apply_home_layout_locked(system_ui_home_t *home, const system_u
     lv_obj_set_style_text_color(home->date_label, muted, 0);
     lv_obj_set_style_text_color(home->time_label, text, 0);
     system_ui_home_network_apply_palette_locked(&home->network_view, &palette);
+    system_ui_voice_shortcut_style_locked(&home->voice, theme, layout);
 #if CONFIG_SYSTEM_UI_SCENE_SUPPORT
-    system_ui_scene_view_style_caption_locked(&home->scene_view, home->height, layout, font, scene ? text : muted, scene);
+    system_ui_scene_view_style_caption_locked(&home->scene_view, home->height, layout, font, scene ? text : muted, scene, bottom_voice);
 #endif
 
     if (compact) {

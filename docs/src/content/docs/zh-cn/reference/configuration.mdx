@@ -93,8 +93,8 @@ curl -H 'Content-Type: application/json' -d '{"theme_id":"reef","_revisions":{"s
 }
 ```
 
-- `theme.json` 为 UTF-8，最多 4 KiB。ID 和 PNG 文件主名须匹配 `[a-z0-9][a-z0-9_-]{0,30}`。`classic`、`clock` 是保留 ID。颜色用对比明显的 `#RRGGBB`。必填 `palette.text`、`palette.muted`；可选 `palette.background`（默认黑色，用作壁纸底色、网络信息与应用名称半透明衬底）、`surface`（无图标占位卡片与长按操作菜单底色，默认 `#161B22`）、`border`（无图标占位卡片与长按操作菜单边框色，默认 `#2A313C`）。
-- 背景为 240×240 RGB，可选头饰 `head_attachment` 为 72×40 RGBA，可选应用页顶饰 `launcher_header` 为 240×24 RGBA，均为每通道 8 位、非交错 PNG，每个文件最多 256 KiB。图片与清单放在同一目录。如需头饰或顶饰，在 `assets` 中添加对应字段并提供图片。可选顶层布尔字段 `show_antennae` 控制是否显示触角（省略时，配置 `head_attachment` 默认隐藏，否则默认显示；显式设为 `true` 时触角绘制在头饰下方）。`preview.jpg` 仅供预览。
+- `theme.json` 为 UTF-8，最多 4 KiB。ID 和 PNG 文件主名须匹配 `[a-z0-9][a-z0-9_-]{0,30}`。`classic`、`clock` 是保留 ID。颜色用对比明显的 `#RRGGBB`。必填 `palette.text`、`palette.muted`；可选 `palette.background`（默认黑色，用作壁纸底色、网络信息与应用名称半透明衬底）、`surface`（无图标占位卡片、长按操作菜单与语音内嵌框底色，默认 `#161B22`）、`panel`（语音面板底色，默认 `#2A2A2A`）、`border`（无图标占位卡片与长按操作菜单边框色，默认 `#2A313C`）、`accent`（默认 `#FF4C01`）与 `accent_text`（默认 `#111418`，用于语音强调按钮）。
+- 背景为 240×240 RGB，可选头饰 `head_attachment` 为 72×40 RGBA，可选应用页顶饰 `launcher_header` 为 240×24 RGBA，均为每通道 8 位、非交错 PNG，每个文件最多 256 KiB。图片与清单放在同一目录。如需头饰或顶饰，在 `assets` 中添加对应字段并提供图片。可选顶层布尔字段 `show_antennae` 控制是否显示触角（省略时，配置 `head_attachment` 默认隐藏，否则默认显示；显式设为 `true` 时触角绘制在头饰上方）。`preview.jpg` 仅供预览。
 - 在 Web 文件管理器的可写根目录创建 `themes/bay/`，先上传图片，再上传清单。按上面的配置请求把 `theme_id` 设为 `bay`，无需重新编译或烧录。更新同名包后，先切到 `classic` 再切回来。
 - 先查 SYSTEM，再查 DATA，同名系统包优先。运行中加载失败会保留原主题；启动时找不到包或资源损坏会显示 `classic`。回退后保留已保存的主题 ID，配置状态为 `failed`；补齐资源后重新提交同一 ID 即可重试。
 

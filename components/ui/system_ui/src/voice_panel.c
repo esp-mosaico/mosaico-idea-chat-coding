@@ -18,17 +18,63 @@
 #define VOICE_CATCH_UP_MS 15
 #define VOICE_REVIEW_MS 250
 #define VOICE_NOTICE_MS 4500
-// ESP-Mosaico web dark theme. Dark text stays legible on the orange fill.
-#define VOICE_BASE 0x000000
-#define VOICE_PANEL 0x2a2a2a
-#define VOICE_INSET 0x191919
-#define VOICE_INK 0x111418
-#define VOICE_TEXT 0xffffff
-#define VOICE_MUTED 0x9aa4b2
-#define VOICE_PRIMARY 0xff4c01
-#define VOICE_ACCENT 0xff6a2b
-#define VOICE_DANGER 0xf0656a
-#define VOICE_STOP VOICE_PRIMARY
+// ESP-Mosaico web dark theme used for non-scene themes (classic and clock).
+typedef struct {
+    uint32_t base;
+    uint32_t panel;
+    uint32_t inset;
+    uint32_t ink;
+    uint32_t text;
+    uint32_t muted;
+    uint32_t primary;
+    uint32_t accent;
+    uint32_t danger;
+    uint32_t stop;
+} voice_palette_t;
+
+static const voice_palette_t s_voice_dark_palette = {
+    .base = 0x000000,
+    .panel = SYSTEM_UI_COLOR_PANEL,
+    .inset = 0x191919,
+    .ink = SYSTEM_UI_COLOR_ACCENT_TEXT,
+    .text = 0xffffff,
+    .muted = 0x9aa4b2,
+    .primary = SYSTEM_UI_COLOR_ACCENT,
+    .accent = 0xff6a2b,
+    .danger = 0xf0656a,
+    .stop = SYSTEM_UI_COLOR_ACCENT,
+};
+
+#define VOICE_BASE    (p->palette.base)
+#define VOICE_PANEL   (p->palette.panel)
+#define VOICE_INSET   (p->palette.inset)
+#define VOICE_INK     (p->palette.ink)
+#define VOICE_TEXT    (p->palette.text)
+#define VOICE_MUTED   (p->palette.muted)
+#define VOICE_PRIMARY (p->palette.primary)
+#define VOICE_ACCENT  (p->palette.accent)
+#define VOICE_DANGER  (p->palette.danger)
+#define VOICE_STOP    (p->palette.stop)
+
+static voice_palette_t voice_palette_from_theme(const system_ui_home_theme_t *theme)
+{
+    if (!system_ui_home_theme_is_scene(theme)) {
+        return s_voice_dark_palette;
+    }
+    const system_ui_palette_t *palette = &theme->palette;
+    return (voice_palette_t) {
+        .base = palette->backdrop,
+        .panel = palette->panel,
+        .inset = palette->surface,
+        .ink = palette->accent_text,
+        .text = palette->text,
+        .muted = palette->muted,
+        .primary = palette->accent,
+        .accent = palette->muted,
+        .danger = 0xff7366,
+        .stop = 0xf85948,
+    };
+}
 #define VOICE_SWIPE_EDGE_PCT 3
 #define VOICE_SWIPE_DISTANCE_PCT 20
 #define VOICE_COMPACT_SIDE 320
@@ -59,6 +105,8 @@ typedef enum {
 // Only the view owns LVGL objects. Neither Lua nor the service lends it pointers.
 struct system_ui_voice_panel {
     system_ui_voice_t *owner;
+    voice_palette_t palette;
+    bool bottom_mode;
     lv_obj_t *page, *title, *status, *dot, *body, *empty, *wave, *prompt, *hint;
     lv_obj_t *nav, *nav_label, *action, *action_label, *stop;
     lv_obj_t *guide, *binding_scroll, *binding_code, *binding_url, *binding_note, *binding_login, *qr;
@@ -92,11 +140,37 @@ static const char *caption(const system_ui_voice_t *voice, const char *zh, const
 
 static const char *shortcut_caption(const system_ui_voice_t *voice, int32_t width)
 {
+    if (voice && voice->shortcut_bottom) {
+        switch (voice->shortcut_phase) {
+        case SYSTEM_UI_VOICE_CONNECTING:
+            return caption(voice, "正在连接…", "Connecting…");
+        case SYSTEM_UI_VOICE_PAIRING:
+            return caption(voice, "绑定小智", "Pair device");
+        case SYSTEM_UI_VOICE_LISTENING:
+            return caption(voice, "我在听", "Listening");
+        case SYSTEM_UI_VOICE_WAITING:
+        case SYSTEM_UI_VOICE_TOOL:
+            return caption(voice, "想一想…", "Thinking…");
+        case SYSTEM_UI_VOICE_SPEAKING:
+            return caption(voice, "正在说话", "Speaking");
+        case SYSTEM_UI_VOICE_STOPPING:
+            return caption(voice, "结束中…", "Ending…");
+        case SYSTEM_UI_VOICE_BINDING_FAILED:
+        case SYSTEM_UI_VOICE_FAILED:
+            return caption(voice, "重新连接", "Reconnect");
+        default:
+            return caption(voice, "许个愿吧", "Make a wish");
+        }
+    }
     return width >= 80 ? caption(voice, "小智", "AI") : "AI";
 }
 
-static const char *panel_title(const system_ui_voice_t *voice, int32_t width)
+static const char *panel_title(const system_ui_voice_panel_handle_t p, int32_t width)
 {
+    if (p && p->bottom_mode) {
+        return caption(p->owner, "许个愿吧", "Make a wish");
+    }
+    const system_ui_voice_t *voice = p ? p->owner : NULL;
     return width >= 110 ? caption(voice, "小智对话", "Xiaozhi") : caption(voice, "小智", "AI");
 }
 
@@ -175,13 +249,155 @@ static void pressed(lv_event_t *event)
     }
 }
 
+static void draw_shortcut_patch(lv_layer_t *layer, const lv_area_t *bounds,
+                                int32_t x, int32_t y, int32_t w, int32_t h, int32_t radius, uint32_t color)
+{
+    lv_area_t area = {bounds->x1 + x, bounds->y1 + y, bounds->x1 + x + w - 1, bounds->y1 + y + h - 1};
+    lv_draw_rect_dsc_t dsc;
+    lv_draw_rect_dsc_init(&dsc);
+    dsc.bg_color = system_ui_color(color);
+    dsc.radius = radius;
+    lv_draw_rect(layer, &dsc, &area);
+}
+
+static void draw_shortcut_icon(lv_event_t *event)
+{
+    system_ui_voice_t *voice = lv_event_get_user_data(event);
+    if (!voice || !voice->shortcut_bottom || !voice->shortcut_label) {
+        return;
+    }
+    lv_layer_t *layer = lv_event_get_layer(event);
+    lv_area_t bounds;
+    lv_obj_get_coords(lv_event_get_target(event), &bounds);
+    system_ui_voice_shortcut_metrics_t metrics = system_ui_voice_shortcut_metrics(voice);
+    int32_t r = metrics.mic_radius > 0 ? metrics.mic_radius : 8;
+    int32_t x = lv_obj_get_x(voice->shortcut_label) + r;
+    int32_t y = lv_area_get_height(&bounds) / 2;
+    uint32_t ink = voice->shortcut_ink;
+    switch (voice->shortcut_phase) {
+    case SYSTEM_UI_VOICE_SPEAKING:
+        for (int i = -2; i <= 2; ++i) {
+            int32_t h = i == 0 ? 10 : (i == -1 || i == 1) ? 6 : 3;
+            lv_draw_line_dsc_t line_dsc;
+            lv_draw_line_dsc_init(&line_dsc);
+            line_dsc.p1 = (lv_point_precise_t) {
+                bounds.x1 + x + i * 4, bounds.y1 + y - h
+            };
+            line_dsc.p2 = (lv_point_precise_t) {
+                bounds.x1 + x + i * 4, bounds.y1 + y + h
+            };
+            line_dsc.width = 2;
+            line_dsc.round_start = true;
+            line_dsc.round_end = true;
+            line_dsc.color = system_ui_color(ink);
+            lv_draw_line(layer, &line_dsc);
+        }
+        return;
+    case SYSTEM_UI_VOICE_WAITING:
+    case SYSTEM_UI_VOICE_TOOL:
+    case SYSTEM_UI_VOICE_CONNECTING:
+    case SYSTEM_UI_VOICE_STOPPING:
+        for (int i = -1; i <= 1; ++i) {
+            draw_shortcut_patch(layer, &bounds, x + i * 7 - 2, y - 2, 4, 4, 2, ink);
+        }
+        return;
+    default:
+        break;
+    }
+    int32_t cap_h = r * 2 - 2;
+    draw_shortcut_patch(layer, &bounds, x - r / 2, y - r - 3, r, cap_h, r / 2, ink);
+    lv_draw_arc_dsc_t arc;
+    lv_draw_arc_dsc_init(&arc);
+    arc.center = (lv_point_t) {
+        bounds.x1 + x, bounds.y1 + y - 1
+    };
+    arc.color = system_ui_color(ink);
+    arc.radius = r;
+    arc.width = 2;
+    arc.end_angle = 180;
+    lv_draw_arc(layer, &arc);
+    draw_shortcut_patch(layer, &bounds, x - 1, y + r - 2, 2, r >= 8 ? 4 : 3, 0, ink);
+    draw_shortcut_patch(layer, &bounds, x - (r / 2 + 1), y + r + 1, r + 2, 2, 1, ink);
+}
+
+void system_ui_voice_refresh_shortcut_locked(system_ui_voice_t *voice)
+{
+    if (!voice || !voice->shortcut_label || !voice->ops.peek || !voice->shortcut_bottom) {
+        return;
+    }
+    system_ui_voice_phase_t phase;
+    esp_err_t err = voice->ops.peek(voice->ops.user_ctx, &phase);
+    if (err == ESP_ERR_NOT_FINISHED) {
+        return;
+    }
+    if (err != ESP_OK) {
+        phase = SYSTEM_UI_VOICE_ENDED;
+    }
+    if (phase != voice->shortcut_phase) {
+        voice->shortcut_phase = phase;
+        update_text(voice->shortcut_label, shortcut_caption(voice, system_ui_voice_shortcut_metrics(voice).width));
+        if (voice->shortcut_btn) {
+            lv_obj_invalidate(voice->shortcut_btn);
+        }
+    }
+}
+
+void system_ui_voice_set_shortcut_hidden_locked(system_ui_voice_t *voice, bool hidden)
+{
+    if (voice && voice->shortcut_btn && voice->shortcut_bottom) {
+        lv_obj_set_flag(voice->shortcut_btn, LV_OBJ_FLAG_HIDDEN, hidden);
+    }
+}
+
+void system_ui_voice_shortcut_style_locked(system_ui_voice_t *voice, const system_ui_home_theme_t *theme,
+                                           const system_ui_home_layout_t *layout)
+{
+    if (!voice || !voice->shortcut_btn || !voice->shortcut_label) {
+        return;
+    }
+    lv_obj_t *button = voice->shortcut_btn;
+    lv_obj_t *name = voice->shortcut_label;
+    system_ui_voice_shortcut_metrics_t metrics = system_ui_voice_shortcut_metrics(voice);
+    bool bottom_mode = metrics.bottom;
+    system_ui_palette_t palette = system_ui_home_theme_palette(theme);
+    bool scene = system_ui_home_theme_is_scene(theme);
+    uint32_t bg = scene ? palette.accent : s_voice_dark_palette.primary;
+    uint32_t ink = scene ? palette.accent_text : s_voice_dark_palette.ink;
+    voice->shortcut_bottom = bottom_mode;
+    voice->shortcut_ink = ink;
+    lv_obj_set_style_bg_color(button, system_ui_color(bg), 0);
+    lv_obj_set_style_text_color(name, system_ui_color(ink), 0);
+    if (bottom_mode) {
+        lv_obj_set_size(button, metrics.width, metrics.height);
+        lv_obj_set_style_radius(button, metrics.height / 2, 0);
+        lv_obj_align(button, LV_ALIGN_BOTTOM_MID, 0, -metrics.bottom_pad);
+        lv_obj_set_width(name, LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_left(name, metrics.mic_inset, 0);
+        lv_label_set_text(name, shortcut_caption(voice, metrics.width));
+        lv_obj_center(name);
+        system_ui_voice_refresh_shortcut_locked(voice);
+    } else {
+        int32_t w = voice->env.width >= 360 ? 84 : 44;
+        int32_t h = layout ? layout->status_h : lv_obj_get_style_height(button, 0);
+        lv_obj_set_size(button, w, h);
+        lv_obj_set_style_radius(button, h / 2, 0);
+        lv_obj_align(button, LV_ALIGN_TOP_LEFT, layout ? layout->pad : 0, layout ? layout->header_y - 2 : 0);
+        lv_obj_set_width(name, LV_PCT(100));
+        lv_obj_set_style_pad_left(name, 0, 0);
+        lv_label_set_text(name, shortcut_caption(voice, w));
+        lv_obj_center(name);
+        lv_obj_remove_flag(button, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_invalidate(button);
+}
+
 esp_err_t system_ui_voice_shortcut_create_locked(system_ui_voice_t *voice, lv_obj_t *parent,
                                                  int32_t x, int32_t y, int32_t w, int32_t h)
 {
     if (!voice || !parent) {
         return ESP_ERR_INVALID_ARG;
     }
-    lv_obj_t *button = box(parent, w, h, VOICE_PRIMARY, h / 2);
+    lv_obj_t *button = box(parent, w, h, s_voice_dark_palette.primary, h / 2);
     if (!button) {
         return ESP_ERR_NO_MEM;
     }
@@ -189,8 +405,9 @@ esp_err_t system_ui_voice_shortcut_create_locked(system_ui_voice_t *voice, lv_ob
     system_ui_apply_font(voice->env.fonts, button);
     lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
     system_ui_add_click_feedback(button);
-    lv_obj_t *name = label(button, VOICE_INK, LV_TEXT_ALIGN_CENTER);
-    if (!name || !lv_obj_add_event_cb(button, pressed, LV_EVENT_CLICKED, voice)) {
+    lv_obj_t *name = label(button, s_voice_dark_palette.ink, LV_TEXT_ALIGN_CENTER);
+    if (!name || !lv_obj_add_event_cb(button, pressed, LV_EVENT_CLICKED, voice) ||
+            !lv_obj_add_event_cb(button, draw_shortcut_icon, LV_EVENT_DRAW_MAIN, voice)) {
         lv_obj_delete(button);
         return ESP_ERR_NO_MEM;
     }
@@ -198,7 +415,7 @@ esp_err_t system_ui_voice_shortcut_create_locked(system_ui_voice_t *voice, lv_ob
     voice->shortcut_label = name;
     voice->shortcut_phase = SYSTEM_UI_VOICE_ENDED;
     voice->shortcut_bottom = false;
-    voice->shortcut_ink = VOICE_INK;
+    voice->shortcut_ink = s_voice_dark_palette.ink;
     lv_label_set_text(name, shortcut_caption(voice, w));
     lv_obj_center(name);
     return ESP_OK;
@@ -335,7 +552,7 @@ static bool header(system_ui_voice_panel_handle_t p, int32_t h)
     } else {
         lv_obj_set_width(p->title, title_width);
         lv_label_set_long_mode(p->title, LV_LABEL_LONG_CLIP);
-        lv_label_set_text(p->title, panel_title(title_width));
+        lv_label_set_text(p->title, panel_title(p, title_width));
         lv_obj_set_pos(p->title, p->margin + h + p->gap, p->gap + (h - lv_font_get_line_height(p->text_font)) / 2);
     }
     if (p->small_font) {
@@ -916,7 +1133,7 @@ static void controls(system_ui_voice_panel_handle_t p)
     uint32_t color = p->frame.phase == SYSTEM_UI_VOICE_FAILED ? VOICE_DANGER : review ? VOICE_MUTED : VOICE_PRIMARY;
     lv_obj_set_style_bg_color(p->dot, system_ui_color(color), 0);
     if (!lv_obj_has_flag(p->title, LV_OBJ_FLAG_HIDDEN)) {
-        const char *title = panel_title(p->owner, lv_obj_get_style_width(p->title, 0));
+        const char *title = panel_title(p, lv_obj_get_style_width(p->title, 0));
         if (p->generation && !review && !p->owned) {
             title = p->usable >= VOICE_BINDING_COLUMNS_WIDTH ? caption(p->owner, "小智 · 共享", "Shared") : caption(p->owner, "共享", "AI");
         }
@@ -1023,7 +1240,7 @@ void system_ui_voice_language_locked(system_ui_voice_t *voice)
     }
     if (p->notice) {
         if (!lv_obj_has_flag(p->title, LV_OBJ_FLAG_HIDDEN)) {
-            update_text(p->title, panel_title(voice, lv_obj_get_style_width(p->title, 0)));
+            update_text(p->title, panel_title(p, lv_obj_get_style_width(p->title, 0)));
         }
         show_notice(p, p->notice_error);
     } else {
@@ -1238,6 +1455,8 @@ static esp_err_t show_panel(system_ui_voice_t *voice, bool toggle, uint32_t atta
         return ESP_ERR_NO_MEM;
     }
     p->owner = voice;
+    p->palette = voice_palette_from_theme(voice->env.theme);
+    p->bottom_mode = system_ui_voice_shortcut_metrics(voice).bottom;
     // refresh() reads only this generation and dismisses a superseded view.
     // An attached session is shared. Back never stops it.
     p->generation = attach;

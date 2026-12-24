@@ -2,7 +2,7 @@ local SIDE = 240
 local MAX_NAME_BYTES = 63 -- Reserve one byte for NUL in SYSTEM_UI_THEME_NAME_CAPACITY.
 local BACKGROUND = "background.png"
 local DEFAULT_PALETTE = { background = "#102434", text = "#FFFFFF", muted = "#CDE5F0" }
-local OPTIONAL_PALETTE = { surface = true, border = true }
+local OPTIONAL_PALETTE = { surface = true, panel = true, border = true, accent = true, accent_text = true }
 local OPTIONAL_ASSETS = {
     { arg = "head_attachment_path", key = "head_attachment", file = "head_attachment.png", width = 72, height = 40 },
     { arg = "launcher_header_path", key = "launcher_header", file = "launcher_header.png", width = 240, height = 24 },

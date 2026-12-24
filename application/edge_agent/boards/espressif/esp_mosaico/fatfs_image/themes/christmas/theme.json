@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "christmas",
+  "name": "圣诞许愿",
+  "template": "scene",
+  "show_antennae": true,
+  "palette": {
+    "background": "#002524",
+    "text": "#FFF4DF",
+    "muted": "#A8D6CA",
+    "surface": "#063B38",
+    "panel": "#10423D",
+    "border": "#287D76",
+    "accent": "#FFBD49",
+    "accent_text": "#052724"
+  },
+  "assets": {
+    "background": "background.png",
+    "head_attachment": "head_attachment.png",
+    "launcher_header": "launcher_header.png"
+  }
+}

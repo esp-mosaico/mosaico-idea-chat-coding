@@ -101,6 +101,7 @@ typedef struct {
     int32_t compact_h;
     int32_t content_top;
     int32_t content_bottom;
+    int32_t network_bottom;
     int32_t caption_y;
     bool inline_time;
 } system_ui_home_layout_t;

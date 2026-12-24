@@ -58,7 +58,8 @@ void system_ui_scene_view_style_caption_locked(system_ui_home_scene_view_t *view
                                                const system_ui_home_layout_t *layout,
                                                const lv_font_t *font,
                                                lv_color_t color,
-                                               bool scene);
+                                               bool scene,
+                                               bool bottom_voice);
 void system_ui_scene_view_set_visible_locked(system_ui_home_scene_view_t *view, bool visible);
 void system_ui_scene_view_set_hidden_locked(system_ui_home_scene_view_t *view, bool hidden);
 void system_ui_scene_view_refresh_language_locked(system_ui_home_scene_view_t *view, bool use_zh);

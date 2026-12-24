@@ -15,19 +15,25 @@
 #define SYSTEM_UI_LAUNCHER_HEADER_HEIGHT 24
 #define SYSTEM_UI_LAUNCHER_HEADER_BYTES (SYSTEM_UI_LAUNCHER_HEADER_WIDTH * SYSTEM_UI_LAUNCHER_HEADER_HEIGHT * (sizeof(uint16_t) + sizeof(uint8_t)))
 
-#define SYSTEM_UI_COLOR_CLOCK_BG   0x0d0f14U
-#define SYSTEM_UI_COLOR_CLASSIC_BG 0x000000U
-#define SYSTEM_UI_COLOR_TEXT       0xf2f4f8U
-#define SYSTEM_UI_COLOR_MUTED      0x9aa2b0U
-#define SYSTEM_UI_COLOR_SURFACE    0x161b22U
-#define SYSTEM_UI_COLOR_BORDER     0x2a313cU
+#define SYSTEM_UI_COLOR_CLOCK_BG    0x0d0f14U
+#define SYSTEM_UI_COLOR_CLASSIC_BG  0x000000U
+#define SYSTEM_UI_COLOR_TEXT        0xf2f4f8U
+#define SYSTEM_UI_COLOR_MUTED       0x9aa2b0U
+#define SYSTEM_UI_COLOR_SURFACE     0x161b22U
+#define SYSTEM_UI_COLOR_PANEL       0x2a2a2aU
+#define SYSTEM_UI_COLOR_BORDER      0x2a313cU
+#define SYSTEM_UI_COLOR_ACCENT      0xff4c01U
+#define SYSTEM_UI_COLOR_ACCENT_TEXT 0x111418U
 
 typedef struct {
     uint32_t backdrop;
     uint32_t text;
     uint32_t muted;
     uint32_t surface;
+    uint32_t panel;
     uint32_t border;
+    uint32_t accent;
+    uint32_t accent_text;
 } system_ui_palette_t;
 
 typedef enum {

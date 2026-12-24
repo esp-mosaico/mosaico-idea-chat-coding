@@ -695,13 +695,17 @@ TEST_CASE("scene theme optional palette, wallpaper ownership and real launcher t
     write_test_text(path,
                     "{\"version\":1,\"id\":\"festive\",\"name\":\"Festive\",\"template\":\"scene\","
                     "\"palette\":{\"background\":\"#002524\",\"text\":\"#FFF4DF\",\"muted\":\"#A8D6CA\","
-                    "\"surface\":\"#063B38\",\"border\":\"#287D76\"},"
+                    "\"surface\":\"#063B38\",\"panel\":\"#10423D\",\"border\":\"#287D76\","
+                    "\"accent\":\"#FFBD49\",\"accent_text\":\"#052724\"},"
                     "\"assets\":{\"background\":\"background.png\",\"launcher_header\":\"launcher_header.png\"}}");
 
     system_ui_home_theme_t theme = {0};
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_home_theme_load("festive", 480, 480, &theme));
     TEST_ASSERT_EQUAL_HEX32(0x063b38, theme.palette.surface);
+    TEST_ASSERT_EQUAL_HEX32(0x10423d, theme.palette.panel);
     TEST_ASSERT_EQUAL_HEX32(0x287d76, theme.palette.border);
+    TEST_ASSERT_EQUAL_HEX32(0xffbd49, theme.palette.accent);
+    TEST_ASSERT_EQUAL_HEX32(0x052724, theme.palette.accent_text);
     TEST_ASSERT_NOT_NULL(theme.launcher_header);
     TEST_ASSERT_EQUAL_UINT16(480, theme.launcher_header_width);
     TEST_ASSERT_EQUAL_UINT16(48, theme.launcher_header_height);
@@ -724,7 +728,10 @@ TEST_CASE("scene theme optional palette, wallpaper ownership and real launcher t
                     "\"assets\":{\"background\":\"background.png\"}}");
     TEST_ASSERT_EQUAL(ESP_OK, system_ui_home_theme_load("minimal", 480, 480, &theme));
     TEST_ASSERT_EQUAL_HEX32(SYSTEM_UI_COLOR_SURFACE, theme.palette.surface);
+    TEST_ASSERT_EQUAL_HEX32(SYSTEM_UI_COLOR_PANEL, theme.palette.panel);
     TEST_ASSERT_EQUAL_HEX32(SYSTEM_UI_COLOR_BORDER, theme.palette.border);
+    TEST_ASSERT_EQUAL_HEX32(SYSTEM_UI_COLOR_ACCENT, theme.palette.accent);
+    TEST_ASSERT_EQUAL_HEX32(SYSTEM_UI_COLOR_ACCENT_TEXT, theme.palette.accent_text);
     TEST_ASSERT_NULL(theme.launcher_header);
     system_ui_home_theme_release(&theme);
 
@@ -962,6 +969,217 @@ TEST_CASE("scene theme optional palette, wallpaper ownership and real launcher t
         system_ui_home_delete_locked(&s_home);
         system_ui_home_theme_release(&s_home.theme);
         lv_display_delete(panel_display);
+        lv_deinit();
+    }
+}
+
+static system_ui_voice_phase_t s_mock_voice_phase = SYSTEM_UI_VOICE_ENDED;
+
+static esp_err_t mock_voice_open(void *ctx, uint32_t *generation, bool *owned)
+{
+    (void)ctx;
+    *generation = 1;
+    *owned = true;
+    return ESP_OK;
+}
+
+static esp_err_t mock_voice_end(void *ctx, uint32_t generation)
+{
+    (void)ctx;
+    (void)generation;
+    return ESP_OK;
+}
+
+static esp_err_t mock_voice_read(void *ctx, uint32_t generation, system_ui_voice_snapshot_t *out)
+{
+    (void)ctx;
+    (void)generation;
+    out->phase = s_mock_voice_phase;
+    return ESP_OK;
+}
+
+static esp_err_t mock_voice_peek(void *ctx, system_ui_voice_phase_t *phase)
+{
+    (void)ctx;
+    *phase = s_mock_voice_phase;
+    return ESP_OK;
+}
+
+static void on_voice_visibility(void *ctx)
+{
+    system_ui_home_sync_visibility_locked(ctx);
+}
+
+TEST_CASE("adaptive voice shortcut, QR hide and themed voice panel across resolutions", "[system_ui]")
+{
+    const char *root = claw_test_runner_root();
+    char dir[192], path[256];
+    TEST_ASSERT_EQUAL(ESP_OK, claw_paths_set(CLAW_PATH_DATA, root));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_paths_set(CLAW_PATH_SYSTEM, root));
+    snprintf(dir, sizeof(dir), "%s/themes", root);
+    (void)mkdir(dir, 0755);
+    snprintf(dir, sizeof(dir), "%s/themes/festive_voice", root);
+    TEST_ASSERT_EQUAL(0, mkdir(dir, 0755));
+    snprintf(path, sizeof(path), "%s/background.png", dir);
+    write_test_png(path, LOBSTER_BACKGROUND_SIDE, LOBSTER_BACKGROUND_SIDE, false, 0x00, 0x25, 0x24, 0xff);
+    snprintf(path, sizeof(path), "%s/theme.json", dir);
+    write_test_text(path,
+                    "{\"version\":1,\"id\":\"festive_voice\",\"name\":\"Festive\",\"template\":\"scene\","
+                    "\"palette\":{\"background\":\"#002524\",\"text\":\"#FFF4DF\",\"muted\":\"#A8D6CA\","
+                    "\"surface\":\"#063B38\",\"panel\":\"#10423D\",\"border\":\"#287D76\","
+                    "\"accent\":\"#FFBD49\",\"accent_text\":\"#052724\"},"
+                    "\"assets\":{\"background\":\"background.png\"}}");
+
+    static const struct {
+        int32_t width;
+        int32_t height;
+        bool expect_bottom;
+    } panels[] = {
+        {320, 240, false},
+        {320, 480, true},
+        {360, 360, true},
+        {480, 480, true},
+        {800, 480, true},
+        {1024, 600, true},
+    };
+    const system_ui_voice_config_t voice_ops = {
+        .open = mock_voice_open,
+        .end = mock_voice_end,
+        .read = mock_voice_read,
+        .peek = mock_voice_peek,
+    };
+    s_mock_app_count = 1;
+    for (size_t i = 0; i < sizeof(panels) / sizeof(panels[0]); ++i) {
+        int32_t w = panels[i].width;
+        int32_t h = panels[i].height;
+        bool expect_bottom = panels[i].expect_bottom;
+        lv_init();
+        lv_display_t *display = lv_display_create(w, h);
+        TEST_ASSERT_NOT_NULL(display);
+        lv_display_set_buffers(display, s_display_buffer, NULL, sizeof(s_display_buffer), LV_DISPLAY_RENDER_MODE_PARTIAL);
+        lv_display_set_flush_cb(display, refresh_done);
+        s_mock_voice_phase = SYSTEM_UI_VOICE_ENDED;
+        init_home_fixture((uint32_t)w, (uint32_t)h, true);
+        s_home.network = (system_ui_network_snapshot_t) {
+            .ap_credentials_available = true,
+            .ap_ssid = "ESP-Claw",
+            .ap_ip = "192.168.4.1",
+            .ap_password = "secret",
+        };
+        const system_ui_voice_env_t voice_env = {
+            .fonts = &s_fonts,
+            .theme = &s_home.theme,
+            .network = &s_home.network,
+            .language = &s_home.language,
+            .width = (uint32_t)w,
+            .height = (uint32_t)h,
+            .on_visibility_change = on_voice_visibility,
+            .host_ctx = &s_home,
+        };
+        system_ui_voice_init(&s_home.voice, &voice_ops, &voice_env);
+        s_home.voice.active = true;
+        TEST_ASSERT_EQUAL(ESP_OK, system_ui_home_create_locked(&s_home));
+
+        system_ui_home_theme_t next = {0};
+        TEST_ASSERT_EQUAL(ESP_OK, system_ui_home_theme_load("festive_voice", (uint32_t)w, (uint32_t)h, &next));
+        TEST_ASSERT_EQUAL(ESP_OK, system_ui_home_commit_theme_locked(&s_home, &next));
+        system_ui_home_theme_release(&next);
+        lv_obj_update_layout(s_home.screen);
+        advance(50);
+
+        TEST_ASSERT_EQUAL(expect_bottom, s_home.voice.shortcut_bottom);
+        TEST_ASSERT_NOT_NULL(s_home.voice.shortcut_btn);
+        TEST_ASSERT_NOT_NULL(s_home.voice.shortcut_label);
+        TEST_ASSERT_EQUAL_HEX32(0x052724, s_home.voice.shortcut_ink);
+
+        lv_area_t btn_area;
+        lv_obj_get_coords(s_home.voice.shortcut_btn, &btn_area);
+        TEST_ASSERT_TRUE(btn_area.x1 >= 0 && btn_area.x2 < w && btn_area.y1 >= 0 && btn_area.y2 < h);
+
+        if (expect_bottom) {
+            system_ui_voice_shortcut_metrics_t metrics = system_ui_voice_shortcut_metrics(&s_home.voice);
+            TEST_ASSERT_EQUAL_INT(metrics.width, lv_obj_get_style_width(s_home.voice.shortcut_btn, 0));
+            TEST_ASSERT_EQUAL_INT(metrics.height, lv_obj_get_style_height(s_home.voice.shortcut_btn, 0));
+            TEST_ASSERT_EQUAL_STRING("Make a wish", lv_label_get_text(s_home.voice.shortcut_label));
+
+            lv_area_t caption_area;
+            lv_obj_get_coords(s_home.scene_view.caption, &caption_area);
+            TEST_ASSERT_LESS_THAN_INT32(btn_area.y1, caption_area.y2);
+
+            s_mock_voice_phase = SYSTEM_UI_VOICE_LISTENING;
+            system_ui_voice_refresh_shortcut_locked(&s_home.voice);
+            TEST_ASSERT_EQUAL_STRING("Listening", lv_label_get_text(s_home.voice.shortcut_label));
+            s_mock_voice_phase = SYSTEM_UI_VOICE_SPEAKING;
+            system_ui_voice_refresh_shortcut_locked(&s_home.voice);
+            TEST_ASSERT_EQUAL_STRING("Speaking", lv_label_get_text(s_home.voice.shortcut_label));
+            s_mock_voice_phase = SYSTEM_UI_VOICE_WAITING;
+            system_ui_voice_refresh_shortcut_locked(&s_home.voice);
+            TEST_ASSERT_EQUAL_STRING("Thinking…", lv_label_get_text(s_home.voice.shortcut_label));
+
+            // Check that the rendered lobster stays above the caption on every bottom-voice panel.
+            lv_draw_buf_t *snapshot = lv_snapshot_take(s_home.screen, LV_COLOR_FORMAT_RGB565);
+            TEST_ASSERT_NOT_NULL(snapshot);
+            unsigned red_pixels = 0;
+            for (int32_t y = 0; y < caption_area.y1; ++y) {
+                const uint16_t *row = (const uint16_t *)(snapshot->data + y * snapshot->header.stride);
+                for (int32_t x = 0; x < w; ++x) {
+                    uint16_t pixel = row[x];
+                    if ((pixel >> 11) > 18 && ((pixel >> 5) & 63) < 25 && (pixel & 31) < 13) {
+                        ++red_pixels;
+                    }
+                }
+            }
+            for (int32_t y = caption_area.y1; y < btn_area.y1; ++y) {
+                const uint16_t *row = (const uint16_t *)(snapshot->data + y * snapshot->header.stride);
+                for (int32_t x = 0; x < w; ++x) {
+                    uint16_t pixel = row[x];
+                    TEST_ASSERT_FALSE((pixel >> 11) > 18 && ((pixel >> 5) & 63) < 25 && (pixel & 31) < 13);
+                }
+            }
+            TEST_ASSERT_GREATER_THAN(1000U, red_pixels);
+            lv_draw_buf_destroy(snapshot);
+        } else {
+            TEST_ASSERT_EQUAL_STRING("AI", lv_label_get_text(s_home.voice.shortcut_label));
+        }
+
+        system_ui_home_set_network_card_open_locked(&s_home, true);
+        lv_obj_update_layout(s_home.screen);
+        TEST_ASSERT_TRUE(system_ui_home_is_network_card_open(&s_home));
+        TEST_ASSERT_EQUAL(expect_bottom, lv_obj_has_flag(s_home.voice.shortcut_btn, LV_OBJ_FLAG_HIDDEN));
+        TEST_ASSERT_GREATER_THAN_INT32(0, s_home.network_view.qr_side);
+        lv_area_t host_area, qr_area, addr_area;
+        lv_obj_get_coords(s_home.content_host, &host_area);
+        lv_obj_get_coords(s_home.network_view.qr, &qr_area);
+        lv_obj_get_coords(s_home.network_view.address, &addr_area);
+        TEST_ASSERT_TRUE(qr_area.x1 >= 0 && qr_area.x2 < w && qr_area.y1 >= 0 && qr_area.y2 < h);
+        TEST_ASSERT_TRUE(qr_area.y1 >= host_area.y1 && qr_area.y2 <= host_area.y2);
+        TEST_ASSERT_TRUE(addr_area.y2 <= host_area.y2);
+        system_ui_home_set_network_card_open_locked(&s_home, false);
+        TEST_ASSERT_FALSE(lv_obj_has_flag(s_home.voice.shortcut_btn, LV_OBJ_FLAG_HIDDEN));
+
+        TEST_ASSERT_EQUAL(ESP_OK, system_ui_voice_show_locked(&s_home.voice, false));
+        TEST_ASSERT_TRUE(system_ui_voice_is_open(&s_home.voice));
+        advance(50);
+        system_ui_voice_delete_locked(&s_home.voice);
+        TEST_ASSERT_FALSE(system_ui_voice_is_open(&s_home.voice));
+
+        if (w == 480 && h == 480) {
+            s_mock_voice_phase = SYSTEM_UI_VOICE_ENDED;
+            system_ui_home_theme_t classic = {0};
+            system_ui_home_theme_init_classic(&classic);
+            TEST_ASSERT_EQUAL(ESP_OK, system_ui_home_commit_theme_locked(&s_home, &classic));
+            system_ui_home_theme_release(&classic);
+            TEST_ASSERT_TRUE(s_home.voice.shortcut_bottom);
+            TEST_ASSERT_EQUAL_HEX32(SYSTEM_UI_COLOR_ACCENT_TEXT, s_home.voice.shortcut_ink);
+            TEST_ASSERT_EQUAL_STRING("Make a wish", lv_label_get_text(s_home.voice.shortcut_label));
+        }
+
+        s_home.voice.active = false;
+        system_ui_voice_delete_locked(&s_home.voice);
+        system_ui_home_delete_locked(&s_home);
+        system_ui_home_theme_release(&s_home.theme);
+        TEST_ASSERT_NULL(s_home.voice.shortcut_btn);
+        lv_display_delete(display);
         lv_deinit();
     }
 }

@@ -27,7 +27,10 @@ static const system_ui_palette_t s_classic_palette = {
     .text = SYSTEM_UI_COLOR_TEXT,
     .muted = SYSTEM_UI_COLOR_MUTED,
     .surface = SYSTEM_UI_COLOR_SURFACE,
+    .panel = SYSTEM_UI_COLOR_PANEL,
     .border = SYSTEM_UI_COLOR_BORDER,
+    .accent = SYSTEM_UI_COLOR_ACCENT,
+    .accent_text = SYSTEM_UI_COLOR_ACCENT_TEXT,
 };
 
 static const system_ui_palette_t s_clock_palette = {
@@ -35,7 +38,10 @@ static const system_ui_palette_t s_clock_palette = {
     .text = SYSTEM_UI_COLOR_TEXT,
     .muted = SYSTEM_UI_COLOR_MUTED,
     .surface = SYSTEM_UI_COLOR_SURFACE,
+    .panel = SYSTEM_UI_COLOR_PANEL,
     .border = SYSTEM_UI_COLOR_BORDER,
+    .accent = SYSTEM_UI_COLOR_ACCENT,
+    .accent_text = SYSTEM_UI_COLOR_ACCENT_TEXT,
 };
 
 void system_ui_home_theme_init_classic(system_ui_home_theme_t *theme)

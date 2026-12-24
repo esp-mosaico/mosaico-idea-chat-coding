@@ -247,7 +247,8 @@ void system_ui_scene_view_style_caption_locked(system_ui_home_scene_view_t *view
                                                const system_ui_home_layout_t *layout,
                                                const lv_font_t *font,
                                                lv_color_t color,
-                                               bool scene)
+                                               bool scene,
+                                               bool bottom_voice)
 {
     if (!view || !view->caption) {
         return;
@@ -260,7 +261,9 @@ void system_ui_scene_view_style_caption_locked(system_ui_home_scene_view_t *view
     // Keep the caption background transparent across all aspect ratios.
     lv_obj_set_style_pad_hor(caption, 0, 0);
     lv_obj_set_style_bg_opa(caption, LV_OPA_TRANSP, 0);
-    int32_t y = scene ? system_ui_max_i32(layout->caption_y, (int32_t)screen_h - line_h - layout->pad / 2) : layout->caption_y;
+    int32_t y = (scene && !bottom_voice)
+                ? system_ui_max_i32(layout->caption_y, (int32_t)screen_h - line_h - layout->pad / 2)
+                : layout->caption_y;
     lv_obj_set_y(caption, y);
 }
 

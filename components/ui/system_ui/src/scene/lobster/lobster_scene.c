@@ -154,14 +154,14 @@ static void draw_character(lobster_scene_t *scene, lobster_pose_t state, float t
         lobster_raster_ellipse(r, world, foot_x[i], foot_y[i] + dy, 27.29f, 27.29f, red, outline, 1.4f * ui, 256);
     }
     lobster_raster_ellipse(r, world, 905.71f, 940.82f, 271.17f, 271.17f, body, outline, 1.4f * ui, 256);
+    if (scene->attachment) {
+        // Map the attachment canvas to the same head transform as the eyes.
+        const lobster_matrix_t anchor = {10, 0, 0, 10, 420, 340};
+        lobster_raster_attachment(r, lobster_compose(world, anchor), scene->attachment);
+    }
     if (!scene->hide_antennae) {
         lobster_raster_mesh(r, &lobster_antenna_left, part(world, 769, 763, p.antenna_l, 0, 0), warm, outline, 1.4f * ui, 256);
         lobster_raster_mesh(r, &lobster_antenna_right, part(world, 916, 767, p.antenna_r, 0, 0), warm, outline, 1.4f * ui, 256);
-    }
-    if (scene->attachment) {
-        // Map the attachment canvas to the same head transform as the eyes.
-        const lobster_matrix_t anchor = {10, 0, 0, 10, 450, 300};
-        lobster_raster_attachment(r, lobster_compose(world, anchor), scene->attachment);
     }
     for (unsigned i = 0; i < 2; ++i) {
         float x = i ? 889.33f : 729.97f, y = 774.56f;
