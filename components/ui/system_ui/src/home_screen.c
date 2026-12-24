@@ -25,6 +25,7 @@
 #define SYSTEM_UI_HOME_CLOCK_CHECK_MS 1000
 #define SYSTEM_UI_THEME_NOTICE_TICKS 2
 #define SYSTEM_UI_HOME_CAPTION_INSET_PCT 12
+#define SYSTEM_UI_HOME_VOICE_WIDE_WIDTH 360
 
 static bool home_use_zh(const system_ui_home_t *home)
 {
@@ -40,7 +41,7 @@ static bool home_is_visible(const system_ui_home_t *home)
 {
     return home->active && home->clock_timer && home->screen == lv_screen_active() &&
            home->tileview && lv_tileview_get_tile_active(home->tileview) == home->home_tile &&
-           !display_service_has_exclusive_session();
+           !display_service_has_exclusive_session() && !system_ui_voice_is_open(&home->voice);
 }
 
 static bool home_is_visible_cb(void *ctx)
@@ -140,7 +141,7 @@ void system_ui_home_sync_visibility_locked(system_ui_home_t *home)
     if (!home) {
         return;
     }
-    if (display_service_has_exclusive_session()) {
+    if (display_service_has_exclusive_session() || system_ui_voice_is_open(&home->voice)) {
         system_ui_launcher_menu_close_locked(&home->launcher_menu);
     }
     set_visible_locked(home, home_is_visible(home));
@@ -305,10 +306,19 @@ static void handle_content_gesture(lv_event_t *event)
 
 static esp_err_t create_status_bar_locked(system_ui_home_t *home, const system_ui_home_layout_t *layout)
 {
+    int32_t left = layout->pad;
+    if (home->voice.ops.open) {
+        int32_t shortcut_w = home->width >= SYSTEM_UI_HOME_VOICE_WIDE_WIDTH ? 84 : 44;
+        ESP_RETURN_ON_ERROR(system_ui_voice_shortcut_create_locked(&home->voice, home->home_tile,
+                                                                   left, layout->header_y - 2,
+                                                                   shortcut_w, layout->status_h),
+                            SYSTEM_UI_TAG, "create voice shortcut failed");
+        left += shortcut_w + 6;
+    }
     lv_obj_t *bar = lv_obj_create(home->home_tile);
     ESP_RETURN_ON_FALSE(bar != NULL, ESP_ERR_NO_MEM, SYSTEM_UI_TAG, "create status bar failed");
     lv_obj_set_height(bar, layout->status_h);
-    lv_obj_align(bar, LV_ALIGN_TOP_LEFT, layout->pad, layout->header_y - 2);
+    lv_obj_align(bar, LV_ALIGN_TOP_LEFT, left, layout->header_y - 2);
     lv_obj_set_style_bg_opa(bar, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(bar, 0, 0);
     lv_obj_set_style_pad_all(bar, 0, 0);
@@ -430,9 +440,18 @@ static esp_err_t apply_home_layout_locked(system_ui_home_t *home, const system_u
     const lv_font_t *font = system_ui_fonts_body(home->hooks.fonts, small);
     int32_t line_h = lv_font_get_line_height(font);
     int32_t content_w = (int32_t)home->width - layout->pad * 2;
+    int32_t right_reserved = compact && layout->inline_time ? system_ui_min_i32(content_w, small ? line_h * 5 / 2 : SYSTEM_UI_HOME_COMPACT_TIME_WIDTH) : 0;
+    int32_t voice_inset = 0;
+    if (home->voice.ops.open) {
+        int32_t shortcut_w = home->width >= SYSTEM_UI_HOME_VOICE_WIDE_WIDTH ? 84 : 44;
+        voice_inset = shortcut_w + 6;
+        if (!right_reserved && home->width >= SYSTEM_UI_HOME_VOICE_WIDE_WIDTH) {
+            right_reserved = voice_inset;
+        }
+    }
     int32_t time_w = system_ui_min_i32(content_w, small ? line_h * 5 / 2 : SYSTEM_UI_HOME_COMPACT_TIME_WIDTH);
     int32_t date_w = small ? line_h * 5 : SYSTEM_UI_HOME_COMPACT_DATE_WIDTH;
-    int32_t status_w = content_w - (compact && layout->inline_time ? time_w : 0);
+    int32_t status_w = content_w - voice_inset - right_reserved;
     system_ui_palette_t palette = system_ui_home_theme_palette(theme);
     lv_color_t backdrop = system_ui_color(palette.backdrop);
     lv_color_t muted = system_ui_color(palette.muted);
@@ -515,7 +534,8 @@ static esp_err_t create_home_tile_locked(system_ui_home_t *home)
 static void on_launcher_long_press(const system_ui_launcher_app_t *app, void *ctx)
 {
     system_ui_home_t *home = ctx;
-    if (!home || !app || !home->screen || !app->card || display_service_has_exclusive_session()) {
+    if (!home || !app || !home->screen || !app->card ||
+            display_service_has_exclusive_session() || system_ui_voice_is_open(&home->voice)) {
         return;
     }
     system_ui_palette_t palette = system_ui_home_theme_palette(&home->theme);
@@ -614,6 +634,7 @@ void system_ui_home_delete_locked(system_ui_home_t *home)
         home->screen = NULL;
     }
     system_ui_launcher_destroy_pages_locked(&home->launcher);
+    system_ui_voice_shortcut_reset_locked(&home->voice);
     home->home_tile = NULL;
     home->tileview = NULL;
     home->content_host = NULL;
@@ -705,6 +726,7 @@ void system_ui_home_apply_language_locked(system_ui_home_t *home, system_ui_lang
     home->language = language;
     system_ui_home_update_status_locked(home);
     update_clock_locked(home);
+    system_ui_voice_language_locked(&home->voice);
 #if CONFIG_SYSTEM_UI_SCENE_SUPPORT
     system_ui_scene_view_refresh_language_locked(&home->scene_view, home_use_zh(home));
 #endif
@@ -787,6 +809,7 @@ bool system_ui_home_can_cycle_theme_locked(const system_ui_home_t *home)
 {
     return home && home->home_tile && home->tileview &&
            !system_ui_home_is_network_card_open(home) &&
+           !system_ui_voice_is_open(&home->voice) &&
            !display_service_has_exclusive_session() &&
            !lv_obj_is_scrolling(home->tileview) &&
            lv_tileview_get_tile_active(home->tileview) == home->home_tile;

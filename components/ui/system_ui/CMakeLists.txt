@@ -9,6 +9,8 @@ set(system_ui_srcs
     "src/system_ui.c"
     "src/system_ui_settings.c"
     "src/vibration_feedback.c"
+    "src/voice_key.c"
+    "src/voice_panel.c"
 )
 if(CONFIG_SYSTEM_UI_SCENE_SUPPORT)
     list(APPEND system_ui_srcs

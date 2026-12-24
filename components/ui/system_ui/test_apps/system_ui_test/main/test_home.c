@@ -49,6 +49,8 @@ int64_t __real_esp_timer_get_time(void);
 const char *__real_esp_err_to_name(esp_err_t err);
 void *__real_heap_caps_malloc(size_t bytes, uint32_t caps);
 void __real_display_service_set_default_screen_locked(lv_obj_t *screen);
+void __real_display_service_set_modal_touch_locked(bool modal);
+bool __real_display_service_has_exclusive_raw_session_locked(void);
 bool __real_display_service_has_exclusive_session(void);
 esp_err_t __real_app_registry_foreach(app_registry_entry_cb_t cb, void *user_ctx);
 
@@ -93,6 +95,22 @@ void __wrap_display_service_set_default_screen_locked(lv_obj_t *screen)
         __real_display_service_set_default_screen_locked(screen);
     }
     (void)screen;
+}
+
+void __wrap_display_service_set_modal_touch_locked(bool modal)
+{
+    if (!s_home_test_active) {
+        __real_display_service_set_modal_touch_locked(modal);
+    }
+    (void)modal;
+}
+
+bool __wrap_display_service_has_exclusive_raw_session_locked(void)
+{
+    if (!s_home_test_active) {
+        return __real_display_service_has_exclusive_raw_session_locked();
+    }
+    return false;
 }
 
 bool __wrap_display_service_has_exclusive_session(void)

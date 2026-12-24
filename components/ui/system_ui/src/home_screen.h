@@ -18,6 +18,7 @@
 #include "lvgl.h"
 #include "sdkconfig.h"
 #include "system_ui_private.h"
+#include "voice_panel.h"
 #if CONFIG_SYSTEM_UI_SCENE_SUPPORT
 #include "scene/home_activity.h"
 #endif
@@ -60,6 +61,7 @@ typedef struct {
 #endif
     system_ui_launcher_t launcher;
     system_ui_launcher_menu_t launcher_menu;
+    system_ui_voice_t voice;
     system_ui_home_hooks_t hooks;
     system_ui_network_snapshot_t network;
     system_ui_language_t language;

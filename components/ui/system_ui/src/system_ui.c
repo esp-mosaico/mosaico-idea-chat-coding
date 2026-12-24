@@ -22,6 +22,8 @@
 #include "freertos/task.h"
 #include "home_screen.h"
 #include "vibration_feedback.h"
+#include "voice_key.h"
+#include "voice_panel.h"
 
 static const char *SYSTEM_UI_DISPLAY_OWNER_NAME = "system_ui";
 #define SYSTEM_UI_EVENT_TASK_STACK 6144
@@ -38,6 +40,9 @@ typedef enum {
     SYSTEM_UI_WORK_EVENT_LAUNCHER_REMOVE,
     SYSTEM_UI_WORK_EVENT_NETWORK_STATUS,
     SYSTEM_UI_WORK_EVENT_NEXT_THEME,
+    SYSTEM_UI_WORK_EVENT_VOICE_KEY,
+    SYSTEM_UI_WORK_EVENT_VOICE_OPEN,
+    SYSTEM_UI_WORK_EVENT_VOICE_ATTACH,
 } system_ui_work_event_type_t;
 
 typedef struct {
@@ -65,6 +70,7 @@ typedef struct {
     union {
         system_ui_network_snapshot_t network_status;
         system_ui_launcher_remove_request_t launcher_remove;
+        uint32_t voice_generation;
     };
 } system_ui_work_event_t;
 
@@ -89,6 +95,7 @@ typedef struct {
     QueueHandle_t event_queue;
     _Atomic(TaskHandle_t) event_task;
     display_service_session_handle_t display_session;
+    system_ui_voice_key_handle_t voice_key;
     _Atomic(uint32_t) generation;
     atomic_bool started;
     atomic_bool event_task_stop;
@@ -127,6 +134,35 @@ static esp_err_t post_work_event(const system_ui_work_event_t *event, TickType_t
     }
     atomic_fetch_sub(&s_runtime.event_senders, 1);
     return err;
+}
+
+static void on_voice_open_request(void *ctx)
+{
+    (void)ctx;
+    const system_ui_work_event_t event = {
+        .type = SYSTEM_UI_WORK_EVENT_VOICE_OPEN,
+        .generation = s_runtime.generation,
+    };
+    (void)post_work_event(&event, 0);
+}
+
+static void on_voice_key_click(void *ctx)
+{
+    (void)ctx;
+    const system_ui_work_event_t event = {
+        .type = SYSTEM_UI_WORK_EVENT_VOICE_KEY,
+        .generation = s_runtime.generation,
+    };
+    // ESP timer context: never take the display lock or call the service.
+    if (post_work_event(&event, 0) != ESP_OK) {
+        ESP_LOGW(SYSTEM_UI_TAG, "AI key queue full");
+    }
+}
+
+static void on_voice_visibility_change(void *ctx)
+{
+    (void)ctx;
+    system_ui_home_sync_visibility_locked(&s_runtime.home);
 }
 
 static void on_next_theme_gesture(void *ctx)
@@ -309,6 +345,23 @@ static void event_task(void *arg)
         case SYSTEM_UI_WORK_EVENT_NEXT_THEME:
             handle_next_theme(event.generation);
             break;
+        case SYSTEM_UI_WORK_EVENT_VOICE_OPEN:
+        case SYSTEM_UI_WORK_EVENT_VOICE_ATTACH:
+        case SYSTEM_UI_WORK_EVENT_VOICE_KEY:
+            if (system_ui_lock() == ESP_OK) {
+                if (s_runtime.started && event.generation == s_runtime.generation) {
+                    esp_err_t err = event.type == SYSTEM_UI_WORK_EVENT_VOICE_ATTACH ?
+                                    system_ui_voice_attach_locked(&s_runtime.home.voice, event.voice_generation) :
+                                    system_ui_voice_show_locked(&s_runtime.home.voice, event.type == SYSTEM_UI_WORK_EVENT_VOICE_KEY);
+                    if (err == ESP_OK) {
+                        system_ui_click_feedback();
+                    } else {
+                        ESP_LOGW(SYSTEM_UI_TAG, "Voice panel unavailable: %s", esp_err_to_name(err));
+                    }
+                }
+                system_ui_unlock();
+            }
+            break;
         case SYSTEM_UI_WORK_EVENT_STOP:
         default:
             break;
@@ -354,6 +407,7 @@ static void state_observer_cb(display_service_state_event_t event, void *user_ct
         s_runtime.home_reload_pending = false;
         reload_home = true;
     } else {
+        system_ui_voice_scene_changed_locked(&s_runtime.home.voice, event == DISPLAY_SERVICE_STATE_EVENT_EXCLUSIVE_RAW_ENTERED);
         system_ui_home_sync_visibility_locked(&s_runtime.home);
     }
     system_ui_unlock();
@@ -383,8 +437,17 @@ static void delete_ui_locked(void)
     s_runtime.started = false;
     atomic_store(&s_runtime.scene_state, SYSTEM_UI_SCENE_UNPROBED);
     s_runtime.home.active = false;
+    s_runtime.home.voice.active = false;
     s_runtime.home_reload_pending = false;
+    display_service_set_touch_filter_locked(NULL, NULL);
+    s_runtime.home.voice.swipe = (system_ui_voice_swipe_t) {
+        0
+    };
     display_service_set_default_screen_locked(NULL);
+    system_ui_voice_delete_locked(&s_runtime.home.voice);
+    s_runtime.home.voice.ops = (system_ui_voice_config_t) {
+        0
+    };
     system_ui_home_delete_locked(&s_runtime.home);
     system_ui_home_theme_release(&s_runtime.home.theme);
     s_runtime.home.hooks = (system_ui_home_hooks_t) {
@@ -483,6 +546,10 @@ esp_err_t system_ui_start(const system_ui_config_t *config)
     if (s_runtime.event_task != NULL || s_runtime.display_session != NULL || atomic_load(&s_runtime.event_senders) != 0) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (config && ((config->language != SYSTEM_UI_LANGUAGE_EN && config->language != SYSTEM_UI_LANGUAGE_ZH_CN) ||
+                   (config->voice.open && (!config->voice.end || !config->voice.read)))) {
+        return ESP_ERR_INVALID_ARG;
+    }
 
     system_ui_home_theme_t theme = {0};
     s_runtime.generation++;
@@ -554,6 +621,21 @@ esp_err_t system_ui_start(const system_ui_config_t *config)
     };
     s_runtime.request_theme = scenes && config ? config->request_theme : NULL;
     s_runtime.theme_ctx = config ? config->theme_ctx : NULL;
+    const system_ui_voice_env_t voice_env = {
+        .fonts = &s_runtime.fonts,
+        .theme = &s_runtime.home.theme,
+        .network = &s_runtime.home.network,
+        .language = &s_runtime.home.language,
+        .width = width,
+        .height = height,
+        .on_visibility_change = on_voice_visibility_change,
+        .on_open_request = on_voice_open_request,
+        .host_ctx = &s_runtime,
+    };
+    system_ui_voice_init(&s_runtime.home.voice, config ? &config->voice : NULL, &voice_env);
+    if (s_runtime.home.voice.ops.open) {
+        display_service_set_touch_filter_locked(system_ui_voice_filter_touch, &s_runtime.home.voice);
+    }
 
     system_ui_fonts_init_locked(&s_runtime.fonts, width, height,
                                 config && config->font_path ? config->font_path : SYSTEM_UI_DEFAULT_FONT_PATH,
@@ -563,12 +645,19 @@ esp_err_t system_ui_start(const system_ui_config_t *config)
         display_service_set_default_screen_locked(s_runtime.home.screen);
     }
     s_runtime.home.active = (ret == ESP_OK);
+    s_runtime.home.voice.active = (ret == ESP_OK);
     s_runtime.started = (ret == ESP_OK);
     if (s_runtime.started) {
         system_ui_home_sync_visibility_locked(&s_runtime.home);
     }
     system_ui_unlock();
     ESP_GOTO_ON_ERROR(ret, fail, SYSTEM_UI_TAG, "create UI failed");
+    if (s_runtime.home.voice.ops.open) {
+        esp_err_t err = system_ui_voice_key_init(&s_runtime.voice_key, on_voice_key_click, NULL);
+        if (err != ESP_OK) {
+            ESP_LOGW(SYSTEM_UI_TAG, "AI key unavailable: %s", esp_err_to_name(err));
+        }
+    }
     return ESP_OK;
 
 fail:
@@ -577,8 +666,9 @@ fail:
     return ret;
 }
 
-static esp_err_t system_ui_teardown(void)
+static esp_err_t system_ui_teardown(uint32_t timeout_ms)
 {
+    ESP_RETURN_ON_ERROR(system_ui_voice_key_deinit(&s_runtime.voice_key, timeout_ms), SYSTEM_UI_TAG, "release AI key");
     s_runtime.generation++;
     if (s_runtime.event_queue) {
         vQueueDelete(s_runtime.event_queue);
@@ -624,7 +714,7 @@ esp_err_t system_ui_quiesce(uint32_t timeout_ms)
         }
         vTaskDelay(pdMS_TO_TICKS(1) ? pdMS_TO_TICKS(1) : 1);
     }
-    return system_ui_teardown();
+    return system_ui_teardown(timeout_ms);
 }
 
 void system_ui_stop(void)
@@ -870,6 +960,35 @@ esp_err_t system_ui_update_network(const system_ui_network_state_t *state)
     strlcpy(network->ap_ip, state->ap_ip ? state->ap_ip : "", sizeof(network->ap_ip));
     strlcpy(network->ap_password, state->ap_password ? state->ap_password : "", sizeof(network->ap_password));
     return post_work_event(&event, pdMS_TO_TICKS(100));
+}
+
+esp_err_t system_ui_present_voice(uint32_t generation)
+{
+    if (!generation) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_runtime.started || !s_runtime.home.voice.ops.read || s_runtime.event_task_stop) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const system_ui_work_event_t event = {
+        .type = SYSTEM_UI_WORK_EVENT_VOICE_ATTACH,
+        .generation = s_runtime.generation,
+        .voice_generation = generation,
+    };
+    return post_work_event(&event, 0);
+}
+
+esp_err_t system_ui_dismiss_voice(uint32_t generation)
+{
+    if (!generation) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = system_ui_lock();
+    if (err == ESP_OK) {
+        system_ui_voice_dismiss_locked(&s_runtime.home.voice, generation);
+        system_ui_unlock();
+    }
+    return err;
 }
 
 esp_err_t system_ui_lock(void)

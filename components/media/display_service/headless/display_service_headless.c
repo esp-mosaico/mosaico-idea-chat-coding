@@ -58,6 +58,9 @@ typedef struct {
     lv_obj_t *raw_input_blocker;
     struct display_service_session_t *exclusive;
     struct display_service_session_t sessions[DISPLAY_SERVICE_MAX_SESSIONS];
+    display_service_touch_filter_t touch_filter;
+    void *touch_filter_ctx;
+    bool modal_touch;
     display_service_touch_snapshot_t touch_snapshot;
     display_service_input_t input;
     display_service_touch_observer_t touch_observers[DISPLAY_SERVICE_MAX_TOUCH_OBSERVERS];
@@ -134,6 +137,25 @@ static void display_service_cancel_pointer_indevs_locked(void)
     }
 }
 
+void display_service_set_touch_filter_locked(display_service_touch_filter_t filter, void *user_ctx)
+{
+    s_display.touch_filter = filter;
+    s_display.touch_filter_ctx = user_ctx;
+}
+
+void display_service_set_modal_touch_locked(bool modal)
+{
+    if (s_display.modal_touch == modal) {
+        return;
+    }
+    s_display.modal_touch = modal;
+    memset(&s_display.touch_snapshot, 0, sizeof(s_display.touch_snapshot));
+    /* A key can change the panel with fingers still resting on the screen. */
+    if (display_service_input_on_exclusive_exit(&s_display.input)) {
+        display_service_cancel_pointer_indevs_locked();
+    }
+}
+
 static void display_service_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
@@ -147,16 +169,28 @@ static void display_service_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *da
     } else {
         int32_t display_width = s_display.display != NULL ? lv_display_get_horizontal_resolution(s_display.display) : 0;
         int32_t display_height = s_display.display != NULL ? lv_display_get_vertical_resolution(s_display.display) : 0;
-        bool exit_enabled = session != NULL && session->exit_request_cb != NULL;
+        bool filter_captured = s_display.touch_filter != NULL &&
+                               s_display.touch_filter(&raw_snapshot, s_display.touch_filter_ctx);
+        bool exit_enabled = !filter_captured && !s_display.modal_touch &&
+                            session != NULL && session->exit_request_cb != NULL;
         display_service_input_process(&s_display.input, exit_enabled, display_width, display_height,
                                       &raw_snapshot, &result);
-    }
-    if (result.request_exit) {
-        /* Cancel any pressed app widget before LVGL sees the synthetic release frame. */
-        display_service_cancel_pointer_indevs_locked();
+        if (result.request_exit) {
+            /* Cancel any pressed app widget before LVGL sees the synthetic release frame. */
+            display_service_cancel_pointer_indevs_locked();
+        }
+        if (filter_captured) {
+            result.suppress_touch = true;
+            memset(&result.snapshot, 0, sizeof(result.snapshot));
+        }
     }
 
-    s_display.touch_snapshot = result.snapshot;
+    if (s_display.modal_touch) {
+        // The modal still receives LVGL input. RAW readers and the exit gesture see a release.
+        memset(&s_display.touch_snapshot, 0, sizeof(s_display.touch_snapshot));
+    } else {
+        s_display.touch_snapshot = result.snapshot;
+    }
     for (size_t i = 0; i < DISPLAY_SERVICE_MAX_TOUCH_OBSERVERS; i++) {
         if (s_display.touch_observers[i].cb) {
             s_display.touch_observers[i].cb(&s_display.touch_snapshot, s_display.touch_observers[i].user_ctx);
@@ -533,6 +567,11 @@ esp_err_t display_service_session_get_touch_snapshot(display_service_session_han
     }
     display_service_unlock();
     return err;
+}
+
+bool display_service_has_exclusive_raw_session_locked(void)
+{
+    return display_service_raw_active();
 }
 
 bool display_service_has_exclusive_session(void)

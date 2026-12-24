@@ -5,6 +5,7 @@ idf_component_register(
          "../../../src/launcher.c"
          "../../../src/launcher_icon.c"
          "../../../src/launcher_menu.c"
+         "../../../src/voice_panel.c"
          "../../../src/scene/home_activity.c"
          "../../../src/scene/home_scene.c"
          "../../../src/home_network.c"
@@ -28,6 +29,8 @@ set(wrapped_symbols
     esp_err_to_name
     heap_caps_malloc
     display_service_set_default_screen_locked
+    display_service_set_modal_touch_locked
+    display_service_has_exclusive_raw_session_locked
     display_service_has_exclusive_session
     app_registry_foreach
 )

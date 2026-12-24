@@ -86,6 +86,75 @@ typedef claw_theme_info_t system_ui_theme_info_t;
 typedef esp_err_t (*system_ui_theme_request_cb_t)(const char *id, void *ctx);
 
 /**
+ * @brief Phase of a voice conversation displayed in the system panel
+ */
+typedef enum {
+    SYSTEM_UI_VOICE_CONNECTING,     /*!< Opening the connection */
+    SYSTEM_UI_VOICE_PAIRING,        /*!< Waiting for device activation */
+    SYSTEM_UI_VOICE_LISTENING,      /*!< Ready for speech */
+    SYSTEM_UI_VOICE_WAITING,        /*!< Waiting for a reply */
+    SYSTEM_UI_VOICE_TOOL,           /*!< Running a device tool */
+    SYSTEM_UI_VOICE_SPEAKING,       /*!< Playing the reply */
+    SYSTEM_UI_VOICE_STOPPING,       /*!< Releasing the audio channel */
+    SYSTEM_UI_VOICE_ENDED,          /*!< Conversation finished */
+    SYSTEM_UI_VOICE_BOUND,          /*!< Bound successfully, waiting for an explicit start */
+    SYSTEM_UI_VOICE_BINDING_FAILED, /*!< Binding can be retried */
+    SYSTEM_UI_VOICE_FAILED,         /*!< Conversation failed */
+} system_ui_voice_phase_t;
+
+#define SYSTEM_UI_VOICE_TURNS 20
+
+/** @brief Progress of a device tool or detached Agent task */
+typedef enum {
+    SYSTEM_UI_WORK_NONE,
+    SYSTEM_UI_WORK_RUNNING,
+    SYSTEM_UI_WORK_BACKGROUND,
+    SYSTEM_UI_WORK_CANCELLING,
+    SYSTEM_UI_WORK_DONE,
+    SYSTEM_UI_WORK_CANCELLED,
+    SYSTEM_UI_WORK_TIMEOUT,
+    SYSTEM_UI_WORK_UNKNOWN,
+    SYSTEM_UI_WORK_FAILED,
+} system_ui_voice_work_t;
+
+/** @brief Panel-owned cursor, status and one changed voice turn */
+typedef struct {
+    system_ui_voice_phase_t phase; /*!< Current phase */
+    esp_err_t error;               /*!< Failure reason, or ESP_OK */
+    bool subtitles_unavailable;    /*!< Audio can proceed without subtitles */
+    uint32_t revision;             /*!< Input cursor, initially zero. Updated on success */
+    uint32_t first;                /*!< Oldest retained turn, or zero */
+    uint32_t turn;                 /*!< Changed turn, or zero if up to date */
+    bool more;                     /*!< Another change is ready */
+    char activation_code[32];      /*!< Current device binding code, if issued */
+    char activation_url[384];      /*!< Console address for manual entry and QR encoding */
+    char activation_hint[256];     /*!< Console URL or service-provided pairing instructions */
+    char tool[64];                 /*!< Tool name without arguments */
+    system_ui_voice_work_t tool_phase;
+    uint32_t background_task;      /*!< Latest background voice task, or zero */
+    system_ui_voice_work_t task_phase;
+    bool task_undelivered;         /*!< Execution ended but the output could not be delivered */
+    char user[768];                /*!< Recognized speech, UTF-8 */
+    char reply[2048];              /*!< Spoken reply, UTF-8 */
+    char result[4096];             /*!< Final task output, separate from speech */
+} system_ui_voice_snapshot_t;
+
+/**
+ * @brief Optional service controls for the system voice panel
+ *
+ * @note All callbacks run under the display lock. Never wait or call LVGL.
+ *       Return ESP_ERR_NOT_FINISHED to retry. Read and end must reject a replaced
+ *       generation with ESP_ERR_INVALID_STATE. Keep user_ctx alive until UI quiescence.
+ */
+typedef struct {
+    esp_err_t (*open)(void *ctx, uint32_t *generation, bool *owned); /*!< Start or join, returning a nonzero generation and whether it was started here */
+    esp_err_t (*read)(void *ctx, uint32_t generation, system_ui_voice_snapshot_t *inout); /*!< Advance by at most one turn revision */
+    esp_err_t (*end)(void *ctx, uint32_t generation); /*!< Request shutdown of only the displayed conversation */
+    void *user_ctx;                                    /*!< Borrowed provider context */
+    esp_err_t (*peek)(void *ctx, system_ui_voice_phase_t *phase); /*!< Optional Home status without opening a session. Report ENDED when idle. */
+} system_ui_voice_config_t;
+
+/**
  * @brief Language of built-in UI labels
  */
 typedef enum {
@@ -108,6 +177,7 @@ typedef struct {
     esp_err_t home_theme_read_error;                /*!< Startup settings error to retain until the next successful apply */
     system_ui_theme_request_cb_t request_theme;     /*!< Optional asynchronous theme selection callback */
     void *theme_ctx;                                /*!< Context passed to request_theme */
+    system_ui_voice_config_t voice;                 /*!< Optional system voice panel and AI key */
     system_ui_language_t language;                  /*!< Initial display language (defaults to English) */
 } system_ui_config_t;
 

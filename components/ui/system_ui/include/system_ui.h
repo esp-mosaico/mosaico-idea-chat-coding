@@ -280,6 +280,27 @@ esp_err_t system_ui_set_callbacks(const system_ui_callbacks_t *callbacks, void *
 esp_err_t system_ui_update_network(const system_ui_network_state_t *state);
 
 /**
+ * @brief Queue an overlay for an already admitted voice session, without starting or ending one
+ *
+ * @param[in] generation  Nonzero, monotonically increasing voice session number
+ * @return ESP_OK if queued, ESP_ERR_INVALID_ARG for zero, ESP_ERR_INVALID_STATE if unavailable,
+ *         or ESP_ERR_TIMEOUT if the queue is full. The caller must exclude UI teardown.
+ */
+esp_err_t system_ui_present_voice(uint32_t generation);
+
+/**
+ * @brief Dismiss the matching voice overlay so its newly opened App receives touch
+ *
+ * @note The caller excludes UI teardown. The voice conversation can finish delivering the launch receipt.
+ * @param[in] generation  Nonzero conversation number that admitted the App
+ * @return
+ *       - ESP_OK               Overlay dismissed or no matching overlay is open
+ *       - ESP_ERR_INVALID_ARG  Generation is zero
+ *       - Others               Error from display_service_lock()
+ */
+esp_err_t system_ui_dismiss_voice(uint32_t generation);
+
+/**
  * @brief Trigger a short haptic click feedback pulse if supported by the board
  */
 void system_ui_click_feedback(void);
