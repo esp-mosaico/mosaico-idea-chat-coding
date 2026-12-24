@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "edu_knob",
+  "display_name": "智能旋钮",
+  "entry": "scripts/main.lua",
+  "visible": false,
+  "allow_voice": false,
+  "order": 17
+}

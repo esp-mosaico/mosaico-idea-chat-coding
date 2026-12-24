@@ -122,3 +122,30 @@ elseif next_err.code ~= "timeout" then
 end
 assert(watcher:close())
 ```
+
+## Education subboards
+
+Use `local Lab = require("mosaico_lab")` for the education App UI and slot lifecycle. It loads `mosaico_christmas` and exposes the shared artwork as `Lab.art` and the palette as `Lab.colors`.
+
+A valid supported slot has an `education_app` string in its snapshot, derived from the EEPROM type and, for lighting boards, the board ID. Right-slot touch expansion and unrecognized lighting variants have no match. Ownership is separate from matching. Check `owner == "free"` before opening.
+
+`mosaico_modules.open_education(slot, app_id, generation)` opens the corresponding BSP driver and returns a device or `nil, {code, message}`. Pass all three values from one snapshot. Do not call `claim` first. The driver takes the lease itself and the binding checks the new generation. `device:connected()` becomes false when the slot changes. `device:close()` releases hardware and the lease. It is safe to close a released device again. Use a local `<close>` variable for early returns.
+
+`device:read([operation, ...])` returns the fields below. `device:write(operation, ...)` returns true. Both return a structured error on failure, including `detached` when the slot has changed. Channels are zero-based and numeric flags use 0 or 1. A pixel frame is a one-based array of packed RGB integers except on the 16×16 grayscale matrix.
+
+| EEPROM type | App | Read | Write operations |
+| --- | --- | --- | --- |
+| 0x20 | `edu_keypad` | `mask, down` | `layout` 3 or 4, `pixels` 16 colors on left 4×4 only |
+| 0x21 | `edu_knob` | `position, pressed` | `zero`, `ring` 6 or 8, `pixels` matching that count |
+| 0x22 ID 1 | `edu_light_1` | `mv` | `pixels` 16 colors, `strip` color for 16 LEDs, `pwm` channel 0–2 and duty 0–255 |
+| 0x22 ID 2 | `edu_light_2` | `mv` | `pixels` 256 levels 0–255, `strip` color for 512 LEDs, same `pwm` |
+| 0x23 | `edu_power` | `mv, level, slope, chemistry, state` | `chemistry` 0 auto, 1 Li-ion, 2 alkaline AA pair |
+| 0x24 | `edu_touch` | `mask, active, x, y, body, span, d1, d2` | `body_sampling` 1 to start and capture a baseline, 0 to stop (default), `calibrate`, `pixels` 8 colors |
+| 0x25 | `edu_motion` | No telemetry | `motor` channel and signed speed in permille, `brake` channel, `stop` both motors, `servo` channel and degrees 0–180 or −1 to release |
+| 0x26 | `edu_ir_env` | `address, command` on NEC frames or `pulses` after learning. `read("sensors")` also returns `temperature, humidity, light, lux` | `learn`, `cancel`, `replay`, `send` with two NEC bytes, `loopback` |
+| 0x27 | `edu_drive` | `mv, energy, charge, count, rpm, drive, speed` | `mode` 0 harvest or 1 drive, `drive` signed permille, `brake`, `zero` encoder |
+| 0x28 | `edu_nfc` | `uid` when present or `hit` in emulation. `read("read")` returns `data` for pages 4–7 | `reader`, `emulate` |
+
+For `edu_touch`, `x` reports the touchpad column and `y` reports the row, both from 0 to 1000. With the board in the left slot, swiping right decreases `y` and swiping down increases `x`.
+
+Only use disposable test tags for the NFC write demonstration. After the user confirms, `read("write", uid)` polls again, checks the UID and zero SAK, overwrites page 4 with `EDU2` and returns pages 4–7 for verification. The App cancels the pending confirmation on timeout, removal, UID change or mode change. It never queues writes for future tags.

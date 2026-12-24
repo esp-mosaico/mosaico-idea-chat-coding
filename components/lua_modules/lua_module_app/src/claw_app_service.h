@@ -29,10 +29,25 @@ typedef struct claw_app_service_t *claw_app_service_handle_t;
 #define CLAW_APP_ERR_ENTRY_UNREADABLE ((esp_err_t)0x7e02)
 
 /**
+ * @brief Callback invoked when a built-in foreground hub or child App exits unexpectedly or finishes
+ *
+ * @param[in] job          Exact runtime job ID that finished
+ * @param[in] hub          True if the exiting job is the configured hub App
+ * @param[in] status       Terminal Lua job status (never CLAW_LUA_JOB_STOPPED)
+ * @param[in] result_json  Optional JSON value returned by the job, borrowed for the callback
+ * @param[in] ctx          User context from claw_app_service_config_t::exit_ctx
+ */
+typedef void (*claw_app_flow_exit_cb_t)(const char *job, bool hub, claw_lua_job_status_t status,
+                                        const char *result_json, void *ctx);
+
+/**
  * @brief App service configuration
  */
 typedef struct {
     claw_lua_runtime_handle_t runtime; /*!< Borrowed Lua runtime used to execute App jobs; required */
+    const char *hub_id;                /*!< Optional read-only foreground hub App ID for handoff flows */
+    claw_app_flow_exit_cb_t on_exit;   /*!< Optional completion callback for hub and handed-off child jobs */
+    void *exit_ctx;                    /*!< Borrowed user context passed to on_exit */
 } claw_app_service_config_t;
 
 /**
@@ -115,6 +130,27 @@ typedef enum {
 esp_err_t claw_app_service_start(claw_app_service_handle_t handle, const char *app_id, const char *args_json,
                                  claw_app_start_mode_t mode, const claw_execution_context_t *context,
                                  claw_lua_job_id_t out_id);
+
+/**
+ * @brief Start the next read-only foreground App in an active hub handoff flow
+ *
+ * @param[in]  handle        App service handle
+ * @param[in]  previous_job  Exact job ID of the exiting flow predecessor
+ * @param[in]  app_id        Valid read-only foreground App identifier
+ * @param[in]  args_json     Optional JSON argument override; NULL uses manifest default args
+ * @param[out] out_id        Newly submitted Lua job identifier
+ *
+ * @return
+ *       - ESP_OK                 On success
+ *       - ESP_ERR_INVALID_ARG    Invalid handle, previous_job, app_id, or out_id
+ *       - ESP_ERR_INVALID_STATE  previous_job is not the active flow, or target is writable/background
+ *       - ESP_ERR_NOT_FOUND      app_id is not registered
+ *       - ESP_ERR_TIMEOUT        Timed out acquiring the service lock
+ *       - ESP_ERR_NO_MEM         Out of memory
+ *       - CLAW_LUA_ERR_BUSY      Foreground display slot is still occupied
+ */
+esp_err_t claw_app_service_start_next(claw_app_service_handle_t handle, const char *previous_job, const char *app_id,
+                                      const char *args_json, claw_lua_job_id_t out_id);
 
 /**
  * @brief Stop a running App instance owned by the given execution context

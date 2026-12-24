@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "edu_hub",
+  "display_name": "子板实验室",
+  "icon": "assets/icon.jpg",
+  "entry": "scripts/main.lua",
+  "visible": true,
+  "allow_voice": true,
+  "order": 15
+}

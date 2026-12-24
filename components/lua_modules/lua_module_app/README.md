@@ -49,6 +49,8 @@ return require("app").start("hello_app")
 ```
 App publication (`app.publish`) updates the registry only and does not launch the App.
 
+Hosts that configure `claw_app_service_config_t::hub_id` and `on_exit` enable built-in foreground hub handoff flows. Only read-only foreground launches from the desktop Launcher or an explicit voice start enter the flow, and `claw_app_service_start_next()` transitions strictly to another read-only foreground App while the previous flow job matches.
+
 ## MCP App development
 
 Read the repository guide and package spec linked by `device.describe` on the client.

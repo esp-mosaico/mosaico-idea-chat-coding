@@ -4,6 +4,7 @@
  */
 
 #include "lua_module_mosaico_modules.h"
+#include "mosaico_edu.h"
 
 #include <limits.h>
 #include <stdatomic.h>
@@ -34,17 +35,6 @@
 #define SLOT_MASK(slot)      (1U << (unsigned)(slot))
 #define INITIAL_CHANGES      (MOSAICO_MODULE_CHANGE_PRESENCE | MOSAICO_MODULE_CHANGE_DESCRIPTOR | \
                               MOSAICO_MODULE_CHANGE_OWNER | MOSAICO_MODULE_CHANGE_ERROR)
-
-/* Education kit board type IDs compatible with older mosaico_module_mgr headers. */
-#define MOSAICO_BOARD_TYPE_ID_KEY_ARRAY     0x20U
-#define MOSAICO_BOARD_TYPE_ID_ROTARY_KNOB   0x21U
-#define MOSAICO_BOARD_TYPE_ID_LIGHTING_CTRL 0x22U
-#define MOSAICO_BOARD_TYPE_ID_SIDE_POWER    0x23U
-#define MOSAICO_BOARD_TYPE_ID_TOUCH_EXP     0x24U
-#define MOSAICO_BOARD_TYPE_ID_MOTION_CTRL   0x25U
-#define MOSAICO_BOARD_TYPE_ID_IR_ENV        0x26U
-#define MOSAICO_BOARD_TYPE_ID_DRIVE_GEN     0x27U
-#define MOSAICO_BOARD_TYPE_ID_DUAL_NFC      0x28U
 
 #define SUBBOARD_RIGHT_PIN13_GPIO 59
 #define SUBBOARD_RIGHT_PIN15_GPIO 58
@@ -78,15 +68,15 @@ static const board_type_entry_t s_board_types[] = {
     {MOSAICO_BOARD_TYPE_THERMAL,          "thermal"},
     {MOSAICO_BOARD_TYPE_RELAY,            "relay"},
     {MOSAICO_BOARD_TYPE_INTERACT,         "interaction"},
-    {MOSAICO_BOARD_TYPE_ID_KEY_ARRAY,     "key_array"},
-    {MOSAICO_BOARD_TYPE_ID_ROTARY_KNOB,   "rotary_knob"},
-    {MOSAICO_BOARD_TYPE_ID_LIGHTING_CTRL, "lighting_ctrl"},
-    {MOSAICO_BOARD_TYPE_ID_SIDE_POWER,    "side_power"},
-    {MOSAICO_BOARD_TYPE_ID_TOUCH_EXP,     "touch_exp"},
-    {MOSAICO_BOARD_TYPE_ID_MOTION_CTRL,   "motion_ctrl"},
-    {MOSAICO_BOARD_TYPE_ID_IR_ENV,        "ir_env"},
-    {MOSAICO_BOARD_TYPE_ID_DRIVE_GEN,     "drive_gen"},
-    {MOSAICO_BOARD_TYPE_ID_DUAL_NFC,      "dual_nfc"},
+    {MOSAICO_BOARD_TYPE_KEY_ARRAY,        "key_array"},
+    {MOSAICO_BOARD_TYPE_ROTARY_KNOB,      "rotary_knob"},
+    {MOSAICO_BOARD_TYPE_LIGHTING_CTRL,    "lighting_ctrl"},
+    {MOSAICO_BOARD_TYPE_SIDE_POWER,       "side_power"},
+    {MOSAICO_BOARD_TYPE_TOUCH_EXP,        "touch_exp"},
+    {MOSAICO_BOARD_TYPE_MOTION_CTRL,      "motion_ctrl"},
+    {MOSAICO_BOARD_TYPE_IR_ENV,           "ir_env"},
+    {MOSAICO_BOARD_TYPE_DRIVE_GEN,        "drive_gen"},
+    {MOSAICO_BOARD_TYPE_DUAL_NFC,         "dual_nfc"},
 };
 
 /* Canonical left-slot GPIOs keyed by schematic header pin name (H1..H13, H15). */
@@ -429,6 +419,8 @@ static void push_slot_info(lua_State *L, const mosaico_module_mgr_info_t *info)
     }
 
     if (info->descriptor_state == MOSAICO_MODULE_DESCRIPTOR_VALID) {
+        lua_pushstring(L, mosaico_edu_app(info));
+        lua_setfield(L, -2, "education_app");
         push_descriptor(L, &info->eeprom);
         lua_setfield(L, -2, "descriptor");
     }
@@ -1301,6 +1293,7 @@ int luaopen_mosaico_modules(lua_State *L)
         {"watch", lua_modules_watch},
         {"claim", lua_modules_claim},
         {"map_gpio", lua_modules_map_gpio},
+        {"open_education", mosaico_edu_open},
         {NULL, NULL},
     };
     register_watcher_metatable(L);
