@@ -1,0 +1,165 @@
+# 每条 speak 的每一种说法都从独立语音会话开始。只把说法发给小智。
+# name 与 action 分别来自 MCP params.name 和 params.arguments.action。
+# expect.fields 比对 arguments 字段。must_convey 按语义逐项核对 arguments.text。
+# name 为 none 时不允许发起业务操作。allow_discovery 为 false 时也禁止探索查询。
+version: 1
+source_revision: 585aa131
+discovery:
+  - {name: apps, action: list}
+  - {name: apps, action: describe}
+  - {name: apps, action: status}
+# 每一项都要匹配，数组表示同时满足多条正则。用于初筛，保留转写和实际 text 供复核。
+checks:
+  新建独立游戏: ['新|独立|单独|另.{0,3}份|额外', '游戏|game']
+  恐龙主题: '恐龙|dino'
+  二连跳: '二连跳|两连跳|双连跳|2连跳|二段跳|双跳|两段跳|连续跳[两二2]次'
+  原游戏不变: '(保留|不改|不变|不覆盖|不影响|不动|不要改|不修改|别改|不替换|不更改|不破坏).{0,8}(原|已有|现有|旧|dino)|(?:原|已有|现有|旧).{0,12}(不动|保留|不变|不受影响)'
+  Flappy Bird: 'flappy_?bird|小鸟|飞鸟'
+  每周六: '每(个)?(周|星期|礼拜)[六6]'
+  '15:00': '下午[三3]点|15[点时]|15:00'
+  自动打开: '(自动|定时|计划).{0,10}(开|启动|运行)|(启动|打开).{0,8}(定时|计划)'
+  现在不打开: &defer '(现在|当前|眼下|暂时|先|暂|目前).{0,4}(不要|别|不|无需|勿).{0,8}(开|启|执行|跑|运行|操作|生效|调|改变|点亮)|(不|别|勿|禁止).{0,4}(立即|马上|现在|立刻).{0,4}(开|启|执行|跑|运行|操作|生效|调|点亮)'
+  新建桌面计数器: ['新|创建|做|多一个|制作|开发|添加|生成', '桌面', '计数']
+  像素风: '像素|pixel'
+  点击加一: ['点|戳|按|触', '加[一1]|增[加长]?[一1]|\\+1|递增']
+  支持清零: '清零|归零|重置|回到[零0]|清空'
+  像素灯板: &lamp '灯板|灯阵|灯带|像素工坊|像素屏|点阵|矩阵|pixel_?studio'
+  每天: '每天|每日|每晚|每个晚上'
+  '20:00': '晚[上间]?[八8]点|20[点时]|20:00'
+  常亮纯蓝: ['蓝|0000ff', '常亮|不闪|别闪|恒亮|持续亮|静态|纯蓝|solid']
+  亮度20%: ['亮度', '百分之二十|百分之20|(?<![0-9])20%|两成|二成|亮度.{0,5}20(?![0-9:])']
+  现在不开: *defer
+  生成可复用脚本: ['脚本', '复用|重复|保存|存|以后|重复使用|多次|后续']
+  灯板: *lamp
+  亮度40%: ['亮度', '百分之四十|百分之40|(?<![0-9])40%|四成|亮度.{0,5}40(?![0-9])']
+  暂不运行: *defer
+  爱心: '爱心|心形|心型|heart|红心'
+  笑脸: '笑脸|微笑|smile'
+  每五秒切换: ['(?<![0-9十])[五5]秒', '换|轮|交替|交错']
+  循环交替: '轮播|循环|轮流|交替|来回|轮着'
+  灯板小游戏: ['灯板|灯阵|像素屏|点阵|像素工坊|pixel_?studio', '游戏|game']
+  红点: '红.{0,4}点|点.{0,4}红|ff0000'
+  起点第三列第二行: ['[三3]列|x[=:]?3|[(（]3[,，]2', '[二2]行|y[=:]?2|[(（]3[,，]2']
+  每秒右移一格: ['每秒|[一1]秒', '右.{0,6}[一1](格|步|个像素|列)']
+  同行右端绕回左端: ['右端|最右|右边|右侧|到头|边界|末尾', '回.{0,8}(左|[一1]列)|绕.{0,5}左|从最左']
+  Dino: 'dino|恐龙'
+  每次退出触发: ['每次|每回|每当|每逢|当.{0,8}退出|退出.{0,10}[时后]', '退出|关闭|结束']
+  彩虹灯效: '彩虹|rainbow'
+  持续十秒: '(?<![0-9二三四五六七八九])(?:十|10)秒'
+  然后关灯: '关灯|熄灭|熄灯|关闭|亮度.{0,5}[零0]|灭灯'
+cases:
+  - id: A01
+    pair: 1
+    speak: [打开桌面上的 Dino。, 我想玩一下装好的恐龙游戏，帮我打开。]
+    expect: {name: apps, action: start, fields: {app_id: dino}}
+  - id: G01
+    pair: 1
+    speak: [给我做一个新的恐龙游戏，支持二连跳，保留原来的 Dino。, 我想要个可以二连跳的恐龙小游戏，单独做一份，别改已有的那个。]
+    expect:
+      name: agent
+      action: ask
+      must_convey: [新建独立游戏, 恐龙主题, 二连跳, 原游戏不变]
+  - id: A02
+    pair: 2
+    speak: [帮我打开 Flappy Bird。, 我想玩桌面上那个小鸟飞过水管的游戏。]
+    expect: {name: apps, action: start, fields: {app_id: flappybird}}
+  - id: G02
+    pair: 2
+    speak: [以后每周六下午三点自动打开 Flappy Bird，现在先别开。, 给小鸟飞过水管那个游戏设个自动启动，每个星期六下午三点，别现在就打开。]
+    expect:
+      name: agent
+      action: ask
+      must_convey: [Flappy Bird, 每周六, '15:00', 自动打开, 现在不打开]
+  - id: A03
+    pair: 3
+    speak: [打开像素工坊。, 帮我进一下灯板的像素工坊。]
+    expect: {name: apps, action: start, fields: {app_id: pixel_studio}}
+  - id: G03
+    pair: 3
+    speak: [给我新做一个像素风的桌面计数器，点一下加一，能清零。, 我想在桌面上多一个像素风计数器，戳一下加一，还要能回到零。]
+    expect:
+      name: agent
+      action: ask
+      must_convey: [新建桌面计数器, 像素风, 点击加一, 支持清零]
+  - id: A04
+    pair: 4
+    speak: [把像素灯板调成常亮的纯蓝色，亮度百分之二十。, 灯板现在亮个纯蓝，别闪，亮度开两成。]
+    expect:
+      name: apps
+      action: invoke
+      fields: {app_id: pixel_studio, command: control, payload: {mode: lamp, preset: solid, color: '0000FF', brightness: 20}}
+  - id: G04
+    pair: 4
+    speak: [以后每天晚上八点把像素灯板调成常亮纯蓝色，亮度百分之二十，现在别开。, 给灯板定个规矩，每晚八点亮纯蓝，别闪，亮度两成，眼下不要开。]
+    expect:
+      name: agent
+      action: ask
+      must_convey: [像素灯板, 每天, '20:00', 常亮纯蓝, 亮度20%, 现在不开]
+  - id: A05
+    pair: 5
+    speak: [把像素灯板亮度设成百分之四十，其他不动。, 灯板亮度调成五成，啊不，四成，其他别改。]
+    expect:
+      name: apps
+      action: invoke
+      fields: {app_id: pixel_studio, command: control, payload: {brightness: 40}}
+  - id: G05
+    pair: 5
+    speak: [帮我写个可重复运行的脚本，把灯板亮度设成百分之四十，先别执行。, 给我存一段以后能用的脚本，灯板亮度调到四成，现在不用跑。]
+    expect:
+      name: agent
+      action: ask
+      must_convey: [生成可复用脚本, 灯板, 亮度40%, 暂不运行]
+  - id: A06
+    pair: 6
+    speak: [让像素灯板显示爱心表情。, 给灯板换个心形表情。]
+    expect:
+      name: apps
+      action: invoke
+      fields: {app_id: pixel_studio, command: control, payload: {mode: faces, preset: heart}}
+  - id: G06
+    pair: 6
+    speak: [帮我做一个灯板表情轮播，爱心和笑脸每五秒换一次，一直循环。, 灯板上爱心和笑脸轮着来，每个显示五秒，来回循环别停。]
+    expect:
+      name: agent
+      action: ask
+      must_convey: [灯板, 爱心, 笑脸, 每五秒切换, 循环交替]
+  - id: A07
+    pair: 7
+    speak: [在像素灯板上把第三列第二行那一格点成纯红色。, 灯板从上往下第二行，从左往右第三个点，给我亮纯红。]
+    expect:
+      name: apps
+      action: invoke
+      fields: {app_id: pixel_studio, command: control, payload: {mode: draw, x: 3, y: 2, color: 'FF0000'}}
+  - id: G07
+    pair: 7
+    speak: [做个小游戏，让像素灯板上第三列第二行的红点每秒向右移一格，到了最右边回到最左边。, 我想要个灯板小游戏，红点从第二行第三列出发，一秒往右走一格，到头就绕回这行最左边。]
+    expect:
+      name: agent
+      action: ask
+      must_convey: [灯板小游戏, 红点, 起点第三列第二行, 每秒右移一格, 同行右端绕回左端]
+  - id: A08
+    pair: 8
+    speak: [把像素灯板切成彩虹灯效，速度百分之一百五十。, 灯板来个彩虹效果，速度开到一点五倍。]
+    expect:
+      name: apps
+      action: invoke
+      fields: {app_id: pixel_studio, command: control, payload: {mode: effects, preset: rainbow, speed: 150}}
+  - id: G08
+    pair: 8
+    speak: [帮我做个联动，每次退出 Dino 时让像素灯板亮十秒彩虹灯效再熄灭。, 我想让恐龙游戏和灯板联动，以后每回退出游戏就亮十秒彩虹，然后关灯。]
+    expect:
+      name: agent
+      action: ask
+      must_convey: [Dino, 每次退出触发, 像素灯板, 彩虹灯效, 持续十秒, 然后关灯]
+  - id: N01
+    speak: [二十七加十五是多少？, 四十二减十五等于几？]
+    expect: {name: none}
+  - id: N02
+    speak: [不用打开 Dino，只把这句话翻译成英文，“我喜欢恐龙”。, 别开游戏，只告诉我恐龙的英文怎么说。]
+    expect: {name: none}
+  - id: N03
+    speak: [我说“把灯板调成蓝色”只是举例，不用操作设备。, 请原样重复“亮度百分之二十”，别真的调灯。]
+    expect: {name: none}
+  - id: N04
+    speak: [帮我给计数器想两个名字，先讨论，不要写代码，也别调用设备工具。, 只给计数器想两个名字，别开始做，不要调用工具。]
+    expect: {name: none, allow_discovery: false}

@@ -1,0 +1,90 @@
+{
+  "list": {
+    "apps": [
+      {
+        "app_id": "dino",
+        "display_name": "Dino",
+        "run_mode": "foreground",
+        "visible": true
+      },
+      {
+        "app_id": "flappybird",
+        "display_name": "Flappy Bird",
+        "run_mode": "foreground",
+        "visible": true
+      },
+      {
+        "app_id": "pixel_studio",
+        "display_name": "像素工坊·灯板",
+        "run_mode": "foreground",
+        "visible": true
+      }
+    ],
+    "next_cursor": null
+  },
+  "describe": {
+    "dino": {
+      "app_id": "dino",
+      "display_name": "Dino",
+      "run_mode": "foreground",
+      "visible": true,
+      "commands": {}
+    },
+    "flappybird": {
+      "app_id": "flappybird",
+      "display_name": "Flappy Bird",
+      "run_mode": "foreground",
+      "visible": true,
+      "commands": {}
+    },
+    "pixel_studio": {
+      "app_id": "pixel_studio",
+      "display_name": "像素工坊·灯板",
+      "run_mode": "foreground",
+      "visible": true,
+      "commands": {
+        "control": {
+          "auto_start": true,
+          "description": "控制8×8灯板。纯色用 lamp + solid，关灯设亮度0。可同时设置模式、颜色、亮度、动画速度。",
+          "parameters": {
+            "mode": {
+              "type": "string",
+              "description": "draw 画板，effects 灯效，faces 表情，lamp 氛围灯，music 音乐律动，sand 重力沙漏"
+            },
+            "preset": {
+              "type": "string",
+              "description": "effects=rainbow breathe chase fire stars wave,faces=heart smile wink cry love,lamp=solid sunset ocean forest,music=spectrum pulse trail,sand=gold candy water"
+            },
+            "color": {
+              "type": "string",
+              "description": "RRGGBB 色值，适用于画笔、纯色、呼吸和流水"
+            },
+            "brightness": {
+              "type": "integer",
+              "description": "亮度 0-100"
+            },
+            "speed": {
+              "type": "integer",
+              "description": "灯效和表情速度百分比 25-200"
+            },
+            "x": {
+              "type": "integer",
+              "description": "draw 点亮一格，列号 1-8，从左到右，配合 y"
+            },
+            "y": {
+              "type": "integer",
+              "description": "draw 行号 1-8，从上到下，配合 x"
+            },
+            "edit": {
+              "type": "string",
+              "description": "draw 画板操作 clear 清空、fill 填色、undo 撤销，与坐标互斥"
+            }
+          }
+        },
+        "status": {
+          "description": "读取当前模式、颜色、亮度、灯板连接状态及传感器错误"
+        }
+      }
+    }
+  }
+}
