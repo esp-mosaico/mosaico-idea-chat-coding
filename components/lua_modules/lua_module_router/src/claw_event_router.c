@@ -37,8 +37,8 @@ static bool context_valid(const claw_execution_context_t *ctx)
 
 static bool owned(const router_event_t *packet, const claw_execution_context_t *ctx)
 {
-    return (ctx->source != CLAW_EXECUTION_MODEL && ctx->source != CLAW_EXECUTION_MCP) ||
-           (ctx->source == packet->context.source && ctx->session_id == packet->context.session_id &&
+    return (!packet->reply && ctx->source != CLAW_EXECUTION_MODEL && ctx->source != CLAW_EXECUTION_MCP) ||
+           (ctx->source == packet->context.source && (!packet->reply || ctx->agent_id == packet->context.agent_id) && ctx->session_id == packet->context.session_id &&
             !strcmp(ctx->principal, packet->context.principal));
 }
 
@@ -54,6 +54,8 @@ static void free_packet(router_event_t *packet)
     free((void *)packet->context.chat_id);
     free((void *)packet->context.correlation_id);
     free((void *)packet->context.event_lane);
+    free((void *)packet->responder.path);
+    free((void *)packet->responder.code);
     free(packet->resume);
     free(packet);
 }
@@ -92,10 +94,11 @@ static esp_err_t event_size(const claw_event_t *event, const claw_execution_cont
     return ESP_OK;
 }
 
-esp_err_t router_publish(claw_event_router_handle_t h, const claw_event_t *event, const claw_execution_context_t *ctx,
-                         unsigned hops, bool native_ingress)
+static esp_err_t enqueue(claw_event_router_handle_t h, const claw_event_t *event, const claw_execution_context_t *ctx,
+                         unsigned hops, bool native_ingress, const router_request_t *request)
 {
-    if (!h || !event || !context_valid(ctx)) {
+    const claw_router_responder_t *responder = request ? request->responder : NULL;
+    if (!h || !event || !context_valid(ctx) || (request && !event->event_id[0])) {
         return ESP_ERR_INVALID_ARG;
     }
     if (hops > ROUTER_MAX_HOPS) {
@@ -105,6 +108,20 @@ esp_err_t router_publish(claw_event_router_handle_t h, const claw_event_t *event
     esp_err_t err = event_size(event, ctx, &bytes);
     if (err != ESP_OK) {
         return err;
+    }
+    if (responder) {
+        if (!!responder->code + !!responder->path + responder->command + !!responder->native != 1 ||
+                !responder->timeout_ms || responder->timeout_ms > CLAW_EVENT_ROUTER_MAX_TIMEOUT_MS) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        const char *script = responder->code ? responder->code : responder->path;
+        if (script) {
+            size_t len = strnlen(script, h->config.max_event_bytes);
+            if (!len || len == h->config.max_event_bytes) {
+                return ESP_ERR_INVALID_SIZE;
+            }
+            bytes += len + 1;
+        }
     }
     router_lock(h);
     if (!h->started || h->stopping) {
@@ -131,6 +148,15 @@ esp_err_t router_publish(claw_event_router_handle_t h, const claw_event_t *event
         goto fail;
     }
     packet->bytes = bytes;
+    if (responder) {
+        packet->responder = *responder;
+        packet->responder.path = responder->path ? strdup(responder->path) : NULL;
+        packet->responder.code = responder->code ? strdup(responder->code) : NULL;
+        if ((responder->path && !packet->responder.path) || (responder->code && !packet->responder.code)) {
+            err = ESP_ERR_NO_MEM;
+            goto fail;
+        }
+    }
     err = claw_event_clone(event, &packet->event);
     if (err != ESP_OK) {
         goto fail;
@@ -168,7 +194,7 @@ esp_err_t router_publish(claw_event_router_handle_t h, const claw_event_t *event
     COPY(correlation_id, 95);
     COPY(event_lane, 95);
 #undef COPY
-    int64_t deadline = esp_timer_get_time() + (int64_t)h->config.event_timeout_ms * 1000;
+    int64_t deadline = esp_timer_get_time() + (int64_t)(responder ? responder->timeout_ms : h->config.event_timeout_ms) * 1000;
     if (!packet->context.deadline_us || packet->context.deadline_us > deadline) {
         packet->context.deadline_us = deadline;
     }
@@ -217,6 +243,9 @@ esp_err_t router_publish(claw_event_router_handle_t h, const claw_event_t *event
             }
         }
         if (err == ESP_OK) {
+            err = router_reply_reserve_locked(h, packet, request);
+        }
+        if (err == ESP_OK) {
             if (h->tail) {
                 h->tail->next = packet;
             } else {
@@ -240,6 +269,30 @@ fail:
     xSemaphoreGive(h->wake);
     router_unlock(h);
     return err;
+}
+
+esp_err_t router_publish(claw_event_router_handle_t h, const claw_event_t *event, const claw_execution_context_t *ctx,
+                         unsigned hops, bool native_ingress)
+{
+    return enqueue(h, event, ctx, hops, native_ingress, NULL);
+}
+
+esp_err_t claw_event_router_request(claw_event_router_handle_t h, const claw_event_t *event,
+                                    const claw_execution_context_t *ctx, claw_router_reply_fn callback, void *arg)
+{
+    const router_request_t request = {.callback = callback, .ctx = arg};
+    return enqueue(h, event, ctx, ctx ? ctx->event_hops : 0, false, &request);
+}
+
+esp_err_t claw_event_router_request_bound(claw_event_router_handle_t h, const claw_event_t *event,
+                                          const claw_execution_context_t *ctx, const claw_router_responder_t *responder,
+                                          claw_router_reply_fn callback, void *arg)
+{
+    if (!responder) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const router_request_t request = {.responder = responder, .callback = callback, .ctx = arg};
+    return enqueue(h, event, ctx, ctx ? ctx->event_hops : 0, false, &request);
 }
 
 esp_err_t claw_event_router_publish(claw_event_router_handle_t h, const claw_event_t *event,
@@ -293,6 +346,11 @@ done:
 // Keys come only from the immutable host context, never the event payload.
 static bool same_key(const router_event_t *a, const router_event_t *b)
 {
+    // Independently admitted host calls must not queue a stop/query behind
+    // the job it controls. Native target resource leases still apply.
+    if (a->responder.timeout_ms || b->responder.timeout_ms) {
+        return false;
+    }
     if (a->context.session_id || b->context.session_id) {
         return a->context.session_id && a->context.session_id == b->context.session_id;
     }
@@ -399,6 +457,7 @@ static void retire_packet(claw_event_router_handle_t h, router_event_t *packet)
     strcpy(packet->result.event_id, packet->event.event_id);
     packet->result.handled_at_ms = claw_utils_time_now_ms();
     router_lock(h);
+    router_reply_finish_locked(h, packet);
     h->last = packet->result;
     router_receipt_t *receipt = &h->receipts[h->next_receipt];
     receipt->result = packet->result;
@@ -443,11 +502,12 @@ static void result_worker(void *arg)
             xSemaphoreTake(h->result_wake, portMAX_DELAY);
             continue;
         }
+        callback_router = h;
+        router_reply_notify(h, packet);
         if (h->config.on_result) {
-            callback_router = h;
             h->config.on_result(&packet->event, &packet->result, &packet->context, h->config.user_ctx);
-            callback_router = NULL;
         }
+        callback_router = NULL;
         size_t bytes = packet->bytes;
         router_lock(h);
         h->callback_packet = NULL;
@@ -576,7 +636,7 @@ esp_err_t claw_event_router_create(const claw_event_router_config_t *config, cla
             c->max_rule_snapshots < 2 || c->max_rule_snapshots > 32 || !c->max_snapshot_bytes || c->max_snapshot_bytes > 32 * 1024 * 1024 ||
             !c->max_active_events || c->max_active_events > 16 || !c->max_event_bytes || c->max_event_bytes > 16 * 1024 * 1024 ||
             !c->event_queue_len || c->event_queue_len > 64 || !c->script_timeout_ms || c->script_timeout_ms > 30000 ||
-            !c->event_timeout_ms || c->event_timeout_ms > 120000 || c->task_stack_bytes < 8192 || c->task_stack_bytes > 64 * 1024) {
+            !c->event_timeout_ms || c->event_timeout_ms > CLAW_EVENT_ROUTER_MAX_TIMEOUT_MS || c->task_stack_bytes < 8192 || c->task_stack_bytes > 64 * 1024) {
         free(h);
         return ESP_ERR_INVALID_ARG;
     }
@@ -713,6 +773,7 @@ esp_err_t claw_event_router_delete(claw_event_router_handle_t h)
     }
     xSemaphoreGive(h->edits);
     router_rules_release(h->rules);
+    router_replies_free(h);
     vSemaphoreDelete(h->mutex);
     vSemaphoreDelete(h->edits);
     vSemaphoreDelete(h->lifecycle);
@@ -793,6 +854,7 @@ esp_err_t claw_event_router_get_stats(claw_event_router_handle_t h, claw_event_r
     *out = (claw_event_router_stats_t) {
         .queued = h->queued, .parked = h->parked, .admitted_count = h->admitted_count,
         .admitted_bytes = h->admitted_bytes, .snapshots = h->snapshot_count,
+        .reply_count = h->reply_count, .reply_bytes = h->reply_bytes,
         .snapshot_bytes = h->snapshot_bytes, .revision = h->revision
     };
     for (size_t i = 0; i < h->config.max_active_events; i++) {

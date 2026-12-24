@@ -279,6 +279,11 @@ TEST_CASE("app commands are bounded per instance and settle when it ends", "[app
     claw_app_command_id_t command;
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start(s_fixture.apps, APP_TEST_UI_APP, "{\"hold\":true}", CLAW_APP_START_STRICT, &s_launch,
                                                      ui));
+    bool active = false;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_has_active(s_fixture.runtime, &s_launch, APP_TEST_UI_APP, NULL, &active));
+    TEST_ASSERT_TRUE(active);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_has_active(s_fixture.runtime, &other, NULL, NULL, &active));
+    TEST_ASSERT_FALSE(active);
     TEST_ASSERT_EQUAL(CLAW_LUA_ERR_BUSY, claw_app_service_start(s_fixture.apps, APP_TEST_UI_APP, NULL, CLAW_APP_START_STRICT, &s_launch,
                                                                 second));
     TEST_ASSERT_EQUAL(CLAW_LUA_ERR_BUSY, claw_app_service_start(s_fixture.apps, APP_TEST_UI_APP, NULL, CLAW_APP_START_REPLACE, &other, second));

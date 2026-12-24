@@ -73,8 +73,10 @@ static esp_err_t native_send(void *ctx, const claw_event_router_message_t *messa
     (void)ctx;
     assert(action->execution->source == CLAW_EXECUTION_ROUTER);
     assert(action->execution->session_id == 42);
-    if (action->native_event && !strcmp(action->native_event->event_id, "native-origin")) {
-        assert(!strcmp(action->native_event->text, " /session new"));
+    if (!strcmp(action->event_id, "native-origin")) {
+        assert(action->native_event && !strcmp(action->native_event->text, " /session new"));
+    } else {
+        assert(!action->native_event);
     }
     assert(!action->stop_requested(action->stop_ctx));
     atomic_fetch_add(&native_calls, 1);
@@ -962,7 +964,7 @@ static void fixture_close(void)
 }
 
 // Creates the DATA/SYSTEM layout and a runtime that is registered but not started yet.
-static void fixture_open(void)
+static void fixture_with_workers(size_t workers)
 {
     fixture_close(); // Reclaim what a failed previous case left behind.
     if (!result_lock) {
@@ -993,7 +995,7 @@ static void fixture_open(void)
         .data_root = s_fx.data,
         .results_dir = s_fx.results,
         .max_jobs = 16,
-        .max_concurrent = 1,
+        .max_concurrent = workers,
         .default_timeout_ms = 2000,
         .max_script_bytes = 65536,
         .max_args_bytes = 65536,
@@ -1009,6 +1011,11 @@ static void fixture_open(void)
     TEST_ASSERT(claw_lua_runtime_create(&s_fx.config, &s_fx.runtime) == ESP_OK);
     TEST_ASSERT(claw_lua_runtime_register_module(s_fx.runtime, "probe", probe_open, NULL, NULL) == ESP_OK);
     TEST_ASSERT(claw_lua_runtime_register_module(s_fx.runtime, "json", claw_lua_json_open, NULL, NULL) == ESP_OK);
+}
+
+static void fixture_open(void)
+{
+    fixture_with_workers(1);
 }
 
 static void fixture_start(void)
@@ -1287,4 +1294,289 @@ TEST_CASE("router retries busy native actions without replay", "[router]")
     fixture_start();
     test_native_retry(s_fx.runtime, s_fx.rules);
     fixture_close();
+}
+
+static void reply_fixture_close(void)
+{
+    TEST_ASSERT(claw_event_router_stop(router, 3000) == ESP_OK);
+    TEST_ASSERT(claw_event_router_delete(router) == ESP_OK);
+    router = NULL;
+    fixture_close();
+}
+
+TEST_CASE("router delivers private replies without replaying ambiguous actions", "[router][lua]")
+{
+    fixture_with_workers(2);
+    file(s_fx.script, "require('probe').record('called'); "
+         "if args.fail then return nil,{code='negative',message='bad input'} end; "
+         "if args.big then return string.rep('x',5000) end; "
+         "if args.gate then require('probe').gate() end; return {ok=false,n=args.n}");
+    char *rules = NULL;
+    TEST_ASSERT(asprintf(&rules,
+                         "[{\"id\":\"main\",\"match\":{\"event_type\":\"call\"},\"actions\":["
+                         "{\"type\":\"run_script\",\"reply\":true,\"input\":{\"path\":\"%s\",\"args\":\"{{event.payload}}\"}}]},"
+                         "{\"id\":\"conflict\",\"match\":{\"event_key\":\"conflict\"},\"actions\":["
+                         "{\"type\":\"run_script\",\"reply\":true,\"input\":{\"path\":\"%s\"}}]},"
+                         "{\"id\":\"log\",\"match\":{\"event_key\":\"log\"},\"actions\":["
+                         "{\"type\":\"im_send\",\"input\":{\"message\":\"no adapter\"}}]},"
+                         "{\"id\":\"after\",\"match\":{\"event_key\":\"after\"},\"actions\":["
+                         "{\"type\":\"run_script\",\"input\":{\"path\":\"%s\",\"args\":{\"gate\":true}}}]},"
+                         "{\"id\":\"side\",\"match\":{\"event_type\":\"side\"},\"actions\":["
+                         "{\"type\":\"run_script\",\"input\":{\"path\":\"%s\"}}]}]", s_fx.script, s_fx.script, s_fx.script, s_fx.script) > 0);
+    file(s_fx.rules, rules);
+    free(rules);
+    claw_event_router_config_t options = CLAW_EVENT_ROUTER_DEFAULT_CONFIG();
+    options.runtime = s_fx.runtime;
+    options.rules_path = s_fx.rules;
+    options.on_result = on_result;
+    TEST_ASSERT(claw_event_router_create(&options, &router) == ESP_OK);
+    TEST_ASSERT(lua_module_router_register(s_fx.runtime, router) == ESP_OK);
+    TEST_ASSERT(lua_module_event_publisher_register(s_fx.runtime, router) == ESP_OK);
+    TEST_ASSERT(claw_lua_runtime_start(s_fx.runtime) == ESP_OK);
+    TEST_ASSERT(claw_event_router_start(router) == ESP_OK);
+    const claw_execution_context_t owner = {.source = CLAW_EXECUTION_MODEL, .principal = "agent", .session_id = 11};
+    char *out = run(s_fx.runtime, &owner,
+                    "local p=require('event_publisher'); local r=require('router'); "
+                    "local function ask(id,t,a) return assert(p.request({source='agent',event_type=t,event_id=id,"
+                    "payload=a or {n=9}},{yield_time_ms=0})) end "
+                    "assert(ask('miss','none').error.code=='no_match'); "
+                    "assert(ask('side','side').error.code=='no_reply'); "
+                    "assert(ask('conflict','call').error.code=='duplicate_reply'); "
+                    "local x=ask('log','call'); assert(x.status=='done' and x.value.ok==false and x.value.n==9); "
+                    "assert(r.result('log').failed_actions==1 and r.result('log').value==nil); "
+                    "assert(r.reply_result('log').value.n==9); "
+                    "local y=ask('bad','call',{fail=true}); assert(y.status=='failed' and y.error.code=='negative'); "
+                    "local z=ask('large','call',{big=true}); assert(z.result_ref and not z.value); "
+                    "return p.request({source='agent',event_type='call',event_id='slow',payload={gate=true}},{yield_time_ms=5})");
+    TEST_ASSERT(strstr(out, "running"));
+    free(out);
+    await_gate();
+    TEST_ASSERT(atomic_load(&observed) == 4);
+    claw_execution_context_t other = owner;
+    other.agent_id++;
+    TEST_ASSERT(claw_event_router_reply_result(router, "log", &other, &out) == ESP_ERR_NOT_FOUND);
+    TEST_ASSERT(claw_event_router_cancel_event(router, "slow", &other) == ESP_ERR_NOT_FOUND);
+    TEST_ASSERT(claw_event_router_reply_result(router, "slow", &owner, &out) == ESP_ERR_NOT_FINISHED);
+    TEST_ASSERT(claw_event_router_cancel_event(router, "slow", &owner) == ESP_OK);
+    atomic_store(&gate_release, true);
+    wait_count(&callbacks, 7);
+    out = run(s_fx.runtime, &owner, "return assert(require('router').reply_result('slow')).status");
+    TEST_ASSERT(strstr(out, "cancelled"));
+    free(out);
+    // Cancelling a later action releases the already captured response.
+    claw_event_router_stats_t before, after;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_get_stats(router, &before));
+    atomic_store(&gate_entered, false);
+    atomic_store(&gate_release, false);
+    claw_event_t packet;
+    event(&packet, "after");
+    strcpy(packet.event_type, "call");
+    strcpy(packet.message_id, "after");
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_request(router, &packet, &owner, NULL, NULL));
+    await_gate();
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_get_stats(router, &after));
+    TEST_ASSERT_GREATER_THAN(before.reply_bytes, after.reply_bytes);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_cancel_event(router, "after", &owner));
+    atomic_store(&gate_release, true);
+    wait_count(&callbacks, 8);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_get_stats(router, &after));
+    TEST_ASSERT_EQUAL(before.reply_bytes, after.reply_bytes);
+    reply_fixture_close();
+}
+
+static void command_fixture_start(void)
+{
+    fixture_start();
+    file(s_fx.rules, "[]");
+    claw_event_router_config_t options = CLAW_EVENT_ROUTER_DEFAULT_CONFIG();
+    options.runtime = s_fx.runtime;
+    options.rules_path = s_fx.rules;
+    options.on_result = on_result;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_create(&options, &router));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_start(router));
+}
+
+static esp_err_t serve_once(void *ctx, char **json)
+{
+    ++*(unsigned *)ctx;
+    *json = strdup("{\"n\":17}");
+    return *json ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+static void retain_reply(void *ctx, const char *id, const char *status, claw_result_handle_t result)
+{
+    claw_result_handle_t *held = ctx;
+    assert(id && !strcmp(status, "done") && result);
+    *held = claw_result_retain(result);
+}
+
+typedef struct {
+    atomic_uint attempts;
+    atomic_uint admitted;
+    claw_router_native_request_t request;
+} native_probe_t;
+
+static esp_err_t admit_native(void *ctx, const claw_router_native_request_t *request)
+{
+    native_probe_t *probe = ctx;
+    if (!atomic_fetch_add(&probe->attempts, 1)) {
+        return ESP_ERR_NOT_FINISHED;
+    }
+    probe->request = *request;
+    atomic_fetch_add(&probe->admitted, 1);
+    return ESP_OK;
+}
+
+TEST_CASE("native replies survive admission retry and cancellation drains accepted work", "[router]")
+{
+    command_fixture_start();
+    const claw_execution_context_t owner = {.source = CLAW_EXECUTION_MCP, .principal = "device", .session_id = 5};
+    native_probe_t probe = {0};
+    const claw_router_responder_t responder = {.native = admit_native, .native_ctx = &probe, .timeout_ms = 5000};
+    claw_event_t packet;
+    event(&packet, "native");
+    claw_result_handle_t held = NULL, result = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_request_bound(router, &packet, &owner, &responder, retain_reply, &held));
+    wait_count(&probe.admitted, 1);
+    TEST_ASSERT_EQUAL(2, atomic_load(&probe.attempts));
+    TEST_ASSERT_FALSE(probe.request.stop_requested(probe.request.ctx));
+    TEST_ASSERT_EQUAL_STRING("device", probe.request.execution->principal);
+    claw_result_handle_t sent = claw_result_take(CLAW_RESULT_VALUE, strdup("42"));
+    probe.request.complete(probe.request.ctx, ESP_OK, sent);
+    wait_count(&callbacks, 1);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_poll_command(router, packet.event_id, &owner, NULL, NULL, &result));
+    TEST_ASSERT_EQUAL_PTR(sent, held);
+    TEST_ASSERT_EQUAL_PTR(held, result);
+    claw_result_release(result);
+    claw_result_release(held);
+    event(&packet, "cancel-native");
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_request_bound(router, &packet, &owner, &responder, NULL, NULL));
+    wait_count(&probe.admitted, 2);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_cancel_event(router, packet.event_id, &owner));
+    TEST_ASSERT_TRUE(probe.request.stop_requested(probe.request.ctx));
+    *probe.request.timeout_reply = claw_result_take(CLAW_RESULT_ERROR, strdup("{\"code\":\"recovery\"}"));
+    probe.request.complete(probe.request.ctx, ESP_OK, claw_result_take(CLAW_RESULT_VALUE, strdup("true")));
+    wait_count(&callbacks, 2);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_poll_command(router, packet.event_id, &owner, NULL, NULL, &result));
+    TEST_ASSERT_EQUAL(CLAW_RESULT_ERROR, claw_result_kind(result));
+    TEST_ASSERT_NOT_NULL(strstr(claw_result_data(result), "cancelled"));
+    claw_result_release(result);
+
+    // Late business values cannot replace the responder's recovery receipt.
+    event(&packet, "native-timeout");
+    claw_router_responder_t bounded = responder;
+    bounded.timeout_ms = 200;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_request_bound(router, &packet, &owner, &bounded, NULL, NULL));
+    wait_count(&probe.admitted, 3);
+    while (!probe.request.stop_requested(probe.request.ctx)) {
+        usleep(1000);
+    }
+    *probe.request.timeout_reply = claw_result_take(CLAW_RESULT_ERROR, strdup("{\"code\":\"recovery\"}"));
+    probe.request.complete(probe.request.ctx, ESP_OK, claw_result_take(CLAW_RESULT_VALUE, strdup("true")));
+    wait_count(&callbacks, 3);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_poll_command(router, packet.event_id, &owner, NULL, NULL, &result));
+    TEST_ASSERT_EQUAL(CLAW_RESULT_ERROR, claw_result_kind(result));
+    TEST_ASSERT_EQUAL_STRING("{\"code\":\"recovery\"}", claw_result_data(result));
+    claw_result_release(result);
+    reply_fixture_close();
+}
+
+TEST_CASE("command polling consumes only owned replies and drains their storage", "[router]")
+{
+    command_fixture_start();
+    const claw_execution_context_t owner = {.source = CLAW_EXECUTION_MCP, .principal = "device", .session_id = 5};
+    claw_execution_context_t other = owner;
+    other.session_id++;
+    const claw_router_responder_t command = {.command = true, .timeout_ms = 5000};
+    claw_event_t packet;
+    event(&packet, "read");
+    unsigned calls = 0;
+    claw_result_handle_t held = NULL, result = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_request_bound(router, &packet, &owner, &command, retain_reply, &held));
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_event_router_poll_command(router, packet.event_id, &other, serve_once, &calls, &result));
+    esp_err_t err;
+    int64_t deadline = esp_timer_get_time() + 5000000;
+    do {
+        usleep(1000);
+        err = claw_event_router_poll_command(router, packet.event_id, &owner, serve_once, &calls, &result);
+    } while (err == ESP_ERR_NOT_FINISHED && esp_timer_get_time() < deadline);
+    TEST_ASSERT_EQUAL(ESP_OK, err);
+    wait_count(&callbacks, 1);
+    TEST_ASSERT_EQUAL(1, calls);
+    TEST_ASSERT_EQUAL_PTR(held, result);
+    claw_result_release(result);
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_event_router_poll_command(router, packet.event_id, &owner, serve_once, &calls, &result));
+    claw_event_router_stats_t stats;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_event_router_get_stats(router, &stats));
+    TEST_ASSERT_EQUAL(0, stats.reply_count);
+    TEST_ASSERT_EQUAL(0, stats.reply_bytes);
+    reply_fixture_close();
+    TEST_ASSERT_EQUAL_STRING("{\"n\":17}", claw_result_data(held));
+    claw_result_release(held);
+}
+
+TEST_CASE("router bounds request admission, drains abandoned commands and scopes reply history", "[router]")
+{
+    command_fixture_start();
+    const claw_execution_context_t owner = {.source = CLAW_EXECUTION_MCP, .principal = "device", .session_id = 5};
+    const claw_router_responder_t command = {.command = true, .timeout_ms = 5000};
+    claw_event_t packet;
+    event(&packet, "cmd");
+    // An abandoned consumer must neither evict pending work nor deadlock stop.
+    for (unsigned i = 0; i < CONFIG_CLAW_ROUTER_REPLY_COUNT; ++i) {
+        snprintf(packet.event_id, sizeof(packet.event_id), "cmd-%u", i);
+        TEST_ASSERT(claw_event_router_request_bound(router, &packet, &owner, &command, NULL, NULL) == ESP_OK);
+    }
+    strcpy(packet.event_id, "overflow");
+    TEST_ASSERT(claw_event_router_request_bound(router, &packet, &owner, &command, NULL, NULL) == CLAW_LUA_ERR_BUSY);
+    TEST_ASSERT(claw_event_router_cancel_event(router, "cmd-0", &owner) == ESP_OK);
+    wait_count(&callbacks, 1);
+    char *json = NULL;
+    TEST_ASSERT(claw_event_router_reply_result(router, "cmd-0", &owner, &json) == ESP_OK && strstr(json, "cancelled"));
+    free(json);
+    TEST_ASSERT(claw_event_router_request_bound(router, &packet, &owner, &command, NULL, NULL) == ESP_OK);
+    TEST_ASSERT(claw_event_router_reply_result(router, "cmd-0", &owner, &json) == ESP_ERR_NOT_FOUND);
+    TEST_ASSERT(claw_event_router_stop(router, 3000) == ESP_OK);
+    TEST_ASSERT(atomic_load(&callbacks) == CONFIG_CLAW_ROUTER_REPLY_COUNT + 1);
+    TEST_ASSERT(claw_event_router_delete(router) == ESP_OK);
+    router = NULL;
+    fixture_close();
+}
+
+TEST_CASE("nested requests yield their lane and plain publication ignores reply selection", "[router][lua]")
+{
+    fixture_open();
+    file(s_fx.script, "local p=require('event_publisher'); if args.child then return false end; "
+         "local ticket=assert(p.request({source='sensor',event_type='child',event_id='nested'}, {yield_time_ms=0})); "
+         "assert(ticket.status=='running'); require('probe').record(ticket.event_id); return 7");
+    char *rules = NULL;
+    TEST_ASSERT(asprintf(&rules,
+                         "[{\"id\":\"parent\",\"match\":{\"event_type\":\"sample\"},\"actions\":["
+                         "{\"type\":\"run_script\",\"reply\":true,\"input\":{\"path\":\"%s\"}}]},"
+                         "{\"id\":\"child\",\"match\":{\"event_type\":\"child\"},\"actions\":["
+                         "{\"type\":\"run_script\",\"reply\":true,\"input\":{\"path\":\"%s\",\"args\":{\"child\":true}}}]}]",
+                         s_fx.script, s_fx.script) > 0);
+    file(s_fx.rules, rules);
+    free(rules);
+    claw_event_router_config_t options = CLAW_EVENT_ROUTER_DEFAULT_CONFIG();
+    options.runtime = s_fx.runtime;
+    options.rules_path = s_fx.rules;
+    options.max_active_events = 1;
+    options.on_result = on_result;
+    TEST_ASSERT(claw_event_router_create(&options, &router) == ESP_OK);
+    TEST_ASSERT(lua_module_event_publisher_register(s_fx.runtime, router) == ESP_OK);
+    TEST_ASSERT(claw_lua_runtime_start(s_fx.runtime) == ESP_OK);
+    TEST_ASSERT(claw_event_router_start(router) == ESP_OK);
+    const claw_execution_context_t owner = {.source = CLAW_EXECUTION_MODEL, .principal = "agent", .session_id = 10};
+    claw_event_t packet;
+    event(&packet, "parent");
+    TEST_ASSERT(claw_event_router_publish(router, &packet, &owner) == ESP_OK);
+    wait_count(&callbacks, 2);
+    TEST_ASSERT(atomic_load(&observed) == 1);
+    char *json = NULL;
+    TEST_ASSERT(claw_event_router_reply_result(router, "parent", &owner, &json) == ESP_ERR_NOT_FOUND);
+    TEST_ASSERT(claw_event_router_reply_result(router, "nested", &owner, &json) == ESP_OK);
+    TEST_ASSERT(strstr(json, "\"value\":false"));
+    free(json);
+    reply_fixture_close();
 }

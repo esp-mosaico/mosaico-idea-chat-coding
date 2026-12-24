@@ -15,6 +15,15 @@ extern "C" {
 #endif
 
 /**
+ * @brief Wait for an owned request with an interruptible Lua job.
+ *
+ * The caller must keep the Router alive through this call. An interrupted
+ * waiter cancels the event. A foreground yield leaves the event running.
+ */
+esp_err_t lua_module_router_wait_reply(claw_event_router_handle_t handle, lua_State *L, const char *id,
+                                       uint32_t wait_ms, char **json);
+
+/**
  * @brief Register the `router` Lua module on a Lua runtime
  *
  * @note The borrowed router handle must outlive the runtime's jobs and module registration.

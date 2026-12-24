@@ -5,11 +5,20 @@
  */
 // Private router state: immutable rules snapshots, owned event queue and short state locks.
 #pragma once
+#include "sdkconfig.h"
 #include "claw_event_router.h"
 #include "cJSON.h"
 #include <stdatomic.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+
+// Standalone host builds use the same defaults as Kconfig.
+#ifndef CONFIG_CLAW_ROUTER_REPLY_COUNT
+#define CONFIG_CLAW_ROUTER_REPLY_COUNT 8
+#define CONFIG_CLAW_ROUTER_REPLY_BYTES 32768
+#define CONFIG_CLAW_ROUTER_REPLY_INLINE_BYTES 4096
+#define CONFIG_CLAW_ROUTER_REPLY_TTL_S 300
+#endif
 
 #define ROUTER_ID_BYTES 64
 #define ROUTER_FIELD_BYTES 96
@@ -34,11 +43,20 @@ typedef struct router_rules_t {
 } router_rules_t;
 
 typedef struct router_execution_t router_execution_t;
+typedef struct router_reply_t router_reply_t;
+typedef struct {
+    const claw_router_responder_t *responder;
+    claw_router_reply_fn callback;
+    void *ctx;
+} router_request_t;
+
 typedef struct router_event_t {
     claw_event_t event;
     claw_execution_context_t context;
     bool cancelled, parked, native_ingress;
     router_execution_t *resume;
+    claw_router_responder_t responder;
+    router_reply_t *reply; // Reserved only for requests, pinned until delivery.
     claw_event_router_result_t result;
     size_t bytes;
     unsigned hops;
@@ -51,13 +69,14 @@ struct router_execution_t {
     claw_event_router_handle_t owner;
     router_event_t *packet;
     claw_execution_context_t native_context;
+    claw_result_handle_t timeout_reply; // Exclusive loan to the native responder through complete().
     router_rules_t *rules;
     cJSON *context;
     const cJSON *next_rule, *rule, *action;
     const char *remainder;
     claw_event_router_result_t result;
     claw_lua_job_id_t job;
-    bool waiting, completed, cancel_sent;
+    bool waiting, completed, cancel_sent, use_default;
     bool native_action, retrying;
     int64_t retry_at_us;
     esp_err_t completion_error;
@@ -92,8 +111,21 @@ struct claw_event_router_t {
     claw_event_router_result_t last;
     router_receipt_t *receipts;
     size_t next_receipt;
+    router_reply_t *replies;
+    size_t reply_count, reply_bytes;
 };
 
+bool router_reply_validate(router_execution_t *execution);
+void router_reply_started(router_execution_t *execution);
+void router_reply_native_complete(void *ctx, esp_err_t err, claw_result_handle_t result);
+void router_command_begin(router_execution_t *execution);
+bool router_command_cancel_locked(router_execution_t *execution);
+void router_reply_capture(router_execution_t *execution, const char *id, claw_lua_job_status_t status);
+esp_err_t router_reply_reserve_locked(claw_event_router_handle_t h, router_event_t *packet,
+                                      const router_request_t *request);
+void router_reply_finish_locked(claw_event_router_handle_t h, router_event_t *packet);
+void router_reply_notify(claw_event_router_handle_t h, router_event_t *packet);
+void router_replies_free(claw_event_router_handle_t h);
 void router_lock(claw_event_router_handle_t h);
 void router_unlock(claw_event_router_handle_t h);
 esp_err_t router_publish(claw_event_router_handle_t h, const claw_event_t *event,

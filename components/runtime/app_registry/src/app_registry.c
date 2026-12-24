@@ -44,7 +44,7 @@ typedef struct {
     char *commands_json;
     bool background;
     int order;
-    bool visible;
+    bool visible, allow_voice;
     app_registry_manage_mode_t manage_mode;
 } app_registry_owned_entry_t;
 
@@ -167,6 +167,34 @@ static bool bounded_string(const cJSON *value, size_t maximum)
     return cJSON_IsString(value) && value->valuestring[0] && strlen(value->valuestring) <= maximum;
 }
 
+#define APP_COMMAND_DESCRIPTION_MAX 160
+
+static bool parameters_valid(const cJSON *parameters)
+{
+    if (!cJSON_IsObject(parameters)) {
+        return false;
+    }
+    const cJSON *param, *field;
+    cJSON_ArrayForEach(param, parameters) {
+        if (!app_registry_id_is_valid(param->string) || cJSON_GetObjectItemCaseSensitive(parameters, param->string) != param ||
+                !cJSON_IsObject(param)) {
+            return false;
+        }
+        const char *type = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(param, "type"));
+        if (!type || (strcmp(type, "string") && strcmp(type, "integer") && strcmp(type, "number") && strcmp(type, "boolean"))) {
+            return false;
+        }
+        cJSON_ArrayForEach(field, param) {
+            if (cJSON_GetObjectItemCaseSensitive(param, field->string) != field ||
+                    (strcmp(field->string, "type") && !(cJSON_IsBool(field) && !strcmp(field->string, "required")) &&
+                     !(bounded_string(field, APP_COMMAND_DESCRIPTION_MAX) && !strcmp(field->string, "description")))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool command_permissions_valid(const cJSON *commands)
 {
     if (!commands) {
@@ -182,9 +210,16 @@ static bool command_permissions_valid(const cJSON *commands)
             return false;
         }
         cJSON_ArrayForEach(field, command) {
+            if (cJSON_GetObjectItemCaseSensitive(command, field->string) != field) {
+                return false;
+            }
+            if ((!strcmp(field->string, "description") && bounded_string(field, APP_COMMAND_DESCRIPTION_MAX)) ||
+                    (!strcmp(field->string, "parameters") && parameters_valid(field)) ||
+                    ((!strcmp(field->string, "allow_voice") || !strcmp(field->string, "auto_start")) && cJSON_IsBool(field))) {
+                continue;
+            }
             bool apps = !strcmp(field->string, "apps");
-            if ((!apps && strcmp(field->string, "rules")) || !cJSON_IsArray(field) ||
-                    cJSON_GetObjectItemCaseSensitive(command, field->string) != field) {
+            if ((!apps && strcmp(field->string, "rules")) || !cJSON_IsArray(field)) {
                 return false;
             }
             cJSON_ArrayForEach(item, field) {
@@ -289,6 +324,7 @@ static esp_err_t parse_manifest(const char *app_id, const char *app_dir, app_reg
     cJSON *args = cJSON_GetObjectItemCaseSensitive(root, "args");
     cJSON *order = cJSON_GetObjectItemCaseSensitive(root, "order");
     cJSON *visible = cJSON_GetObjectItemCaseSensitive(root, "visible");
+    cJSON *allow_voice = cJSON_GetObjectItemCaseSensitive(root, "allow_voice");
     cJSON *mode = cJSON_GetObjectItemCaseSensitive(root, "run_mode");
     cJSON *commands = cJSON_GetObjectItemCaseSensitive(root, "commands");
     bool has_icon = icon != NULL;
@@ -311,6 +347,8 @@ static esp_err_t parse_manifest(const char *app_id, const char *app_dir, app_reg
         bad = "order"; hint = "Use an integer for Launcher ordering";
     } else if (visible && !cJSON_IsBool(visible)) {
         bad = "visible"; hint = "Use true or false";
+    } else if (allow_voice && !cJSON_IsBool(allow_voice)) {
+        bad = "allow_voice"; hint = "Use true or false";
     } else if (mode && (!cJSON_IsString(mode) ||
                         (strcmp(mode->valuestring, "foreground") && strcmp(mode->valuestring, "background")))) {
         bad = "run_mode"; hint = "Choose foreground or background";
@@ -333,6 +371,8 @@ static esp_err_t parse_manifest(const char *app_id, const char *app_dir, app_reg
     out->background = mode && !strcmp(mode->valuestring, "background");
     out->order = order ? order->valueint : 0;
     out->visible = visible ? cJSON_IsTrue(visible) : true;
+    // Existing visible foreground Apps keep their default voice access.
+    out->allow_voice = allow_voice ? cJSON_IsTrue(allow_voice) : out->visible && !out->background;
     out->manage_mode = manage_mode;
     if (!out->app_id || !out->app_dir || !out->display_name || !out->entry || !out->args_json ||
             (commands && commands->child && !out->commands_json) || (has_icon && !out->icon)) {
@@ -704,6 +744,7 @@ esp_err_t app_registry_foreach(app_registry_entry_cb_t callback, void *user_ctx)
             .args_json = entry->args_json,
             .order = entry->order,
             .visible = entry->visible,
+            .allow_voice = entry->allow_voice,
             .manage_mode = entry->manage_mode,
             .background = entry->background,
             .commands_json = entry->commands_json,

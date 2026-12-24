@@ -44,3 +44,15 @@ jobs inherit the next hop in their immutable host context; publishing cannot
 reset it. Relays retain the original deadline and queue/job quotas.
 Use `router.result(event_id)` to query a bounded terminal receipt; `pending`
 means the event is still admitted and `not_found` means unknown or evicted.
+
+## Request a result
+
+`request(envelope, options?)` uses the same envelope and owner. The default
+`yield_time_ms` is 3000 and `timeout_ms` is 10000. Zero yield waits through
+completion. The host deadline and Router event limit still apply. A nested
+request in a Router job yields immediately so its lane can progress.
+
+A terminal reply has `event_id`, `status` and one of `value`, `error` or
+`result_ref`. On `running` keep the ID and use `router.reply_result(id)`.
+Stopping the waiting job requests cancellation. After a yield, use
+`router.cancel(id)` explicitly. Ordinary `publish` still returns at admission.

@@ -25,6 +25,8 @@ extern "C" {
  */
 #define CLAW_SESSION_TITLE_SIZE 97
 
+#define CLAW_IM_CHANNEL_XIAOZHI "xiaozhi"
+
 /**
  * @brief Public metadata snapshot for one IM session catalog entry
  */
@@ -147,6 +149,23 @@ esp_err_t claw_im_catalog_note(claw_im_catalog_handle_t handle, uint32_t session
  */
 esp_err_t claw_im_catalog_list(claw_im_catalog_handle_t handle, const char *channel, size_t offset, size_t limit, cJSON **out);
 
+#define CLAW_IM_PUBLIC_PAGE_SIZE 4
+
+/** Public sessions are filtered before paging. Selected is zero if it is no longer visible. */
+typedef struct {
+    uint32_t selected;
+    size_t count;
+    bool more;
+    claw_im_session_info_t entries[CLAW_IM_PUBLIC_PAGE_SIZE];
+} claw_im_public_page_t;
+
+/** Restrict public browsing to named external chats and this channel's own sessions. */
+bool claw_im_catalog_public_metadata(const claw_im_session_info_t *info, const char *channel);
+
+/** Search live public sessions. The selected ID is checked independently of the search query. */
+esp_err_t claw_im_catalog_search_public(claw_im_catalog_handle_t handle, const char *channel,
+                                        const char *query, size_t offset, uint32_t selected, claw_im_public_page_t *page);
+
 /**
  * @brief Look up a session catalog entry by its public session ID
  *
@@ -163,6 +182,16 @@ esp_err_t claw_im_catalog_list(claw_im_catalog_handle_t handle, const char *chan
  *       - Others                 Error from atomic file write while flushing dirty state
  */
 esp_err_t claw_im_catalog_get(claw_im_catalog_handle_t handle, const char *id, claw_im_session_info_t *out);
+
+/** Look up registered metadata by numeric ID. Like claw_im_catalog_get, this does not open the stream. */
+esp_err_t claw_im_catalog_get_by_session_id(claw_im_catalog_handle_t handle, uint32_t session_id, claw_im_session_info_t *out);
+
+/** Try to copy a cached title without waiting for a writer or flushing storage. */
+bool claw_im_catalog_try_title(claw_im_catalog_handle_t catalog, uint32_t session_id, char *title, size_t capacity);
+
+/** Create a persistent session for a native channel. title may be NULL. Does not select or submit. */
+esp_err_t claw_im_catalog_create_chat(claw_im_catalog_handle_t handle, const char *channel, const char *chat_id,
+                                      const char *title, claw_im_session_info_t *out);
 
 /**
  * @brief Create a new persistent Web UI session and add it to the catalog

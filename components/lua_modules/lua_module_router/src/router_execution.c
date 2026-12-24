@@ -25,10 +25,19 @@ static esp_err_t interrupted(router_execution_t *execution)
            : esp_timer_get_time() >= execution->packet->context.deadline_us ? ESP_ERR_TIMEOUT : ESP_OK;
 }
 
+static bool replying(const router_execution_t *e)
+{
+    return e->packet->reply && (!e->action || router_bool(e->action, "reply", false));
+}
+
 static void script_complete(const char *id, claw_lua_job_status_t status, void *ctx)
 {
-    (void)id;
     router_execution_t *execution = ctx;
+    // The runtime pins this exact job for the callback, even on inline
+    // completion. Never take its lock while holding the Router lock.
+    if (replying(execution)) {
+        router_reply_capture(execution, id, status);
+    }
     claw_event_router_handle_t h = execution->owner;
     router_lock(h);
     execution->completion_error = status == CLAW_LUA_JOB_DONE ? ESP_OK
@@ -40,44 +49,56 @@ static void script_complete(const char *id, claw_lua_job_status_t status, void *
     router_unlock(h);
 }
 
-static esp_err_t begin_script(router_execution_t *execution, const cJSON *input)
+static esp_err_t submit_script(router_execution_t *e, const char *code, const char *path,
+                               const char *args, uint32_t timeout_ms)
 {
-    claw_event_router_handle_t h = execution->owner;
+    claw_event_router_handle_t h = e->owner;
+    if (args && strlen(args) > ROUTER_MAX_ARGS_BYTES) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    bool reply = replying(e);
+    size_t limit = claw_lua_runtime_inline_limit(h->config.runtime);
+    if (limit > CONFIG_CLAW_ROUTER_REPLY_INLINE_BYTES) {
+        limit = CONFIG_CLAW_ROUTER_REPLY_INLINE_BYTES;
+    }
+    const claw_lua_request_t request = {
+        .path = path, .code = code, .args_json = args ? args : "{}",
+        .timeout_set = true, .timeout_ms = timeout_ms, .max_inline_result_bytes = reply ? limit : 0,
+        .on_complete = script_complete, .completion_ctx = e
+    };
+    e->native_context = e->packet->context;
+    e->native_context.event_hops = e->packet->hops + 1;
+    router_lock(h);
+    e->completed = false;
+    e->cancel_sent = false;
+    e->native_action = false;
+    e->waiting = true;
+    router_unlock(h);
+    esp_err_t err = claw_lua_runtime_submit(h->config.runtime, &request, &e->native_context, e->job);
+    // A successful submit may already have completed inline.
+    if (err != ESP_OK) {
+        e->waiting = false;
+    } else if (reply) {
+        router_reply_started(e);
+    }
+    return err;
+}
+
+static esp_err_t begin_script(router_execution_t *e, const cJSON *input)
+{
     const cJSON *args = cJSON_GetObjectItemCaseSensitive(input, "args");
     const cJSON *path = cJSON_GetObjectItemCaseSensitive(input, "path");
     if (!cJSON_IsString(path) || !path->valuestring[0] || strlen(path->valuestring) >= ROUTER_PATH_BYTES) {
         return ESP_ERR_INVALID_ARG;
     }
-    char *json = args ? cJSON_PrintUnformatted(args) : strdup("{}");
-    if (!json) {
+    char *json = args ? cJSON_PrintUnformatted(args) : NULL;
+    if (args && !json) {
         return ESP_ERR_NO_MEM;
     }
-    if (strlen(json) > ROUTER_MAX_ARGS_BYTES) {
-        free(json);
-        return ESP_ERR_INVALID_SIZE;
-    }
-    router_lock(h);
-    execution->completed = false;
-    execution->cancel_sent = false;
-    execution->waiting = true;
-    router_unlock(h);
     const cJSON *timeout = cJSON_GetObjectItemCaseSensitive(input, "timeout_ms");
-    claw_lua_request_t request = {.path = path->valuestring,
-                                  .args_json = json,
-                                  .timeout_set = true,
-                                  .timeout_ms = timeout ? (uint32_t)timeout->valueint : h->config.script_timeout_ms,
-                                  .on_complete = script_complete,
-                                  .completion_ctx = execution
-                                 };
-    execution->native_context = execution->packet->context;
-    execution->native_context.event_hops = execution->packet->hops + 1;
-    esp_err_t err = claw_lua_runtime_submit(h->config.runtime, &request, &execution->native_context, execution->job);
+    esp_err_t err = submit_script(e, NULL, path->valuestring, json,
+                                  timeout ? (uint32_t)timeout->valueint : e->owner->config.script_timeout_ms);
     free(json);
-    // Rejection never transfers callback ownership. A successful submit may
-    // already have completed; do not clear its completion record here.
-    if (err != ESP_OK) {
-        execution->waiting = false;
-    }
     return err;
 }
 
@@ -210,6 +231,7 @@ static esp_err_t dispatch_native(router_execution_t *execution, const claw_event
     }
     const claw_event_router_action_context_t action = {
         .native_event = execution->packet->native_ingress ? &execution->packet->event : NULL,
+        .event_id = execution->packet->event.event_id,
         .execution = &execution->native_context, .stop_requested = native_stopped, .stop_ctx = execution,
         .complete = native_complete, .complete_ctx = execution
     };
@@ -424,7 +446,8 @@ void router_execution_start(router_execution_t *execution)
     if (execution->result.last_error == ESP_OK && !execution->rules) {
         execution->result.last_error = ESP_ERR_NO_MEM;
     }
-    if (execution->rules) {
+    if (execution->rules && execution->result.last_error == ESP_OK &&
+            (!execution->packet->reply || router_reply_validate(execution))) {
         execution->next_rule = execution->rules->root->child;
     }
 }
@@ -438,9 +461,12 @@ static router_execution_state_t action_finished(router_execution_t *execution, e
     if (err != ESP_OK) {
         ++execution->result.failed_actions;
         execution->result.last_error = err;
-        if (!router_bool(execution->action, "fail_open", false)) {
+        if (!execution->action || !router_bool(execution->action, "fail_open", false)) {
             return ROUTER_EXEC_DONE;
         }
+    }
+    if (!execution->action) {
+        return ROUTER_EXEC_DONE;
     }
     execution->action = execution->action->next;
     return ROUTER_EXEC_READY;
@@ -452,6 +478,10 @@ router_execution_state_t router_execution_step(router_execution_t *execution)
     esp_err_t interrupted_error = interrupted(execution);
     if (execution->waiting) {
         router_lock(h);
+        if (interrupted_error != ESP_OK && router_command_cancel_locked(execution)) {
+            execution->completed = true;
+            execution->completion_error = interrupted_error;
+        }
         bool completed = execution->completed;
         esp_err_t err = execution->completion_error;
         router_unlock(h);
@@ -510,6 +540,49 @@ router_execution_state_t router_execution_step(router_execution_t *execution)
         return ROUTER_EXEC_DONE;
     }
     const cJSON *rule = execution->next_rule;
+    if (!rule && execution->use_default) {
+        const claw_router_responder_t *responder = &execution->packet->responder;
+        if (!execution->retrying) {
+            ++execution->result.action_count;
+        }
+        execution->result.route = CLAW_EVENT_ROUTER_PROCESSED;
+        if (responder->native) {
+            if (execution->retrying && esp_timer_get_time() < execution->retry_at_us) {
+                return ROUTER_EXEC_WAITING;
+            }
+            execution->native_context = execution->packet->context;
+            execution->native_action = true;
+            execution->waiting = true;
+            execution->completed = false;
+            execution->cancel_sent = false;
+            execution->retrying = false;
+            const claw_router_native_request_t request = {
+                .event = &execution->packet->event, .execution = &execution->native_context,
+                .stop_requested = native_stopped, .complete = router_reply_native_complete, .ctx = execution,
+                .timeout_reply = &execution->timeout_reply
+            };
+            esp_err_t err = responder->native(responder->native_ctx, &request);
+            if (err == ESP_OK) {
+                return ROUTER_EXEC_WAITING;
+            }
+            claw_result_release(execution->timeout_reply);
+            execution->timeout_reply = NULL;
+            execution->waiting = false;
+            if (err == ESP_ERR_NOT_FINISHED) {
+                execution->retrying = true;
+                execution->retry_at_us = esp_timer_get_time() + (int64_t)ROUTER_POLL_MS * 1000;
+                return ROUTER_EXEC_WAITING;
+            }
+            return action_finished(execution, err);
+        }
+        if (responder->command) {
+            router_command_begin(execution);
+            return ROUTER_EXEC_WAITING;
+        }
+        esp_err_t err = submit_script(execution, responder->code, responder->path,
+                                      execution->packet->event.payload_json, responder->timeout_ms);
+        return execution->waiting ? ROUTER_EXEC_WAITING : action_finished(execution, err);
+    }
     if (!rule) {
         return ROUTER_EXEC_DONE;
     }

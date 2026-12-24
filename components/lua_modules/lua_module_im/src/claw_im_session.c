@@ -606,8 +606,8 @@ esp_err_t claw_im_session_prepare_input(claw_im_session_handle_t h, const char *
     return ESP_OK;
 }
 
-esp_err_t claw_im_session_select(claw_im_session_handle_t h, const char *channel, const char *chat_id,
-                                 uint32_t session_id)
+static esp_err_t select_session(claw_im_session_handle_t h, const char *channel, const char *chat_id,
+                                uint32_t session_id, const uint32_t *expected)
 {
     claw_im_session_cursor_t *cursor;
     esp_err_t err;
@@ -620,6 +620,11 @@ esp_err_t claw_im_session_select(claw_im_session_handle_t h, const char *channel
         return err;
     }
     cursor = claw_im_session_find_locked(h, channel, chat_id);
+    if (expected && (cursor ? cursor->session_id : 0) != *expected) {
+        // A later explicit choice takes precedence over first-use binding.
+        claw_im_session_unlock(h);
+        return ESP_OK;
+    }
     if (!cursor) {
         cursor = claw_im_session_allocate_locked(h);
     }
@@ -646,6 +651,17 @@ esp_err_t claw_im_session_select(claw_im_session_handle_t h, const char *channel
     err = claw_im_session_persist_bindings_locked(h);
     claw_im_session_unlock(h);
     return err;
+}
+
+esp_err_t claw_im_session_select(claw_im_session_handle_t h, const char *channel, const char *chat_id, uint32_t session_id)
+{
+    return select_session(h, channel, chat_id, session_id, NULL);
+}
+
+esp_err_t claw_im_session_select_if_current(claw_im_session_handle_t h, const char *channel, const char *chat_id,
+                                            uint32_t session_id, uint32_t expected)
+{
+    return select_session(h, channel, chat_id, session_id, &expected);
 }
 
 esp_err_t claw_im_session_mark_closed(claw_im_session_handle_t h, uint32_t session_id)

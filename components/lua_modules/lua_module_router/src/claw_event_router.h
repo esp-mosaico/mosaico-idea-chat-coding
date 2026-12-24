@@ -12,6 +12,7 @@
 #include "claw_event.h"
 #include "claw_execution_context.h"
 #include "claw_lua_runtime.h"
+#include "claw_result.h"
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -25,6 +26,176 @@ extern "C" {
  *        and persistent rule snapshot management.
  */
 typedef struct claw_event_router_t *claw_event_router_handle_t;
+
+/** @brief Maximum configurable deadline for a Router event in milliseconds. */
+#define CLAW_EVENT_ROUTER_MAX_TIMEOUT_MS 120000
+
+/**
+ * @brief Optional request completion on the result worker, outside router locks.
+ *
+ *        A successful admission transfers one callback. All arguments are
+ *        borrowed until return. Retain the result to outlive reply eviction.
+ *
+ * @param[in] ctx Publisher context, possibly NULL
+ * @param[in] id Event ID
+ * @param[in] status Terminal request status
+ * @param[in] result Immutable JSON payload, NULL if an error could not be allocated
+ */
+typedef void (*claw_router_reply_fn)(void *ctx, const char *id, const char *status, claw_result_handle_t result);
+
+/**
+ * @brief Submit an event requiring exactly one reachable reply action.
+ *
+ * @param[in] handle Router instance
+ * @param[in] event Event with a nonempty unique event_id, also the reply lookup ID
+ * @param[in] context Trusted publisher identity and optional absolute deadline
+ * @param[in] callback Optional terminal callback, possibly before this call returns
+ * @param[in] ctx Borrowed until callback returns
+ * @return
+ *       - ESP_OK                Request accepted
+ *       - CLAW_LUA_ERR_BUSY     No available request or event capacity
+ *       - Others                Admission failure, no callback
+ */
+esp_err_t claw_event_router_request(claw_event_router_handle_t handle, const claw_event_t *event,
+                                    const claw_execution_context_t *context, claw_router_reply_fn callback, void *ctx);
+
+/**
+ * @brief Private asynchronous native response, valid until complete is invoked.
+ *
+ *        Copy this descriptor before returning. The Router pins the immutable
+ *        event and execution context through completion, including during stop.
+ *        complete consumes one result reference even on timeout/cancellation.
+ */
+typedef struct {
+    const claw_event_t *event; /*!< Borrowed request and its JSON arguments */
+    const claw_execution_context_t *execution; /*!< Trusted caller and absolute deadline */
+    bool (*stop_requested)(void *ctx); /*!< Cooperative cancellation or elapsed deadline */
+    // Optional deadline receipt for an admitted side effect. The responder can transfer
+    // one CLAW_RESULT_ERROR here before complete. Late business values are always discarded.
+    claw_result_handle_t *timeout_reply;
+    void (*complete)(void *ctx, esp_err_t err, claw_result_handle_t result); /*!< One terminal value or error */
+    void *ctx; /*!< Private argument to both callbacks */
+} claw_router_native_request_t;
+
+/**
+ * @brief Nonblocking service admission. Never retain request itself.
+ *
+ * @param[in] ctx Injected service context
+ * @param[in] request Borrowed request descriptor
+ * @return
+ *       - ESP_OK  Accepted, complete exactly once, possibly inline
+ *       - ESP_ERR_NOT_FINISHED  No side effects, retry admission before deadline
+ *       - Others  Rejected, no completion
+ */
+typedef esp_err_t (*claw_router_native_fn)(void *ctx, const claw_router_native_request_t *request);
+
+/**
+ * @brief Private last responder supplied by a trusted native publisher.
+ *
+ * Exactly one of path, code, command or native is required. A reachable explicit
+ * reply replaces this default. A consuming rule or drop suppresses it.
+ * The Router copies script inputs, uses event.payload_json as arguments
+ * and never exposes source code or bindings to templates or relayed events.
+ * Independent calls can run concurrently under the original host identity.
+ */
+typedef struct {
+    const char *path;      /*!< Trusted file path for a script responder, otherwise NULL */
+    const char *code;      /*!< Trusted script source copied at admission, otherwise NULL */
+    claw_router_native_fn native; /*!< Optional asynchronous service admission */
+    void *native_ctx; /*!< Borrowed until request completion or Router drain */
+    bool command;          /*!< Owner serves this request via poll_command on its own task */
+    uint32_t timeout_ms;   /*!< Overall deadline including queue time (1..120000 ms) */
+} claw_router_responder_t;
+
+/**
+ * @brief Submit a request with a private default responder
+ *
+ * @param[in] handle Router instance
+ * @param[in] event Event with a nonempty unique ID
+ * @param[in] context Trusted publisher identity and optional absolute deadline
+ * @param[in] responder Non-NULL default action, copied during admission
+ * @param[in] callback Optional one-shot completion, possibly before this call returns
+ * @param[in] ctx Optional callback state, valid until callback returns
+ * @return
+ *       - ESP_OK                Accepted
+ *       - ESP_ERR_INVALID_ARG   Missing request data, invalid deadline or ambiguous responder
+ *       - CLAW_LUA_ERR_BUSY     No request or event capacity
+ *       - Others                Admission failure, no callback
+ */
+esp_err_t claw_event_router_request_bound(claw_event_router_handle_t handle, const claw_event_t *event,
+                                          const claw_execution_context_t *context, const claw_router_responder_t *responder,
+                                          claw_router_reply_fn callback, void *ctx);
+
+/**
+ * @brief Serve a selected command outside Router locks on the owner's task
+ *
+ * @param[in] arg Borrowed caller state, possibly NULL
+ * @param[out] json Allocated JSON value or error, ownership transfers to Router
+ * @return ESP_OK for a value or the command error code on failure
+ */
+typedef esp_err_t (*claw_router_command_fn)(void *arg, char **json);
+
+/**
+ * @brief Serve the selected command at most once and consume its terminal payload
+ *
+ *        Successful polling removes the command reply from history after callbacks
+ *        and waiters drain. The ordinary routing receipt remains available.
+ *
+ * @note No function or argument is retained. Cancel the event before abandoning it.
+ * @param[in] handle Router instance
+ * @param[in] id Event ID of the bound command
+ * @param[in] context Original publisher identity
+ * @param[in] serve Owner command implementation, NULL for asynchronous native responders
+ * @param[in] arg Optional borrowed caller state
+ * @param[out] result Owned payload on success, release with claw_result_release()
+ * @return
+ *       - ESP_OK                Terminal response consumed
+ *       - ESP_ERR_NOT_FINISHED  Still routing
+ *       - ESP_ERR_NOT_FOUND     Unknown, consumed, foreign or non-command request
+ *       - ESP_ERR_NO_MEM        Error payload allocation failed
+ *       - ESP_ERR_INVALID_ARG   Missing arguments
+ *       - Others                Reply lookup failure
+ */
+esp_err_t claw_event_router_poll_command(claw_event_router_handle_t handle, const char *id,
+                                         const claw_execution_context_t *context, claw_router_command_fn serve,
+                                         void *arg, claw_result_handle_t *result);
+
+/**
+ * @brief Read the log of the replying script
+ *
+ * @param[in] handle Router instance
+ * @param[in] id Original event ID
+ * @param[in] context Original publisher identity
+ * @param[in] since Log sequence offset
+ * @param[in] max_bytes Positive byte limit
+ * @param[out] json Owned log envelope, release with free()
+ * @return
+ *       - ESP_OK                Log copied
+ *       - ESP_ERR_NOT_FOUND     Missing, inaccessible or evicted request or job
+ *       - ESP_ERR_INVALID_ARG   Invalid arguments
+ *       - ESP_ERR_NO_MEM        Allocation failed
+ *       - Others                Runtime error
+ */
+esp_err_t claw_event_router_reply_tail(claw_event_router_handle_t handle, const char *id,
+                                       const claw_execution_context_t *context, uint64_t since, uint32_t max_bytes,
+                                       char **json);
+
+/**
+ * @brief Query a business reply scoped to its original publisher.
+ *
+ * @param[in] handle Router instance
+ * @param[in] id Request event ID
+ * @param[in] context Original publisher identity
+ * @param[out] json Owned terminal envelope, release with free()
+ * @return
+ *       - ESP_OK                Terminal response copied
+ *       - ESP_ERR_NOT_FINISHED  Pending
+ *       - ESP_ERR_NOT_FOUND     Unknown, expired or foreign request
+ *       - ESP_ERR_INVALID_ARG   Invalid argument
+ *       - ESP_ERR_NO_MEM        Allocation failed
+ */
+esp_err_t claw_event_router_reply_result(claw_event_router_handle_t handle, const char *id,
+                                         const claw_execution_context_t *context, char **json);
 
 /**
  * @brief Asynchronous control and completion context passed to injected native actions
@@ -43,7 +214,8 @@ typedef struct {
     void *stop_ctx;                              /*!< Context pointer passed to stop_requested */
     void (*complete)(esp_err_t result, void *ctx); /*!< One-shot completion callback for an accepted action */
     void *complete_ctx;                          /*!< Context pointer passed to complete */
-    const claw_event_t *native_event; /*!< Original native event borrowed only during the synchronous action callback; do not retain for async complete() */
+    const char *event_id; /*!< Borrowed ID of the originating router event. */
+    const claw_event_t *native_event; /*!< Original native event borrowed during the action callback, NULL for other publishers */
 } claw_event_router_action_context_t;
 
 /**
@@ -469,7 +641,8 @@ esp_err_t claw_event_router_replace_rules_json(claw_event_router_handle_t handle
  */
 typedef struct {
     size_t queued, active, parked, admitted_count, admitted_bytes, snapshots, snapshot_bytes; /*!< Current queue, admission, and snapshot metrics */
-    uint64_t revision;                                                                        /*!< Active rules snapshot revision */
+    size_t reply_count, reply_bytes; /*!< Reserved and retained requests and their charged JSON payload bytes */
+    uint64_t revision; /*!< Active rules snapshot revision */
 } claw_event_router_stats_t;
 
 /**

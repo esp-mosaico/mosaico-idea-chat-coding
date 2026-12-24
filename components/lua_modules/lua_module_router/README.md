@@ -164,3 +164,36 @@ Gateway try-admission API so a busy platform does not fill Router active slots.
 ## Delivering an App command
 
 A native device event can match an action such as `{"type":"app_command","input":{"app_id":"player","command":"pause","payload":{},"reply":true}}`. The target manifest must authorize both the rule ID and the native ingress principal. The action completes on queue admission. `router.result(event_id)` includes the requested `command_ids` and the first `command_id`. Use `app.command_result(command_id)` with the originating authority to obtain a business reply. Rules can collect up to four such IDs per event. An offline App is never started by this action.
+
+## Request replies
+
+Set `reply=true` alongside `type="run_script"` to return its JSON result to
+`event_publisher.request`. Ordinary publications ignore this flag. Router checks
+reachability on the execution snapshot before any side effects. A missing match,
+missing responder or ambiguous responders report `no_match`, `no_reply` or
+`duplicate_reply`. Each rule may mark one script. A later auxiliary error appears
+in `result(id)` while the script reply stays available in `reply_result(id)`.
+
+Reply lookup requires the original execution source, principal, Agent and
+Session. `pending` and `not_found` follow the receipt API. The default limits
+are eight pending or retained records, 32 KiB total payload and 300 seconds
+of retention. Active requests and callbacks stay pinned. Older completed
+replies may be evicted for capacity. Script values over the 4 KiB inline
+limit use Lua result references. In `stats()`, `reply_count` and `reply_bytes`
+include the replies charged to these limits, even when Lua shares the bytes.
+Evicting a reply leaves the other readers' results intact. File expiry and
+log retention follow their own limits.
+
+Trusted native publishers can supply a private fallback script, owner command
+or asynchronous native responder per request. The native service receives a
+pinned request with a deadline and cooperative cancellation. It can decline
+before admission or complete exactly once with an immutable value or error.
+A native responder can supply an error receipt through `timeout_reply` to
+identify an admitted operation after its deadline. Late values are discarded.
+Cancellation and shutdown suppress the recovery receipt.
+A busy service returning `ESP_ERR_NOT_FINISHED` has accepted no work. The
+Router retries admission without repeating earlier rule actions. An explicit reply, drop or consuming match suppresses it.
+Independent bound requests may overlap. The publisher polls selected native
+commands on its own worker and cancels abandoned requests. A successful poll
+consumes the command reply. The routing receipt remains available. Emitted events
+inherit neither the fallback nor the right to answer the original request.

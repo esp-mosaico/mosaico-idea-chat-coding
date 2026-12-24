@@ -63,6 +63,7 @@ typedef struct {
     bool visible;                            /*!< Whether the App appears in the Launcher */
     app_registry_manage_mode_t manage_mode;  /*!< Runtime-mutable or read-only storage origin */
     bool background;                         /*!< true for background Apps, false for foreground Apps */
+    bool allow_voice;                        /*!< Voice access to the App, independent of per-command permissions */
     const char *commands_json;               /*!< Optional manifest command permissions JSON, borrowed during foreach */
 } app_registry_entry_t;
 

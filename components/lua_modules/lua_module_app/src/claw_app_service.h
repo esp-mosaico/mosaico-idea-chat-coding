@@ -9,6 +9,7 @@
 #include "app_registry.h"
 #include "claw_lua_runtime.h"
 #include "claw_lua_ipc.h"
+#include "claw_result.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,9 +19,14 @@ extern "C" {
  * @brief Shared App lifecycle and command service handle
  *
  *        Coordinates App execution, package management, and inter-App/native command dispatch for
- *        Launcher, Lua package management, and MCP development.
+ *        Launcher, voice, Lua package management, and MCP development.
  */
 typedef struct claw_app_service_t *claw_app_service_handle_t;
+
+/**
+ * @brief The installed App's entry file could not be read in full
+ */
+#define CLAW_APP_ERR_ENTRY_UNREADABLE ((esp_err_t)0x7e02)
 
 /**
  * @brief App service configuration
@@ -52,7 +58,8 @@ esp_err_t claw_app_service_create(const claw_app_service_config_t *config, claw_
  * @param[in] handle  App service handle; NULL is ignored
  *
  * @return
- *       - ESP_OK  On success, or handle is NULL
+ *       - ESP_OK                 On success, or handle is NULL
+ *       - ESP_ERR_INVALID_STATE  Voice request still active
  */
 esp_err_t claw_app_service_delete(claw_app_service_handle_t handle);
 
@@ -318,6 +325,65 @@ esp_err_t claw_app_service_command_result(claw_app_service_handle_t handle, cons
  * @return True only for a matching active read-only launcher instance
  */
 bool claw_app_service_is_builtin_launcher_job(claw_app_service_handle_t handle, const char *job, const char *app_id);
+
+/**
+ * @brief Visit foreground and background Apps that allow voice access
+ *
+ * @param[in] handle  App service handle
+ * @param[in] visit   Visitor invoked under the registry lock with a borrowed entry
+ * @param[in] ctx     Optional visitor context
+ *
+ * @return
+ *       - ESP_OK               Iteration completed
+ *       - ESP_ERR_INVALID_ARG  Missing handle or visitor
+ *       - Others               Error from the registry or visitor
+ */
+esp_err_t claw_app_service_foreach_voice(claw_app_service_handle_t handle, app_registry_entry_cb_t visit, void *ctx);
+
+/**
+ * @brief Trusted voice request to the App service. The caller may omit UI callbacks.
+ *
+ *        Inputs and callback contexts remain valid until complete, including on cancellation.
+ *        The service copies the descriptor. The completion owns one immutable result reference.
+ */
+typedef struct {
+    const char *arguments; /*!< JSON arguments, never executable paths or source */
+    const claw_execution_context_t *execution; /*!< Trusted voice MCP caller */
+    bool (*stop_requested)(void *ctx); /*!< Cooperative cancellation and deadline */
+    claw_result_handle_t *timeout_reply; /*!< Optional owned error receipt returned to the transport on timeout */
+    void (*complete)(void *ctx, esp_err_t error, claw_result_handle_t result); /*!< Called once after admission */
+    void *ctx; /*!< Control and completion context */
+    void (*opened)(void *ctx, uint32_t generation, const char *app_id); /*!< Optional notification for foreground launches only */
+    void *opened_ctx; /*!< Borrowed presentation context */
+} claw_app_voice_request_t;
+
+/**
+ * @brief Admit a voice operation without blocking the caller on storage or IPC
+ *
+ * @param[in] handle   App service handle
+ * @param[in] request  Trusted request descriptor
+ *
+ * @return
+ *       - ESP_OK               Accepted, completion may already have run
+ *       - ESP_ERR_INVALID_ARG  Incomplete request
+ *       - ESP_ERR_NOT_ALLOWED  Caller is not a voice MCP session
+ *       - CLAW_LUA_ERR_BUSY    Another voice request is active
+ *       - ESP_ERR_NO_MEM       Cannot allocate request or worker
+ */
+esp_err_t claw_app_service_voice_async(claw_app_service_handle_t handle, const claw_app_voice_request_t *request);
+
+/**
+ * @brief Mark the calling App's root job ready for user interaction
+ *
+ * @param[in] handle  App service handle
+ * @param[in] job     Exact root job ID
+ *
+ * @return
+ *       - ESP_OK               Readiness recorded
+ *       - ESP_ERR_INVALID_ARG  Missing service or job
+ *       - ESP_ERR_NOT_FOUND    Instance is no longer running
+ */
+esp_err_t claw_app_service_ready(claw_app_service_handle_t handle, const char *job);
 
 #ifdef __cplusplus
 }
