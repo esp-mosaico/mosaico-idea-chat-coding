@@ -20,7 +20,7 @@ import LinkToSource from '@/components/LinkToSource.astro';
 
 - `name` 与 `exclusive` 最多 **31 个 UTF-8 字节**。`replace=true` 遇到活动冲突任务时会先请求取消并返回 `busy`，须等待旧任务释放后再重新提交。
 - 省略 `timeout_ms` 使用宿主默认时限，显式 `0` 表示持续运行直到取消。普通 Turn 结束不取消后台任务；会话硬取消或关闭会取消其拥有的后台任务。
-- **高危操作审批**：`lua_exec` 及其同步子调用中执行 `system.restart`（含 `sh reboot`）、`storage.format_data` 或 `app.remove` 时会暂停等待发起人确认（超时 60 秒；等待审批期间抑制 `lua_exec` 自动转后台，避免误撤回审批）；`lua_run`、异步子任务、Router、Scheduler、App 与 MCP 调用均返回 `approval_denied`（详见 [安全与权限边界](@lang/develop/architecture/security-model)）。
+- **高危操作审批**：`lua_exec` 及其同步子调用中执行 `system.restart`（含 `sh reboot`）或 `storage.format_data` 时会暂停等待发起人确认（超时 60 秒；等待审批期间抑制 `lua_exec` 自动转后台，避免误撤回审批）；`lua_run`、异步子任务、Router、Scheduler、App 与 MCP 调用均返回 `approval_denied`（详见 [安全与权限边界](@lang/develop/architecture/security-model)）。
 
 ## 结果、日志与内存预算
 

@@ -9,22 +9,7 @@
 #include "lauxlib.h"
 #include <string.h>
 
-#define APP_REMOVE_API "app.remove"
 #define APP_ID_BYTES 64
-
-typedef struct {
-    const char *id;
-    bool readonly;
-} readonly_query_t;
-
-static esp_err_t readonly_visit(const app_registry_entry_t *entry, void *user_ctx)
-{
-    readonly_query_t *query = user_ctx;
-    if (!strcmp(entry->app_id, query->id)) {
-        query->readonly = entry->manage_mode == APP_REGISTRY_MANAGE_MODE_READONLY;
-    }
-    return ESP_OK;
-}
 
 static int package_error(lua_State *L, esp_err_t err, bool remove)
 {
@@ -63,21 +48,6 @@ static bool desktop_control_allowed(lua_State *L)
 static int package_change(lua_State *L, bool remove)
 {
     const char *id = checked_app_id(L, 1, false);
-    if (remove) {
-        // Reject SYSTEM Apps first so the user is never asked to approve a removal that cannot happen.
-        // Unregistered ids still go through removal, which also deletes broken DATA packages.
-        readonly_query_t query = {.id = id};
-        esp_err_t err = app_registry_foreach(readonly_visit, &query);
-        if (err != ESP_OK || query.readonly) {
-            return package_error(L, err != ESP_OK ? err : ESP_ERR_INVALID_STATE, remove);
-        }
-        lua_createtable(L, 0, 1);
-        lua_pushstring(L, id); lua_setfield(L, -2, "app_id");
-        int denied = claw_lua_runtime_require_approval(L, APP_REMOVE_API);
-        if (denied) {
-            return denied;
-        }
-    }
     // Allocate the success receipt before changing storage. Never replay on delivery failure.
     lua_createtable(L, 0, 1);
     lua_pushvalue(L, 1); lua_setfield(L, -2, "app_id");

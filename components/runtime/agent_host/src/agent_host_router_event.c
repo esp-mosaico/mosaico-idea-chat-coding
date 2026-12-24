@@ -37,15 +37,10 @@ static char *operation_message(const agent_host_event_t *view, const claw_agent_
     const char *channel = view->route->channel;
     bool buttons = !strcmp(channel, "telegram") || !strcmp(channel, "feishu");
     const char *reason = cJSON_GetStringValue(cJSON_GetObjectItem(args, "reason"));
-    const char *app = cJSON_GetStringValue(cJSON_GetObjectItem(args, "app_id"));
     const char *root = cJSON_GetStringValue(cJSON_GetObjectItem(args, "data_root"));
     const cJSON *delay = cJSON_GetObjectItem(args, "delay_ms");
     if (!strcmp(call->name, "system.restart") && cJSON_IsNumber(delay) && reason) {
         if (asprintf(&detail, "设备将在 %d 毫秒后重启，连接会暂时中断。\n原因：%s", delay->valueint, reason) < 0) {
-            detail = NULL;
-        }
-    } else if (!strcmp(call->name, "app.remove") && app) {
-        if (asprintf(&detail, "删除应用「%s」？", app) < 0) {
             detail = NULL;
         }
     } else if (!strcmp(call->name, "storage.format_data") && root) {

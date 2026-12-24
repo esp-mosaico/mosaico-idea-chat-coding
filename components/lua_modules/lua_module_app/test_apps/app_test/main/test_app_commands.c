@@ -30,6 +30,7 @@
 #define APP_TEST_EXAMPLE_APP     "hello_app"
 #define APP_TEST_EXAMPLE_FILE    "app_project_example.lua"
 #define APP_TEST_SYSTEM_APP      "system_test"
+#define APP_TEST_MANAGER_APP     "package_manager_test"
 #define APP_TEST_REMOVE_SCRIPT(id) "local ok, err = require('app').remove('" id "'); return ok and 'removed' or err.code"
 
 // Symbols come from target_add_binary_data() in main/CMakeLists.txt.
@@ -287,6 +288,9 @@ TEST_CASE("app commands are bounded per instance and settle when it ends", "[app
     }
     TEST_ASSERT_EQUAL(CLAW_LUA_ERR_BUSY, claw_app_service_send_command(s_fixture.apps, &source, APP_TEST_UI_APP, "ping", "{}",
                                                                        NULL));
+    TEST_ASSERT_EQUAL(CLAW_LUA_ERR_BUSY, claw_app_service_remove(s_fixture.apps, APP_TEST_UI_APP, NULL));
+    const claw_lua_request_t remove_busy = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_UI_APP)};
+    assert_job_value(&remove_busy, &s_agent, "busy");
     TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_cancel(s_fixture.runtime, CLAW_LUA_JOB_BY_ID, ui, &s_launch, NULL));
     assert_job_status(ui, CLAW_LUA_JOB_STOPPED);
 
@@ -302,12 +306,7 @@ TEST_CASE("app commands are bounded per instance and settle when it ends", "[app
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_remove(s_fixture.apps, APP_TEST_PEER_APP, NULL));
 }
 
-static esp_err_t approve_remove(const char *api, const char *args, void *ctx)
-{
-    return api && !strcmp(api, "app.remove") && args && !strcmp(args, "{\"app_id\":\"" APP_TEST_PEER_APP "\"}") ? ESP_OK : ESP_FAIL;
-}
-
-TEST_CASE("agent removal asks for approval only when the App can be removed", "[app][approval]")
+TEST_CASE("Agent removes stopped DATA Apps without approval and leaves SYSTEM Apps intact", "[app][package]")
 {
     char system_root[APP_TEST_PATH_BYTES], system_app[APP_TEST_PATH_BYTES];
     make_dir(claw_test_runner_root(), "system_apps");
@@ -329,9 +328,39 @@ TEST_CASE("agent removal asks for approval only when the App can be removed", "[
     claw_lua_request_t request = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_SYSTEM_APP)};
     assert_job_value(&request, &s_agent, "readonly_app");
     request.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_PEER_APP);
-    assert_job_value(&request, &s_agent, "approval_unavailable");
-    request.on_approval = approve_remove;
     assert_job_value(&request, &s_agent, "removed");
+    assert_job_value(&request, &s_agent, "app_not_found");
+}
+
+TEST_CASE("background jobs, Router scripts and Apps can remove stopped DATA Apps", "[app][package]")
+{
+    claw_execution_context_t background = s_agent;
+    background.approval_policy = CLAW_APPROVAL_DENY;
+    const claw_lua_request_t remove_ui = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_UI_APP)};
+    assert_job_value(&remove_ui, &background, "removed");
+    assert_job_value(&remove_ui, &background, "app_not_found");
+
+    char mgr_dir[APP_TEST_PATH_BYTES];
+    make_dir(s_fixture.apps_root, APP_TEST_MANAGER_APP);
+    join_path(mgr_dir, s_fixture.apps_root, APP_TEST_MANAGER_APP);
+    static const char mgr_manifest[] = "{\"schema_version\":1,\"id\":\"" APP_TEST_MANAGER_APP "\",\"display_name\":\"Mgr Test\",\"entry\":\"main.lua\"}";
+    static const char mgr_entry[] = "local app = require('app'); local r = assert(app.remove('" APP_TEST_PEER_APP "')); "
+                                    "assert(r.app_id == '" APP_TEST_PEER_APP "'); return true";
+    write_file(mgr_dir, &(app_test_file_t) {
+        "launcher.json", (const uint8_t *)mgr_manifest, (const uint8_t *)mgr_manifest + strlen(mgr_manifest)
+    });
+    write_file(mgr_dir, &(app_test_file_t) {
+        "main.lua", (const uint8_t *)mgr_entry, (const uint8_t *)mgr_entry + strlen(mgr_entry)
+    });
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_publish(s_fixture.apps, APP_TEST_MANAGER_APP));
+    claw_lua_job_id_t job;
+    const claw_execution_context_t *desktop = claw_app_service_desktop_context();
+    TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start(s_fixture.apps, APP_TEST_MANAGER_APP, NULL, CLAW_APP_START_REUSE_OR_REPLACE, desktop, job));
+    assert_job_status_for(job, desktop, CLAW_LUA_JOB_DONE);
+
+    const claw_lua_request_t remove_caller = {.code = APP_TEST_REMOVE_SCRIPT(APP_TEST_MANAGER_APP)};
+    assert_job_value(&remove_caller, &s_native, "removed");
+    assert_job_value(&remove_caller, &s_native, "app_not_found");
 }
 
 TEST_CASE("app_project_example template publishes as a valid package", "[app][example]")

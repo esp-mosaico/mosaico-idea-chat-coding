@@ -20,7 +20,7 @@ Each Lua job runs in an isolated Lua 5.5 VM. The application registers modules a
 
 - `name` and `exclusive` are capped at **31 UTF-8 bytes**. With `replace=true`, conflicting active jobs are signalled to stop and the submission returns `busy` until old resources finish releasing.
 - Omitting `timeout_ms` uses the host default; `0` runs until cancelled. Normal turn completion leaves background jobs running; hard session cancellation or closure cancels owned background work.
-- **Critical operation approvals**: inside `lua_exec` (or sync sub-calls), `system.restart` (including `sh reboot`), `storage.format_data`, and `app.remove` pause for user confirmation (60 s timeout; background yielding is suppressed while approval is pending so the turn stays alive). `lua_run`, async child jobs, Router, Scheduler, Apps, and MCP calls receive `approval_denied` (see [Security & Permissions](@lang/develop/architecture/security-model)).
+- **Critical operation approvals**: inside `lua_exec` (or sync sub-calls), `system.restart` (including `sh reboot`) and `storage.format_data` pause for user confirmation (60 s timeout; background yielding is suppressed while approval is pending so the turn stays alive). `lua_run`, async child jobs, Router, Scheduler, Apps, and MCP calls receive `approval_denied` (see [Security & Permissions](@lang/develop/architecture/security-model)).
 
 ## Results, Logs & Memory Budgets
 

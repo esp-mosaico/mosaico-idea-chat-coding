@@ -58,7 +58,7 @@ Key constraints:
 return require("app").publish("light_switch")
 ```
 
-Use `app.remove(id)` to uninstall a DATA App (SYSTEM Apps return `readonly_app`; Agent calls via `lua_exec` require user approval).
+Use `app.remove(id)` to uninstall a stopped DATA App. Any Lua script with access to the `app` module can call `app.publish(id)` and `app.remove(id)` without a confirmation prompt. Check the App ID before removing it. Running Apps return `busy` and built-in SYSTEM Apps return `readonly_app`.
 
 ## Method 2: Remote App Development via MCP
 

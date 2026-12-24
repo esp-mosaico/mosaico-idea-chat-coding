@@ -131,7 +131,7 @@ esp_err_t claw_im_gateway_try_send_message_async(claw_im_gateway_handle_t h, con
     TEST_ASSERT_EQUAL_STRING("chat-A", message->chat_id);
     TEST_ASSERT_EQUAL_UINT(TEST_SESSION_ID, message->session_id);
     TEST_ASSERT_EQUAL_UINT(11, message->approval_request);
-    TEST_ASSERT_NOT_NULL(strstr(message->message, "weather"));
+    TEST_ASSERT_NOT_NULL(strstr(message->message, "bridge test"));
     TEST_ASSERT_NULL(strstr(message->message, "allow "));
     if (!strcmp(message->channel, "qq")) {
         TEST_ASSERT_NOT_NULL(strstr(message->message, "确认 4821"));
@@ -346,7 +346,7 @@ TEST_CASE("app_bridges routes app commands, validates delivery authority, mainta
     atomic_store(&s_im_pending, false);
     request.data.input_requested = (claw_agent_input_requested_event_t) {
         .request_id = 11, .kind = CLAW_AGENT_INPUT_REQUEST_KIND_OPERATION_APPROVAL,
-        .tool_call = {.id = "call-2", .name = "app.remove", .arguments_json = "{\"app_id\":\"weather\"}"}
+        .tool_call = {.id = "call-2", .name = "system.restart", .arguments_json = "{\"delay_ms\":500,\"reason\":\"bridge test\"}"}
     };
     TEST_ASSERT_EQUAL(ESP_OK, publish_agent(&request, NULL));
     TEST_ASSERT_FALSE(atomic_load(&s_im_pending));
