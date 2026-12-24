@@ -12,10 +12,27 @@
 | `im.session.get(options?)` | Return the selected chat session receipt or `nil, err`. |
 | `im.session.select(options)` | Bind a chat to a session and return its receipt; trusted jobs only. |
 | `im.session.command(options)` | Execute a chat session command and return its response; trusted jobs only. |
+| `im.wechat.status()` | Read WeChat connection health when the device integration is available. |
+| `im.wechat.login_start()` | Start or refresh device QR login. |
+| `im.wechat.login_status()` | Read login or save progress. |
+| `im.wechat.login_confirm()` | Submit the displayed account for saving and activation. |
+| `im.wechat.login_cancel()` | Release the current device login. |
 
 ## Behavior
 
 `im` calls the host's IM Gateway and chat-binding service. Backend connections and Agent sessions remain alive after the calling Lua VM exits. The module owns no network connection and does not retain a Lua callback.
+
+## Device login
+
+Check `im.wechat` before use. All functions take no arguments. `status()` returns `{state}` with `disabled`, `unbound`, `connecting`, `connected`, `retrying` or `auth_failed`. A successful inbound poll establishes connectivity.
+
+Only the built-in WeChat App opened from the launcher can call the login functions. Other jobs receive `nil, {code="forbidden", message=...}`. Start, confirm and cancel return `true` on success. Failures return `nil, {code, message}`. An active web login or pending settings change can cause `invalid_state`. Login runs asynchronously. Poll `login_status()` for a table with these fields.
+
+- `status` progresses through `starting`, `waiting_scan`, `scanned` or `redirected`, and `confirmed`. Restart after `expired` or `error`.
+- Display `qr_data_url` as a QR code when waiting for a scan. Never log the code. At `confirmed`, show `account_id` and wait for the user to approve. Credentials stay in native code.
+- After `login_confirm()`, poll for `saving` or `saved`. A changed configuration or a failed apply returns an error. Saving checks the settings revision captured at start.
+
+Cancel or exit the VM to discard an unsubmitted login. Cancellation leaves a submitted settings operation running. Refresh and cancellation invalidate the previous code.
 
 ## Details
 

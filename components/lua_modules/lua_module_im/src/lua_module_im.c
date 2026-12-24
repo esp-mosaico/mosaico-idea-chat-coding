@@ -11,6 +11,8 @@
 #include <string.h>
 #include "claw_im_session_command.h"
 #include "claw_lua_value.h"
+#include "esp_log.h"
+#include "sdkconfig.h"
 #include "esp_timer.h"
 #include "lauxlib.h"
 
@@ -22,6 +24,9 @@ typedef enum { IM_SESSION_GET, IM_SESSION_SELECT, IM_SESSION_COMMAND } session_k
 typedef struct {
     claw_im_gateway_handle_t gateway;
     claw_im_session_handle_t sessions;
+#if CONFIG_CLAW_IM_WECHAT
+    lua_module_im_wechat_t wechat;
+#endif
 } im_module_t;
 typedef struct {
     const char *channel, *chat_id;
@@ -314,6 +319,196 @@ static int session_command(lua_State *L)
     return session(L, IM_SESSION_COMMAND);
 }
 
+#if CONFIG_CLAW_IM_WECHAT
+// Per-VM metadata only. The worker keeps credentials until confirmation or cancellation.
+typedef struct {
+    claw_im_wechat_qr_handle_t qr;
+    uint32_t revision;
+    uint32_t operation;
+    bool active;
+    bool confirmed;
+} login_t;
+
+static const char login_key;
+
+static login_t *get_login(lua_State *L)
+{
+    lua_rawgetp(L, LUA_REGISTRYINDEX, &login_key);
+    login_t *login = lua_touserdata(L, -1);
+    lua_pop(L, 1);
+    return login;
+}
+
+static esp_err_t release_login(login_t *login)
+{
+    if (!login || !login->active) {
+        return ESP_OK;
+    }
+    esp_err_t err = claw_im_wechat_qr_device_cancel(login->qr);
+    if (err == ESP_OK) {
+        login->active = false;
+        login->confirmed = false;
+    }
+    return err;
+}
+
+static void cleanup_login(lua_State *L)
+{
+    if (release_login(get_login(L)) != ESP_OK) {
+        ESP_LOGW("im", "Could not release device login");
+    }
+}
+
+static int wechat_status(lua_State *L)
+{
+    const im_module_t *module = claw_lua_module_context(L, "im");
+    static const char *const states[] = {
+        [CLAW_WECHAT_DISABLED] = "disabled",
+        [CLAW_WECHAT_UNBOUND] = "unbound",
+        [CLAW_WECHAT_CONNECTING] = "connecting",
+        [CLAW_WECHAT_CONNECTED] = "connected",
+        [CLAW_WECHAT_AUTH_FAILED] = "auth_failed",
+        [CLAW_WECHAT_RETRYING] = "retrying",
+    };
+    lua_newtable(L);
+    lua_pushstring(L, states[claw_im_host_wechat_state(module->wechat.host)]);
+    lua_setfield(L, -2, "state");
+    return 1;
+}
+
+static const lua_module_im_wechat_t *login_authority(lua_State *L)
+{
+    const im_module_t *module = claw_lua_module_context(L, "im");
+    const char *job = claw_lua_runtime_job_id(L);
+    claw_lua_runtime_check_interrupt(L);
+    return job && module->wechat.authorize(module->wechat.apps, job) ? &module->wechat : NULL;
+}
+
+static int login_start(lua_State *L)
+{
+    const lua_module_im_wechat_t *api = login_authority(L);
+    if (!api) {
+        return im_error(L, ESP_ERR_NOT_ALLOWED);
+    }
+    login_t *login = get_login(L);
+    if (!login) {
+        login = lua_newuserdata(L, sizeof(*login));
+        *login = (login_t) {
+            .qr = claw_im_host_get_wechat_qr(api->host)
+        };
+        lua_rawsetp(L, LUA_REGISTRYINDEX, &login_key);
+    }
+    if (login->operation || !login->qr) {
+        return im_error(L, ESP_ERR_INVALID_STATE);
+    }
+    uint32_t revision = 0;
+    esp_err_t err = api->revision(api->settings, &revision);
+    if (err == ESP_OK) {
+        err = claw_im_wechat_qr_device_start(login->qr);
+    }
+    if (err != ESP_OK) {
+        return im_error(L, err);
+    }
+    login->active = true;
+    login->confirmed = false;
+    login->revision = revision;
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+static void clear_token(claw_im_wechat_qr_status_t *raw)
+{
+    volatile char *secret = raw->token;
+    for (size_t i = 0; i < sizeof(raw->token); ++i) {
+        secret[i] = 0;
+    }
+}
+
+static int login_status(lua_State *L)
+{
+    const lua_module_im_wechat_t *api = login_authority(L);
+    if (!api) {
+        return im_error(L, ESP_ERR_NOT_ALLOWED);
+    }
+    login_t *login = get_login(L);
+    if (!login || (!login->active && !login->operation)) {
+        return im_error(L, ESP_ERR_INVALID_STATE);
+    }
+    lua_newtable(L);
+    if (login->operation) {
+        bool done = false;
+        esp_err_t result = ESP_OK;
+        esp_err_t err = api->poll(api->settings, login->operation, &done, &result);
+        if (err != ESP_OK || done) {
+            login->operation = 0;
+            if (err != ESP_OK || result != ESP_OK) {
+                return im_error(L, err != ESP_OK ? err : result);
+            }
+        }
+        lua_pushstring(L, done ? "saved" : "saving");
+    } else {
+        claw_im_wechat_qr_status_t raw;
+        esp_err_t err = claw_im_wechat_qr_device_read(login->qr, &raw);
+        if (err != ESP_OK) {
+            return im_error(L, err);
+        }
+        clear_token(&raw);
+        login->confirmed = raw.completed;
+        if (raw.completed) {
+            lua_pushstring(L, raw.account_id);
+            lua_setfield(L, -2, "account_id");
+        } else if (!raw.active) {
+            cleanup_login(L);
+        } else if (raw.qr_data_url[0]) {
+            lua_pushstring(L, raw.qr_data_url);
+            lua_setfield(L, -2, "qr_data_url");
+        }
+        lua_pushstring(L, raw.status);
+    }
+    lua_setfield(L, -2, "status");
+    return 1;
+}
+
+static int login_confirm(lua_State *L)
+{
+    const lua_module_im_wechat_t *api = login_authority(L);
+    if (!api) {
+        return im_error(L, ESP_ERR_NOT_ALLOWED);
+    }
+    login_t *login = get_login(L);
+    if (!login || !login->active || !login->confirmed || login->operation) {
+        return im_error(L, ESP_ERR_INVALID_STATE);
+    }
+    // A completed device session is immutable until this VM refreshes or cancels it.
+    claw_im_wechat_qr_status_t raw;
+    esp_err_t err = claw_im_wechat_qr_device_read(login->qr, &raw);
+    if (err == ESP_OK) {
+        err = raw.completed && raw.token[0] ? api->submit(api->settings, &raw, login->revision, &login->operation)
+              : ESP_ERR_INVALID_STATE;
+        clear_token(&raw);
+    }
+    cleanup_login(L);
+    if (err != ESP_OK) {
+        return im_error(L, err);
+    }
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+static int login_cancel(lua_State *L)
+{
+    if (!login_authority(L)) {
+        return im_error(L, ESP_ERR_NOT_ALLOWED);
+    }
+    esp_err_t err = release_login(get_login(L));
+    if (err != ESP_OK) {
+        return im_error(L, err);
+    }
+    lua_pushboolean(L, true);
+    return 1;
+}
+#endif
+
 static int open_im(lua_State *L)
 {
     static const luaL_Reg functions[] = {
@@ -325,11 +520,22 @@ static int open_im(lua_State *L)
     luaL_newlib(L, functions);
     luaL_newlib(L, sessions);
     lua_setfield(L, -2, "session");
+#if CONFIG_CLAW_IM_WECHAT
+    const im_module_t *module = claw_lua_module_context(L, "im");
+    if (module->wechat.host) {
+        static const luaL_Reg wechat[] = {
+            {"status", wechat_status}, {"login_start", login_start}, {"login_status", login_status},
+            {"login_confirm", login_confirm}, {"login_cancel", login_cancel}, {NULL, NULL}
+        };
+        luaL_newlib(L, wechat);
+        lua_setfield(L, -2, "wechat");
+    }
+#endif
     return 1;
 }
 
 esp_err_t lua_module_im_register(claw_lua_runtime_handle_t runtime, claw_im_gateway_handle_t gateway,
-                                 claw_im_session_handle_t sessions)
+                                 claw_im_session_handle_t sessions, const lua_module_im_wechat_t *wechat)
 {
     if (!runtime || !gateway || !sessions) {
         return ESP_ERR_INVALID_ARG;
@@ -338,6 +544,22 @@ esp_err_t lua_module_im_register(claw_lua_runtime_handle_t runtime, claw_im_gate
     if (!module) {
         return ESP_ERR_NO_MEM;
     }
+#if CONFIG_CLAW_IM_WECHAT
+    if (wechat) {
+        if (!wechat->host || !wechat->authorize || !wechat->revision || !wechat->submit || !wechat->poll) {
+            free(module);
+            return ESP_ERR_INVALID_ARG;
+        }
+        esp_err_t err = claw_lua_runtime_register_cleanup(runtime, cleanup_login);
+        if (err != ESP_OK) {
+            free(module);
+            return err;
+        }
+        module->wechat = *wechat;
+    }
+#else
+    (void)wechat;
+#endif
     module->gateway = gateway;
     module->sessions = sessions;
     esp_err_t err = claw_lua_runtime_register_module(runtime, "im", open_im, module, free);

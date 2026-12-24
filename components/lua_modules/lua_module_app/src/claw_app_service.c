@@ -36,7 +36,7 @@ typedef struct app_instance_t {
     claw_lua_job_id_t job;
     claw_lua_ipc_handle_t endpoint;
     cJSON *commands;
-    bool background;
+    bool background, builtin_launcher;
 } app_instance_t;
 typedef struct command_reply_t {
     struct command_reply_t *next;
@@ -59,6 +59,7 @@ static app_instance_t *find_instance(claw_app_service_handle_t h, const char *id
 typedef struct {
     const char *id;
     char *directory, *entry, *args;
+    bool readonly;
     app_instance_t *instance;
 } app_lookup_t;
 static void instance_free(app_instance_t *instance)
@@ -125,6 +126,7 @@ static esp_err_t lookup(const app_registry_entry_t *entry, void *ctx)
     result->directory = strdup(entry->app_dir);
     result->entry = strdup(entry->entry);
     result->args = strdup(entry->args_json);
+    result->readonly = entry->manage_mode == APP_REGISTRY_MANAGE_MODE_READONLY;
     if (result->instance) {
         result->instance->id = strdup(entry->app_id);
         result->instance->background = entry->background;
@@ -341,6 +343,9 @@ esp_err_t claw_app_service_start(claw_app_service_handle_t h, const char *id, co
             break;
         }
         if (!has_conflict) {
+            instance->builtin_launcher = entry.readonly && !instance->background &&
+                                         context->source == s_desktop_context.source &&
+                                         !strcmp(context->principal, APP_SERVICE_DESKTOP_PRINCIPAL);
             err = claw_lua_ipc_submit(h->runtime, &request, context, &ipc, out_id, &instance->endpoint);
             if (err == ESP_OK) {
                 memcpy(instance->job, out_id, sizeof(instance->job));
@@ -724,4 +729,16 @@ esp_err_t claw_app_service_command_result(claw_app_service_handle_t h, const cla
     }
     xSemaphoreGive(h->commands_lock);
     return err;
+}
+
+bool claw_app_service_is_builtin_launcher_job(claw_app_service_handle_t h, const char *job, const char *app_id)
+{
+    if (!h || !job || !app_id) {
+        return false;
+    }
+    xSemaphoreTake(h->commands_lock, portMAX_DELAY);
+    const app_instance_t *i = find_instance(h, job, true);
+    bool allowed = i && !claw_lua_ipc_is_closed(i->endpoint) && i->builtin_launcher && !strcmp(i->id, app_id);
+    xSemaphoreGive(h->commands_lock);
+    return allowed;
 }

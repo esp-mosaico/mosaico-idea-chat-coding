@@ -80,6 +80,7 @@ void system_ui_home_sync_visibility_locked(system_ui_home_t *home);
 void system_ui_home_set_network_locked(system_ui_home_t *home, const system_ui_network_snapshot_t *network);
 void system_ui_home_set_network_card_open_locked(system_ui_home_t *home, bool open);
 bool system_ui_home_is_network_card_open(const system_ui_home_t *home);
+esp_err_t system_ui_home_prepare_wifi_setup_locked(system_ui_home_t *home);
 void system_ui_home_apply_language_locked(system_ui_home_t *home, system_ui_language_t language);
 esp_err_t system_ui_home_commit_theme_locked(system_ui_home_t *home, system_ui_home_theme_t *next_theme);
 esp_err_t system_ui_home_reload_locked(system_ui_home_t *home);

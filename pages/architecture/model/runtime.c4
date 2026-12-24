@@ -43,7 +43,7 @@ model {
       }
       lua_modules = adapter 'app_lua_modules' {
         description '用 claw_lua_module_registry 添加无状态与服务型 Lua 模块，注入服务引用、claw_restart 句柄与格式化提交函数并安装'
-        metadata { source 'application/edge_agent/main/app_lua_modules.c' }
+        metadata { source 'application/edge_agent/main/app_lua_modules.c; application/edge_agent/main/app_wechat.c' }
       }
       restart = adapter 'claw_restart' {
         description 'main 持有的唯一重启调度对象：一个待执行重启，延时可取消；到期后 prepare 按序停止 app_runtime 再 esp_restart。格式化在调度锁内提交一次性标记，对应重启不可取消'
@@ -192,6 +192,11 @@ model {
   esp.main.lifecycle -[manages]-> esp.lua_modules.app.service '创建；Runtime 排空后释放'
   esp.ui.system_ui -[calls]-> esp.lua_modules.app.service '经宿主回调启动注册 App'
   esp.ui.system_ui -[calls]-> esp.main.ui_bridge '首页可见时尝试读取 Agent 活动'
+  esp.lua_modules.im.api -[calls]-> esp.lua_modules.im.host '微信 Lua App 查询轮询状态，设备和网页互斥扫码'
+  esp.lua_modules.im.api -[calls]-> esp.main.lua_modules '回调校验设备扫码权限，按版本提交绑定并查询结果'
+  esp.main.lua_modules -[calls]-> esp.lua_modules.app.service '校验只读应用的 Launcher 前台实例'
+  esp.main.lua_modules -[calls]-> esp.config '提交用户确认的微信配置'
+  esp.lua_modules.system.api -[calls]-> esp.ui.system_ui '经宿主回调读取语言、选择退出后显示的配网页'
   esp.main.ui_bridge -[calls]-> esp.runtime.agent_host '非阻塞读取活跃轮次、审批等待与最近终态'
   esp.lua_modules.app.service -[calls]-> esp.runtime.app_registry '校验、目录提交与发布/卸载'
   esp.lua_modules.app.service -[calls]-> esp.runtime.claw_lua_runtime '绑定 App 身份、前后台策略和实例代次'

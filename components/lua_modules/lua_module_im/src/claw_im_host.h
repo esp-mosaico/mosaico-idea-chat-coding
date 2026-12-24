@@ -31,6 +31,22 @@ extern "C" {
  */
 typedef struct claw_im_host_t *claw_im_host_handle_t;
 
+/** @brief WeChat receive channel health, independent of QR login progress. */
+typedef enum {
+    CLAW_WECHAT_DISABLED,
+    CLAW_WECHAT_UNBOUND,
+    CLAW_WECHAT_CONNECTING,
+    CLAW_WECHAT_CONNECTED,
+    CLAW_WECHAT_RETRYING,
+    CLAW_WECHAT_AUTH_FAILED,
+} claw_im_wechat_state_t;
+
+/** @brief Read the last poll outcome without borrowing the replaceable backend. */
+claw_im_wechat_state_t claw_im_host_wechat_state(claw_im_host_handle_t handle);
+
+/** @brief Invalidate previous polling success when the station loses its connection. */
+void claw_im_host_wechat_disconnected(claw_im_host_handle_t handle);
+
 /**
  * @brief Trusted native event egress callback (normally the event router)
  *

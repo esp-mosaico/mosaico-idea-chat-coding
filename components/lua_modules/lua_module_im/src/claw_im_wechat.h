@@ -16,6 +16,8 @@ typedef struct {
     const char *storage_root_dir;
     size_t max_inbound_file_bytes;
     bool enable_inbound_attachments;
+    void (*on_poll)(esp_err_t result, void *ctx); // Optional, on the poll task after each attempt.
+    void *poll_ctx; // Borrowed until drain.
 } claw_im_wechat_config_t;
 esp_err_t claw_im_wechat_create(const claw_im_wechat_config_t *config, claw_im_wechat_handle_t *out);
 // Only after successful drain. A changed client clears cursor, deduplication and chat context.

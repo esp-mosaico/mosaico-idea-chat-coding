@@ -118,6 +118,9 @@ void wechat_poll_task(void *ctx)
             break;
         }
         esp_err_t err = poll_once(h);
+        if (h->on_poll && !atomic_load(&h->stop)) {
+            h->on_poll(err, h->poll_ctx);
+        }
         if (err != ESP_OK && !atomic_load(&h->stop)) {
             ESP_LOGW(TAG, "Polling failed: %d", err);
         }

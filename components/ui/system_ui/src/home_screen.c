@@ -683,6 +683,20 @@ bool system_ui_home_is_network_card_open(const system_ui_home_t *home)
     return home && system_ui_home_network_is_open(&home->network_view);
 }
 
+esp_err_t system_ui_home_prepare_wifi_setup_locked(system_ui_home_t *home)
+{
+    if (!home || !home->tileview || !home->home_tile || !home->content_host || !home->network_view.available) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    system_ui_home_set_network_card_open_locked(home, true);
+    if (!system_ui_home_is_network_card_open(home)) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    // Leave the exclusive App screen active until the caller releases the display.
+    lv_tileview_set_tile(home->tileview, home->home_tile, LV_ANIM_OFF);
+    return ESP_OK;
+}
+
 void system_ui_home_apply_language_locked(system_ui_home_t *home, system_ui_language_t language)
 {
     if (!home || home->language == language) {

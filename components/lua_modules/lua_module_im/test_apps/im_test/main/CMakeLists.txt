@@ -7,6 +7,8 @@ idf_component_register(
 
 # Each case scripts the Agent Host through im_test_set_agent(); NVS commits, allocations and PSA AES calls can be made to fail.
 set(wrapped_symbols agent_host_session_create agent_host_session_open agent_host_session_delete agent_host_session_list
+    claw_im_host_get_wechat_qr claw_im_host_wechat_state claw_im_wechat_qr_device_start
+    claw_im_wechat_qr_device_read claw_im_wechat_qr_device_cancel
     nvs_commit calloc psa_import_key psa_cipher_update)
 foreach(symbol ${wrapped_symbols})
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${symbol}")

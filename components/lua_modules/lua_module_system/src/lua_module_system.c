@@ -5,6 +5,8 @@
  */
 #include "system_internal.h"
 #include <stdlib.h>
+#include <string.h>
+#include "claw_lua_ipc.h"
 #include "claw_lua_module.h"
 #include "claw_lua_wait.h"
 #include "lauxlib.h"
@@ -56,6 +58,31 @@ uint32_t system_opt_field(lua_State *L, int index, const char *field, uint32_t f
     return (uint32_t)value;
 }
 
+static int ui_language(lua_State *L)
+{
+    const char *language = system_context(L)->config.ui_language();
+    if (!language) {
+        return claw_lua_module_error(L, "unavailable", "UI language unavailable");
+    }
+    lua_pushstring(L, language);
+    return 1;
+}
+
+static int open_wifi_setup(lua_State *L)
+{
+    const char *instance = claw_lua_ipc_instance(L);
+    const char *job = claw_lua_runtime_job_id(L);
+    if (!instance || !job || strcmp(instance, job) || claw_lua_ipc_background(L)) {
+        return claw_lua_module_error(L, "forbidden", "foreground App required");
+    }
+    esp_err_t err = system_context(L)->config.open_wifi_setup();
+    if (err != ESP_OK) {
+        return claw_lua_module_error(L, err == ESP_ERR_NOT_SUPPORTED ? "unsupported" : "unavailable", esp_err_to_name(err));
+    }
+    lua_pushboolean(L, true);
+    return 1;
+}
+
 int luaopen_system(lua_State *L)
 {
     lua_newtable(L);
@@ -63,6 +90,15 @@ int luaopen_system(lua_State *L)
     system_add_tasks(L);
     system_add_power(L);
     system_add_theme(L);
+    system_context_t *ctx = system_context(L);
+    if (ctx && ctx->config.ui_language) {
+        lua_pushcfunction(L, ui_language);
+        lua_setfield(L, -2, "ui_language");
+    }
+    if (ctx && ctx->config.open_wifi_setup) {
+        lua_pushcfunction(L, open_wifi_setup);
+        lua_setfield(L, -2, "open_wifi_setup");
+    }
     return 1;
 }
 

@@ -248,6 +248,9 @@ void app_bridges_wifi_event(const wifi_manager_event_t *event, void *ctx)
     if (!type) {
         return;
     }
+    if (event->id == WIFI_MANAGER_EVENT_STA_DISCONNECTED) {
+        claw_im_host_wechat_disconnected(bridges->im);
+    }
     cJSON *payload = wifi_event_payload(bridges, event);
     char *text = payload ? cJSON_PrintUnformatted(payload) : NULL;
     cJSON_Delete(payload);

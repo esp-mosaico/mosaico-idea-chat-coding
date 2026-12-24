@@ -434,5 +434,34 @@ TEST_CASE("wechat QR login lifecycle, cancellation, redirects and OOM", "[im_pla
     dispose_qr(two);
     im_mock_wait_claw_tasks();
 
+    reset_state();
+    h = create_qr("https://api.test/one");
+    atomic_store(&s_block_kind, 1);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_wechat_qr_start_login(h, NULL, false));
+    wait_blocked();
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_im_wechat_qr_device_start(h));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_wechat_qr_device_cancel(h));
+    wait_status(h, "starting", s);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_wechat_qr_cancel_login(h));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_wechat_qr_device_start(h));
+    atomic_store(&s_release_http, true);
+    for (unsigned i = 0; i < 6500; ++i) {
+        TEST_ASSERT_EQUAL(ESP_OK, claw_im_wechat_qr_device_read(h, s));
+        if (s->completed) {
+            break;
+        }
+        QR_DELAY_MS(1);
+    }
+    TEST_ASSERT_TRUE(s->completed);
+    TEST_ASSERT_EQUAL_STRING("one-token", s->token);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_im_wechat_qr_get_status(h, s));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_im_wechat_qr_start_login(h, NULL, true));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, claw_im_wechat_qr_cancel_login(h));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_im_wechat_qr_device_cancel(h));
+    wait_status(h, "cancelled", s);
+    TEST_ASSERT_FALSE(s->token[0]);
+    dispose_qr(h);
+    im_mock_wait_claw_tasks();
+
     im_mock_real_free(s);
 }

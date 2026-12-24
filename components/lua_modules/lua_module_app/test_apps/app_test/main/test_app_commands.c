@@ -262,6 +262,7 @@ TEST_CASE("repeated Launcher selections reuse the App until it exits", "[app]")
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start(s_fixture.apps, APP_TEST_UI_APP, NULL, CLAW_APP_START_REUSE_OR_REPLACE, &s_launch, initial));
     TEST_ASSERT_EQUAL(ESP_OK, claw_app_service_start(s_fixture.apps, APP_TEST_UI_APP, NULL, CLAW_APP_START_REUSE_OR_REPLACE, &s_launch, repeated));
     TEST_ASSERT_EQUAL_STRING(initial, repeated);
+    TEST_ASSERT_FALSE(claw_app_service_is_builtin_launcher_job(s_fixture.apps, initial, APP_TEST_UI_APP));
     TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_cancel(s_fixture.runtime, CLAW_LUA_JOB_BY_ID, initial, &s_launch, NULL));
     assert_job_status(initial, CLAW_LUA_JOB_STOPPED);
 

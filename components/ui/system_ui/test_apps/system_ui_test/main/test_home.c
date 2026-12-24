@@ -349,7 +349,6 @@ static void test_network_view(lv_display_t *display)
     TEST_ASSERT_FALSE(lv_obj_has_flag(image, LV_OBJ_FLAG_HIDDEN));
     TEST_ASSERT_FALSE(lv_obj_has_flag(caption, LV_OBJ_FLAG_HIDDEN));
     TEST_ASSERT_EQUAL_UINT(0, lv_obj_get_child_count(content));
-
     // Long press on the home content host triggers theme cycling without relying on network view.
     s_next_theme_calls = 0;
     send_pointer(indev, 240, 240, LV_INDEV_STATE_PRESSED);
@@ -357,6 +356,14 @@ static void test_network_view(lv_display_t *display)
     send_pointer(indev, 240, 240, LV_INDEV_STATE_RELEASED);
     advance(50);
     TEST_ASSERT_EQUAL_UINT(1, s_next_theme_calls);
+    TEST_ASSERT_FALSE(system_ui_home_is_network_card_open(&s_home));
+    TEST_ASSERT_EQUAL(ESP_OK, system_ui_home_prepare_wifi_setup_locked(&s_home));
+    TEST_ASSERT_TRUE(system_ui_home_is_network_card_open(&s_home));
+    system_ui_home_apply_language_locked(&s_home, SYSTEM_UI_LANGUAGE_ZH_CN);
+    TEST_ASSERT_EQUAL(SYSTEM_UI_LANGUAGE_ZH_CN, s_home.language);
+    system_ui_home_apply_language_locked(&s_home, SYSTEM_UI_LANGUAGE_EN);
+    TEST_ASSERT_EQUAL(SYSTEM_UI_LANGUAGE_EN, s_home.language);
+    system_ui_home_set_network_card_open_locked(&s_home, false);
     TEST_ASSERT_FALSE(system_ui_home_is_network_card_open(&s_home));
     lv_indev_delete(indev);
 }

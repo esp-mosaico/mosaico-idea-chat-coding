@@ -150,6 +150,11 @@ claw_im_session_handle_t claw_im_host_get_session(claw_im_host_handle_t h)
     return (void *)1;
 }
 
+void claw_im_host_wechat_disconnected(claw_im_host_handle_t h)
+{
+    (void)h;
+}
+
 void claw_im_catalog_notify(claw_im_catalog_handle_t h)
 {
     (void)h;

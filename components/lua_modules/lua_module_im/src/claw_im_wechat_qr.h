@@ -64,7 +64,7 @@ esp_err_t claw_im_wechat_qr_create(const claw_im_wechat_qr_config_t *config, cla
  * @return
  *       - ESP_OK                 Login started or already active (when force is false)
  *       - ESP_ERR_INVALID_ARG    handle is NULL, or account_id is too long or invalid UTF-8
- *       - ESP_ERR_INVALID_STATE  Lifecycle operation in progress or object is closing
+ *       - ESP_ERR_INVALID_STATE  Device owns login, lifecycle operation in progress or object is closing
  *       - ESP_ERR_TIMEOUT        Timed out acquiring status mutex
  *       - ESP_ERR_NO_MEM         Failed to spawn the QR login worker task
  */
@@ -78,7 +78,7 @@ esp_err_t claw_im_wechat_qr_start_login(claw_im_wechat_qr_handle_t handle, const
  * @return
  *       - ESP_OK                 On success
  *       - ESP_ERR_INVALID_ARG    handle is NULL
- *       - ESP_ERR_INVALID_STATE  Lifecycle operation in progress
+ *       - ESP_ERR_INVALID_STATE  Lifecycle operation in progress or device owns login
  *       - ESP_ERR_TIMEOUT        Timed out acquiring status mutex
  */
 esp_err_t claw_im_wechat_qr_cancel_login(claw_im_wechat_qr_handle_t handle);
@@ -92,9 +92,17 @@ esp_err_t claw_im_wechat_qr_cancel_login(claw_im_wechat_qr_handle_t handle);
  * @return
  *       - ESP_OK               On success
  *       - ESP_ERR_INVALID_ARG  handle or out is NULL
+ *       - ESP_ERR_INVALID_STATE  Device owns the login
  *       - ESP_ERR_TIMEOUT      Timed out acquiring status mutex
  */
 esp_err_t claw_im_wechat_qr_get_status(claw_im_wechat_qr_handle_t handle, claw_im_wechat_qr_status_t *out);
+
+// Single serialized device controller. Start refuses a running web login, and owns
+// the session (including completed credentials) until cancel. Web callers cannot
+// replace, read or cancel a device session. A second device start refreshes the QR.
+esp_err_t claw_im_wechat_qr_device_start(claw_im_wechat_qr_handle_t handle);
+esp_err_t claw_im_wechat_qr_device_read(claw_im_wechat_qr_handle_t handle, claw_im_wechat_qr_status_t *out);
+esp_err_t claw_im_wechat_qr_device_cancel(claw_im_wechat_qr_handle_t handle);
 
 /**
  * @brief Permanently stop the WeChat QR login manager and wait for its worker to exit

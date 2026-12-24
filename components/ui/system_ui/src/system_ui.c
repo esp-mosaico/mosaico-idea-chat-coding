@@ -767,6 +767,29 @@ esp_err_t system_ui_set_language(system_ui_language_t language)
     return err;
 }
 
+const char *system_ui_get_language(void)
+{
+    if (system_ui_lock() != ESP_OK) {
+        return NULL;
+    }
+    const char *language = s_runtime.home.language == SYSTEM_UI_LANGUAGE_EN ? "en" : "zh-CN";
+    system_ui_unlock();
+    return language;
+}
+
+esp_err_t system_ui_prepare_wifi_setup(void)
+{
+    esp_err_t err = ESP_ERR_NOT_SUPPORTED;
+#if LV_USE_QRCODE
+    ESP_RETURN_ON_ERROR(system_ui_lock(), SYSTEM_UI_TAG, "lock failed");
+    if (s_runtime.started) {
+        err = system_ui_home_prepare_wifi_setup_locked(&s_runtime.home);
+    }
+    system_ui_unlock();
+#endif
+    return err;
+}
+
 esp_err_t system_ui_show_home(void)
 {
     ESP_RETURN_ON_ERROR(system_ui_lock(), SYSTEM_UI_TAG, "lock failed");

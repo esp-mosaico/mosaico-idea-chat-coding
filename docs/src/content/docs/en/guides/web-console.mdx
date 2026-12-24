@@ -26,6 +26,10 @@ export const LiveBadge = () => <Badge text="Applies at runtime" variant="success
 
 Connect your computer or phone to the **same LAN** as the device, or connect directly to the device's **SoftAP hotspot** (default SSID `esp-claw-XXXXXX`, where `XXXXXX` is derived from the device MAC).
 
+On devices with a screen, tap the home screen to show the network QR code:
+- **Offline with hotspot active**: scan the code or select the hotspot shown on the screen in your phone's Wi-Fi settings, then open the displayed URL (default `http://192.168.4.1`) in your browser and configure Wi-Fi in **Basic Settings**.
+- **Connected to Wi-Fi**: join the same Wi-Fi network shown on the screen, then scan the code to open the Web Console.
+
 Open in your browser:
 - `http://esp-claw.local/`
 - or `http://<device-ip>/`

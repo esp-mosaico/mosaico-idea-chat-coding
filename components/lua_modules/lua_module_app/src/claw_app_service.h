@@ -308,6 +308,17 @@ esp_err_t claw_app_service_reply(claw_app_service_handle_t handle, const char *i
 esp_err_t claw_app_service_command_result(claw_app_service_handle_t handle, const claw_app_command_source_t *source,
                                           const char *id, char **out_json);
 
+/**
+ * @brief Check whether a job is the active foreground root of a read-only App opened by the launcher
+ *
+ * @param[in] handle  App service handle
+ * @param[in] job     Exact runtime job ID
+ * @param[in] app_id  Expected registry App ID
+ *
+ * @return True only for a matching active read-only launcher instance
+ */
+bool claw_app_service_is_builtin_launcher_job(claw_app_service_handle_t handle, const char *job, const char *app_id);
+
 #ifdef __cplusplus
 }
 #endif

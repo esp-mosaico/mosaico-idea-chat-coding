@@ -27,6 +27,7 @@ struct claw_im_wechat_qr_t {
     atomic_bool live, closing;
     atomic_uint generation;
     claw_im_wechat_api_handle_t api;
+    bool device_owned; // Under mutex. Device credentials must never reach HTTP callers.
     claw_im_wechat_qr_status_t status; // Mutex-owned, never borrowed by the worker during IO.
     char initial_base[160];            // Immutable.
     struct wechat_qr_job_t job;        // Worker-owned.
