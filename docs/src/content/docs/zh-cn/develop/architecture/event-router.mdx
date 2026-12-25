@@ -65,3 +65,15 @@ actions -> producers: "emit_event (<= 8 hops) / out_message"
 | 内存终态回执保留数 | 32 条 / 最多 128 条（重启清空） |
 
 - CPU 循环通过 Lua hook 响应协作取消；已接纳但因超时被取消的外部动作不会自动重放。
+
+## 请求和回复
+
+`claw_event_router_request` 在接纳前预留回复记录。结果线程在锁外交付一次终态回调，脚本值不会写入 `last_result` 或公开的路由回执。`claw_event_router_reply_result` 按原调用方身份查询。`CONFIG_CLAW_ROUTER_REPLY_COUNT`、`CONFIG_CLAW_ROUTER_REPLY_BYTES`、`CONFIG_CLAW_ROUTER_REPLY_INLINE_BYTES` 和 `CONFIG_CLAW_ROUTER_REPLY_TTL_S` 分别限制记录数、总字节、脚本内联字节和保留时间。
+
+原生调用方可通过 `claw_event_router_request_bound` 为本次请求绑定默认脚本、调用方命令或异步服务。可达的 `reply=true` 动作接管回复。`drop` 或 `consume_on_match` 会阻止默认动作。命令由调用方在自己的任务中通过 `claw_event_router_poll_command` 执行一次，退出时须取消未完成的请求。独立绑定的调用可并发，因此查询和停止命令能在后台脚本运行时执行。转发事件不会继承绑定。
+
+异步 `native` 响应处理器应立即返回。返回 `ESP_OK` 后须完成一次回调，允许在返回前完成。回调接管一个 `claw_result_handle_t` 引用。`ESP_ERR_NOT_FINISHED` 表示尚未接单，Router 可在原期限内重试。其他错误表示拒绝。即使取消，事件和执行上下文仍有效至回调完成。执行前检查 `stop_requested`。使用 `claw_event_router_poll_command` 读取原生异步回复时，`serve` 传入 `NULL`。
+
+已受理的操作可能在超时后完成。原生响应处理器可在调用 `complete` 前将一条 `CLAW_RESULT_ERROR` 类型的查询回执交给 `*timeout_reply`。超时后 Router 只返回这条回执并丢弃迟到的业务结果。正常完成、取消或停止时，Router 释放备用回执。
+
+回复回调借用只读结果。如需在回调返回后继续读取，请在回调内调用 `claw_result_retain`。`claw_event_router_poll_command` 返回 `ESP_OK` 时会消费这条命令回复，并交给调用方一个引用。普通路由回执仍可查询。每个持有的引用都要用 `claw_result_release` 释放。持有结果不会延长任务记录、日志或结果文件的保留时间。

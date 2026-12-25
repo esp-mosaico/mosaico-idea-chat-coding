@@ -56,6 +56,12 @@ export type CpuCounters = { total: number; idle: number[] };
 export type StatusInfo = {
   board?: string;
   firmware_version?: string;
+  xiaozhi?: {
+    state: string; error: string; transport_error?: string;
+    wake_active?: boolean; wake_error?: string;
+    generation: number; sent_frames: number; played_frames: number; agent_calls: number;
+    last_opened_app?: string;
+  };
   memory?: {
     internal_total?: number;
     internal_free: number;
@@ -63,6 +69,7 @@ export type StatusInfo = {
     internal_largest_block: number;
     psram_total?: number;
     psram_free: number;
+    tasks?: number;
     http_stack_free: number;
   };
   /** Cumulative run time counters; absent when the firmware lacks FreeRTOS run time stats. */

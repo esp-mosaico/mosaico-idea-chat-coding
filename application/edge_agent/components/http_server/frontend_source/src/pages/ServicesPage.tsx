@@ -1,12 +1,13 @@
 import { Button } from '../components/ui/Button';
 import { ConfigApplyStatus } from '../components/ui/ConfigApplyStatus';
-import { For, Show, type Component } from 'solid-js';
+import { For, Show, createEffect, type Component } from 'solid-js';
 import { t } from '../i18n';
-import { appConfig, componentAvailable } from '../state/config';
+import { appStatus, componentAvailable, reloadStatus } from '../state/config';
 import type { AppConfig } from '../api/client';
 import { createConfigTab } from '../state/configTab';
 import { TabShell } from '../components/layout/TabShell';
 import { PageHeader } from '../components/ui/PageHeader';
+import { TextInput } from '../components/ui/FormField';
 import { Switch } from '../components/ui/Switch';
 import { Banner } from '../components/ui/Banner';
 import { SavePanel } from '../components/ui/SavePanel';
@@ -14,9 +15,10 @@ import { SkillsLabAccount } from '../components/system/SkillsLabAccount';
 
 type ServiceForm = Pick<
   AppConfig,
-  'scheduler_enabled' | 'time_sync_enabled' | 'mcp_server_enabled'
+  'scheduler_enabled' | 'time_sync_enabled' | 'mcp_server_enabled' | 'xiaozhi_enabled' | 'xiaozhi_wake_enabled' | 'xiaozhi_ota_url'
 >;
 const entries = [
+  { key: 'xiaozhi_enabled', label: 'serviceXiaozhi', component: 'xiaozhi' },
   { key: 'scheduler_enabled', label: 'serviceScheduler', component: 'scheduler' },
   { key: 'time_sync_enabled', label: 'serviceTimeSync', component: 'time_sync' },
   { key: 'mcp_server_enabled', label: 'serviceMcpServer', component: 'mcp_server' },
@@ -27,12 +29,25 @@ export const ServicesPage: Component<{ onRestartRequest: () => void }> = (props)
     tab: 'services',
     groups: ['services'],
     toForm: (config) => ({
+      xiaozhi_enabled: config.xiaozhi_enabled ?? 'true',
+      xiaozhi_wake_enabled: config.xiaozhi_wake_enabled ?? 'true',
+      xiaozhi_ota_url: config.xiaozhi_ota_url ?? '',
       scheduler_enabled: config.scheduler_enabled ?? 'true',
       time_sync_enabled: config.time_sync_enabled ?? 'true',
       mcp_server_enabled: config.mcp_server_enabled ?? 'true',
     }),
-    fromForm: (form) => ({ ...form }),
+    fromForm: (form) => ({ ...form, xiaozhi_ota_url: form.xiaozhi_ota_url.trim() }),
   });
+  const voice = () => appStatus()?.xiaozhi;
+  createEffect(
+    () => componentAvailable('xiaozhi') && tab.form.xiaozhi_enabled === 'true',
+    (active) => {
+      if (!active) return;
+      void reloadStatus().catch(() => undefined);
+      const timer = window.setInterval(() => void reloadStatus().catch(() => undefined), 2000);
+      return () => window.clearInterval(timer);
+    },
+  );
   const save = async () => {
     await tab.save();
   };
@@ -65,6 +80,25 @@ export const ServicesPage: Component<{ onRestartRequest: () => void }> = (props)
             />
           )}
         </For>
+        <Show when={componentAvailable('xiaozhi') && tab.form.xiaozhi_enabled === 'true'}>
+          <Show when={voice()?.wake_active !== undefined}>
+            <Switch label={t('serviceXiaozhiWake')} hint={t('serviceXiaozhiWakeHint')}
+              checked={tab.form.xiaozhi_wake_enabled === 'true'}
+              onChange={(checked) => tab.setForm((draft) => { draft.xiaozhi_wake_enabled = checked ? 'true' : 'false'; })} />
+          </Show>
+          <TextInput label={t('serviceXiaozhiUrl')} value={tab.form.xiaozhi_ota_url}
+            onInput={(event) => tab.setForm((draft) => { draft.xiaozhi_ota_url = event.currentTarget.value; })} />
+          <Show when={voice()}>{(status) => (
+            <div aria-live="polite" class="space-y-2">
+              <p>{t('serviceXiaozhiState')} · {status().state}{status().error !== 'ESP_OK' && ' · ' + status().error}</p>
+              <Show when={status().wake_active}><p>{t('serviceXiaozhiWakeActive')}</p></Show>
+              <Show when={status().wake_error}>
+                <Banner kind="error" message={t('serviceXiaozhiWake') + ' · ' + status().wake_error} />
+              </Show>
+              <Show when={status().transport_error}><p class="break-words">{status().transport_error}</p></Show>
+            </div>
+          )}</Show>
+        </Show>
         <SkillsLabAccount />
       </div>
       <SavePanel

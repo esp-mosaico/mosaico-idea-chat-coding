@@ -20,8 +20,14 @@
 #include "mcp_server_settings.h"
 #include "skills_lab_settings.h"
 #include "time_settings.h"
+#include "xiaozhi_settings.h"
 #if CONFIG_APP_SYSTEM_UI_ENABLE
 #include "system_ui_settings.h"
+#endif
+#if CONFIG_APP_XIAOZHI
+#define AVAILABLE_xiaozhi true
+#else
+#define AVAILABLE_xiaozhi false
 #endif
 #if CONFIG_CLAW_IM_TG
 #define AVAILABLE_im_telegram true
@@ -92,6 +98,7 @@ const app_config_provider_t app_config_providers[] = {
     {&time_sync_settings_schema, "services", AVAILABLE_time_sync, true, false},
     {&mcp_server_settings_schema, "services", AVAILABLE_mcp_server, true, false},
     {&skills_lab_settings_schema, "services", AVAILABLE_skills_lab, true, false},
+    {&xiaozhi_settings_schema, "services", AVAILABLE_xiaozhi, true, false},
     {&time_settings_schema, "time", true, false, false},
 #if CONFIG_APP_SYSTEM_UI_ENABLE
     {&system_ui_settings_schema, "system_ui", true, true, false},

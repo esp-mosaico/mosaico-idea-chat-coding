@@ -6,15 +6,20 @@
 
 #include <string.h>
 
+#include "audio_hub.h"
 #include "bsp/esp_mosaico.h"
 #include "claw_paths.h"
 #include "claw_utils_file.h"
 #include "esp_board_manager_includes.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "gen_board_revisions.h"
 #include "mosaico_camera_service.h"
 #include "mosaico_integration.h"
+#include "periph_i2s.h"
 #include "sdkconfig.h"
 
 #if CONFIG_MOSAICO_NAND_STORAGE_ENABLE
@@ -52,9 +57,50 @@ void mosaico_integration_set_storage_unavailable_cb(void (*cb)(esp_err_t error, 
     s_nand_storage.on_unavailable_ctx = ctx;
 }
 
+/* I2S installs its DMA interrupts on the core calling the driver. Board
+ * Manager owns the configuration and handle until this synchronous call returns. */
+typedef struct {
+    void *config;
+    int size;
+    void **handle;
+    SemaphoreHandle_t done;
+    esp_err_t result;
+} i2s_init_request_t;
+
+#define I2S_INIT_STACK_BYTES 4096
+
+static void init_i2s_task(void *arg)
+{
+    i2s_init_request_t *request = arg;
+    request->result = periph_i2s_init(request->config, request->size, request->handle);
+    xSemaphoreGive(request->done);
+    vTaskDelete(NULL);
+}
+
+static esp_err_t init_audio_i2s(void *config, int size, void **handle)
+{
+    StaticSemaphore_t done_storage;
+    i2s_init_request_t request = {
+        .config = config,
+        .size = size,
+        .handle = handle,
+        .done = xSemaphoreCreateBinaryStatic(&done_storage),
+    };
+    if (xTaskCreatePinnedToCore(init_i2s_task, "i2s_init", I2S_INIT_STACK_BYTES, &request,
+                                uxTaskPriorityGet(NULL), NULL, AUDIO_HUB_TASK_CORE) != pdPASS) {
+        vSemaphoreDelete(request.done);
+        return ESP_ERR_NO_MEM;
+    }
+    xSemaphoreTake(request.done, portMAX_DELAY);
+    vSemaphoreDelete(request.done);
+    return request.result;
+}
+
 /* The generated tables describe v1.1 / v1.2; v1.0 boards apply the v1_0 revision before any driver starts. */
 esp_err_t esp_board_runtime_pre_init(void)
 {
+    ESP_RETURN_ON_ERROR(esp_board_periph_set_ops("i2s_audio_out", init_audio_i2s, periph_i2s_deinit), TAG, "set TX ops");
+    ESP_RETURN_ON_ERROR(esp_board_periph_set_ops("i2s_audio_in", init_audio_i2s, periph_i2s_deinit), TAG, "set RX ops");
     bsp_board_variant_t variant = BSP_BOARD_VARIANT_V1_2;
     esp_err_t err = bsp_board_variant_get(&variant);
     if (err != ESP_OK) {

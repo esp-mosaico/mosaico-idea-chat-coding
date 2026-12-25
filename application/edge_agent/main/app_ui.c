@@ -158,6 +158,137 @@ static esp_err_t get_agent_activity(system_ui_agent_activity_t *out, void *ctx)
 }
 #endif
 
+#if CONFIG_APP_XIAOZHI
+static esp_err_t voice_open(void *ctx, uint32_t *generation, bool *owned)
+{
+    claw_xiaozhi_handle_t service = app_runtime_acquire_voice(ctx);
+    if (!service) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = claw_xiaozhi_try_open(service, generation, owned);
+    app_runtime_release(ctx);
+    return err;
+}
+
+static esp_err_t voice_end(void *ctx, uint32_t generation)
+{
+    claw_xiaozhi_handle_t service = app_runtime_acquire_voice(ctx);
+    if (!service) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = claw_xiaozhi_try_end(service, generation);
+    app_runtime_release(ctx);
+    return err;
+}
+
+static system_ui_voice_phase_t voice_phase(const claw_xiaozhi_update_t *view)
+{
+    const char *state = view->status.state;
+    if (view->status.binding_session && !strcmp(state, "ready")) {
+        return SYSTEM_UI_VOICE_BOUND;
+    }
+    if (view->status.binding_session && !strcmp(state, "error")) {
+        return SYSTEM_UI_VOICE_BINDING_FAILED;
+    }
+    if (!strcmp(state, "ready") || !strcmp(state, "disabled")) {
+        return SYSTEM_UI_VOICE_ENDED;
+    }
+    if (!strcmp(state, "error")) {
+        return SYSTEM_UI_VOICE_FAILED;
+    }
+    if (!strcmp(state, "pairing")) {
+        return SYSTEM_UI_VOICE_PAIRING;
+    }
+    if (!strcmp(state, "stopping")) {
+        return SYSTEM_UI_VOICE_STOPPING;
+    }
+    if (view->calling_tool) {
+        return SYSTEM_UI_VOICE_TOOL;
+    }
+    if (!strcmp(state, "speaking")) {
+        // The server can announce tts.start well before the first sentence.
+        return view->waiting ? SYSTEM_UI_VOICE_WAITING : SYSTEM_UI_VOICE_SPEAKING;
+    }
+    if (!strcmp(state, "listening")) {
+        return view->waiting ? SYSTEM_UI_VOICE_WAITING : SYSTEM_UI_VOICE_LISTENING;
+    }
+    return SYSTEM_UI_VOICE_CONNECTING;
+}
+
+static esp_err_t voice_peek(void *ctx, system_ui_voice_phase_t *phase)
+{
+    claw_xiaozhi_handle_t service = app_runtime_acquire_voice(ctx);
+    if (!service) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    claw_xiaozhi_update_t view;
+    esp_err_t err = claw_xiaozhi_try_peek(service, &view);
+    app_runtime_release(ctx);
+    if (err == ESP_OK) {
+        *phase = voice_phase(&view);
+    }
+    return err;
+}
+
+static system_ui_voice_work_t work_phase(const char *phase)
+{
+    if (!phase) {
+        return SYSTEM_UI_WORK_NONE;
+    }
+    if (!strcmp(phase, "pending")) {
+        return SYSTEM_UI_WORK_BACKGROUND;
+    }
+    static const char *const names[] = {
+        [SYSTEM_UI_WORK_RUNNING] = "running", [SYSTEM_UI_WORK_BACKGROUND] = "background",
+        [SYSTEM_UI_WORK_CANCELLING] = "cancelling", [SYSTEM_UI_WORK_DONE] = "done",
+        [SYSTEM_UI_WORK_CANCELLED] = "cancelled", [SYSTEM_UI_WORK_TIMEOUT] = "timeout",
+        [SYSTEM_UI_WORK_UNKNOWN] = "unknown",
+    };
+    for (size_t i = 1; i < sizeof(names) / sizeof(names[0]); ++i) {
+        if (!strcmp(phase, names[i])) {
+            return (system_ui_voice_work_t)i;
+        }
+    }
+    return SYSTEM_UI_WORK_FAILED;
+}
+
+static esp_err_t voice_read(void *ctx, uint32_t generation, system_ui_voice_snapshot_t *out)
+{
+    _Static_assert(SYSTEM_UI_VOICE_TURNS == CLAW_XIAOZHI_CHAT_TURNS, "Voice history limits must match");
+    claw_xiaozhi_handle_t service = app_runtime_acquire_voice(ctx);
+    if (!service) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    claw_xiaozhi_update_t view;
+    const claw_xiaozhi_text_t text = {
+        .user = out->user, .user_size = sizeof(out->user),
+        .reply = out->reply, .reply_size = sizeof(out->reply),
+        .result = out->result, .result_size = sizeof(out->result),
+        .completed_task = out->task_phase >= SYSTEM_UI_WORK_DONE ? out->background_task : 0,
+    };
+    esp_err_t err = claw_xiaozhi_try_read(service, generation, out->revision, &view, &text);
+    app_runtime_release(ctx);
+    if (err == ESP_OK) {
+        out->phase = voice_phase(&view);
+        out->error = view.status.error;
+        strlcpy(out->activation_code, view.status.activation_code, sizeof(out->activation_code));
+        strlcpy(out->activation_url, view.status.activation_url, sizeof(out->activation_url));
+        strlcpy(out->activation_hint, view.status.activation_hint, sizeof(out->activation_hint));
+        out->subtitles_unavailable = view.subtitles_unavailable;
+        out->revision = view.revision;
+        out->first = view.first;
+        out->turn = view.turn;
+        out->more = view.more;
+        strlcpy(out->tool, view.tool, sizeof(out->tool));
+        out->tool_phase = work_phase(view.tool_phase);
+        out->background_task = view.background_task;
+        out->task_phase = work_phase(view.task_phase);
+        out->task_undelivered = view.task_delivery_error != NULL;
+    }
+    return err;
+}
+#endif
+
 esp_err_t app_ui_start(app_runtime_handle_t runtime, app_config_handle_t settings)
 {
     wifi_settings_t wifi_cfg;
@@ -170,6 +301,11 @@ esp_err_t app_ui_start(app_runtime_handle_t runtime, app_config_handle_t setting
 #endif
         .request_theme = request_theme,
         .theme_ctx = settings,
+#if CONFIG_APP_XIAOZHI
+        .voice = {
+            .open = voice_open, .end = voice_end, .read = voice_read, .peek = voice_peek, .user_ctx = runtime,
+        },
+#endif
     };
     system_ui_settings_t config;
     ui.home_theme_read_error = app_config_read(settings, system_ui_settings_schema.id, &config, sizeof(config));

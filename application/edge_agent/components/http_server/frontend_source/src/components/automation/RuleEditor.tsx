@@ -145,9 +145,10 @@ export const RuleEditor: Component<Props> = (props) => {
                 }
                 onType={(type: RuleActionType) =>
                   setRule((draft) => {
-                    draft.actions[index()] = { ...blankAction(type), fail_open: action.fail_open };
+                    draft.actions[index()] = { ...blankAction(type), fail_open: action.fail_open, reply: undefined };
                   })
                 }
+                onReply={(value) => setRule((draft) => { draft.actions[index()]!.reply = value || undefined; })}
                 onFailOpen={(value) => setRule((draft) => { draft.actions[index()]!.fail_open = value; })}
                 onMove={(to) => setRule((draft) => { draft.actions = moveItem([...draft.actions], index(), to); })}
                 onRemove={() => setRule((draft) => { draft.actions.splice(index(), 1); })}

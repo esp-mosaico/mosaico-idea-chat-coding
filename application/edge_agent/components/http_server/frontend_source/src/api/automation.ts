@@ -59,7 +59,7 @@ export const RULE_ACTION_TYPES = [
   'drop',
 ] as const;
 export type RuleActionType = (typeof RULE_ACTION_TYPES)[number];
-export type RuleAction = { type: RuleActionType; input?: Record<string, unknown>; fail_open?: boolean };
+export type RuleAction = { type: RuleActionType; input?: Record<string, unknown>; fail_open?: boolean; reply?: boolean };
 
 export type Rule = {
   id: string;

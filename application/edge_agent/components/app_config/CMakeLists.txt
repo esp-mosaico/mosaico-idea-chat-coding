@@ -17,6 +17,7 @@ idf_component_register(
         lua_module_scheduler
         lua_module_mcp_server
         lua_module_pkg
+        lua_module_xiaozhi
         claw_utils
         esp_timer
         freertos

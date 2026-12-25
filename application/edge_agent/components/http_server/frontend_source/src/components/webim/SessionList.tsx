@@ -18,12 +18,13 @@ type SessionListProps = {
 };
 export const sessionLabel = (session?: WebImSession) =>
   session?.title ||
-  (session?.source && session.source !== 'web'
+  (session?.source && session.source !== 'web' && session.source !== 'xiaozhi'
     ? `${session.source} · ${session.alias}`
     : t('chatNew'));
 export const sourceLabel = (source: string) =>
   ({
     web: 'Web',
+    xiaozhi: t('serviceXiaozhi'),
     wechat: t('imWechatTitle'),
     telegram: t('imTelegramTitle'),
     feishu: t('imFeishuTitle'),
@@ -56,6 +57,7 @@ export const SessionList: Component<SessionListProps> = (props) => (
           each={[
             ...new Set([
               'web',
+              'xiaozhi',
               'wechat',
               'telegram',
               'feishu',

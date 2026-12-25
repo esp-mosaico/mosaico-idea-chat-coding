@@ -69,6 +69,51 @@ menu "App Config"
             help
                 Expose bounded MCP discovery and client calls through the mcp_client Lua module.
 
+        config APP_XIAOZHI
+            bool "Enable Xiaozhi voice conversations"
+            depends on APP_EVENT_ROUTER && SPIRAM
+            default y if ESP_BOARD_DEV_AUDIO_CODEC_SUPPORT
+            select LV_USE_QRCODE if APP_SYSTEM_UI_ENABLE
+            help
+                Build the voice service and its Lua module. Voice is enabled by default
+                and can be disabled in Services. Opus uses the codec implementation directly.
+
+        config APP_XIAOZHI_EVAL
+            bool "Test only: inject Xiaozhi PCM and mock all MCP calls"
+            depends on APP_XIAOZHI
+            default n
+            help
+                Enable /api/xiaozhi/eval on a trusted test network only.
+                Replace the microphone with uploaded PCM, disable wake words
+                and intercept all tools/call requests before execution.
+
+        config APP_XIAOZHI_WAKE_WORD
+            bool "Build local Xiaozhi wake word detection"
+            depends on APP_XIAOZHI && ESP_BOARD_DEV_AUDIO_CODEC_SUPPORT && !APP_XIAOZHI_EVAL
+            depends on IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32S31 || IDF_TARGET_ESP32P4
+            default n
+            help
+                Embed the Mandarin "Ni hao Xiao Zhi" WakeNet9 model in the
+                application image. Local wake-word detection is enabled by default
+                and can be turned off in Services. Check the application partition size on your board.
+
+        # Keep the manifest condition defined even when the prompt above is hidden.
+        config APP_XIAOZHI_WAKE_MODEL
+            string
+            default "wn9_nihaoxiaozhi_tts" if APP_XIAOZHI_WAKE_WORD
+            default "none"
+
+        config APP_XIAOZHI_STACK_PSRAM
+            bool "Place the Xiaozhi voice worker stack in PSRAM"
+            depends on APP_XIAOZHI && SPIRAM && FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+            depends on SPI_FLASH_AUTO_SUSPEND
+            default n
+            help
+                Allocate the 32 KiB voice task stack in PSRAM. Discovery accesses
+                NVS on this task and requires flash auto-suspend. Enabling voice
+                fails if the stack cannot be allocated. ESP-MQTT stack placement
+                is configured separately for all MQTT clients.
+
         config APP_MCP_SERVER
             bool "Enable MCP server with Lua and App development tools (trusted LAN only)"
             select LUA_MODULE_MCP_SERVER_DEVELOPMENT

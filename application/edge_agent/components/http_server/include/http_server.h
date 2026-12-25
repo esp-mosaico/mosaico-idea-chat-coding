@@ -16,6 +16,8 @@
 extern "C" {
 #endif
 
+struct cJSON;
+
 #define HTTP_SERVER_WIFI_IP_SIZE   16 /*!< IPv4 address string buffer size, including the NUL terminator */
 #define HTTP_SERVER_WIFI_SSID_SIZE 33 /*!< SSID buffer size, including the NUL terminator */
 #define HTTP_SERVER_WIFI_MODE_SIZE 16 /*!< Wi-Fi mode label buffer size, including the NUL terminator */
@@ -91,6 +93,12 @@ typedef struct {
     claw_im_catalog_handle_t catalog;    /*!< IM catalog handle */
     claw_im_wechat_qr_handle_t wechat_qr; /*!< WeChat QR login handle; NULL when WeChat login is not compiled in */
     claw_event_router_handle_t router;   /*!< Event router handle; NULL when the event router is not compiled in */
+    void (*voice_status)(void *ctx, struct cJSON *json); /*!< Optional Xiaozhi status snapshot under the runtime lease */
+    esp_err_t (*voice_control)(void *ctx, bool start); /*!< Publish the manual voice trigger or end the conversation */
+#if CONFIG_APP_XIAOZHI_EVAL
+    esp_err_t (*voice_eval)(void *ctx, char **pcm, size_t bytes, struct cJSON *out); /*!< Takes PCM on admission */
+#endif
+    void *voice_ctx;                     /*!< Borrowed context for the voice callbacks */
     claw_service_ref_handle_t scheduler; /*!< Scheduler reference; NULL when not compiled in */
     claw_service_ref_handle_t pkg;       /*!< Skills Lab package manager reference; NULL when not compiled in */
 } http_server_runtime_t;
