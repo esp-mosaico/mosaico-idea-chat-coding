@@ -1,0 +1,7 @@
+config AGENT_HOST_INTERNAL_WORKER
+    bool "Keep the Agent event worker and its session index in internal RAM"
+    default n
+    help
+        Use internal memory for the event task stack, host control block and
+        session pointer table scanned on every poll. Session payloads and
+        route history continue to use the default allocator.

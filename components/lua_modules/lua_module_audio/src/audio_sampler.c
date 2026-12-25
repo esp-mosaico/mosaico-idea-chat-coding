@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "audio_core.h"
+#include "audio_hub.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -417,7 +418,8 @@ static esp_err_t audio_sample_player_start(audio_sample_player_handle_t s)
         xSemaphoreGive(s->lock);
         return ESP_ERR_INVALID_STATE;
     }
-    if (xTaskCreate(sample_player_task, "audio_sample_player", SAMPLE_PLAYER_TASK_STACK, s, SAMPLE_PLAYER_TASK_PRIORITY, NULL) != pdPASS) {
+    if (xTaskCreatePinnedToCore(sample_player_task, "audio_sample_player", SAMPLE_PLAYER_TASK_STACK, s,
+                                SAMPLE_PLAYER_TASK_PRIORITY, NULL, AUDIO_HUB_TASK_CORE) != pdPASS) {
         xSemaphoreGive(s->lock);
         return ESP_ERR_NO_MEM;
     }

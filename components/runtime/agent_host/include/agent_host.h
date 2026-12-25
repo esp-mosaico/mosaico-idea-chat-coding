@@ -47,6 +47,7 @@ typedef struct {
     const claw_agent_event_t *event;       /*!< Borrowed underlying Rust event for AGENT_HOST_STREAM; NULL otherwise */
     const agent_host_reply_route_t *route; /*!< Borrowed reply route for the turn; NULL for non-stream notices */
     const char *text;                      /*!< Complete aggregated output text at OUTPUT_END; NULL otherwise */
+    esp_err_t delivery_error;              /*!< Output aggregation failed; ESP_OK for ordinary stream events */
 } agent_host_event_t;
 
 /**
@@ -313,6 +314,13 @@ esp_err_t agent_host_session_list(agent_host_handle_t handle, const claw_executi
 esp_err_t agent_host_session_submit(agent_host_handle_t handle, const claw_execution_context_t *ctx,
                                     uint32_t id, const char *text);
 
+/** Excludes ephemeral and restricted sessions from a shared catalog. Does not open a session. */
+bool agent_host_session_is_private(agent_host_handle_t handle, uint32_t id);
+
+/** Interrupt only the exclusive prompt with this reply route. Stale routes return ESP_ERR_NOT_FOUND. */
+esp_err_t agent_host_session_cancel_exclusive(agent_host_handle_t handle, const claw_execution_context_t *ctx,
+                                              uint32_t id);
+
 /**
  * @brief Submit input to an open session, interrupting first or answering a pending request
  *
@@ -339,8 +347,15 @@ esp_err_t agent_host_session_submit(agent_host_handle_t handle, const claw_execu
 esp_err_t agent_host_session_input(agent_host_handle_t handle, const claw_execution_context_t *ctx,
                                    uint32_t id, uint32_t request_id, const char *text);
 
+/** @brief The session already has an input, turn or permission request. */
+#define AGENT_HOST_ERR_BUSY ((esp_err_t)0x7e20)
+
 /**
  * @brief Control and completion callbacks for agent_host_session_input_async()
+ *
+ *        Exclusive admission requires a channel, chat and correlation ID.
+ *        AGENT_HOST_ERR_BUSY is terminal for this attempt. An unavailable lock
+ *        returns ESP_ERR_NOT_FINISHED and allows retry before the deadline.
  */
 typedef struct {
     const char *sender_id;                   /*!< Native IM sender, copied during admission */
@@ -349,6 +364,7 @@ typedef struct {
     int64_t deadline_us;                     /*!< Optional absolute deadline on esp_timer_get_time() clock; 0 for none */
     void (*complete)(esp_err_t result, void *ctx); /*!< Required completion callback reporting actor acceptance result */
     void *complete_ctx;                      /*!< Context passed to complete */
+    bool exclusive; /*!< Require an idle public session and append without interrupting another turn */
 } agent_host_input_control_t;
 
 /**
@@ -377,6 +393,7 @@ typedef struct {
  *       - ESP_ERR_NOT_ALLOWED    Caller is not authorized for this session
  *       - ESP_ERR_INVALID_STATE  stop_requested() is true, service is stopping, session is not open, or request_id is stale
  *       - ESP_ERR_NOT_FINISHED   Service/runtime lock is busy or session already has a pending input receipt
+ *       - AGENT_HOST_ERR_BUSY    Exclusive admission refused because the session is busy
  *       - ESP_ERR_TIMEOUT        control->deadline_us has already expired
  *       - ESP_ERR_INVALID_SIZE   Route fields invalid or text exceeds 64 KiB
  *       - ESP_ERR_NO_MEM         max_pending_inputs, allocation, or Rust input quota exhausted
@@ -511,6 +528,23 @@ esp_err_t agent_host_session_close(agent_host_handle_t handle, const claw_execut
  */
 esp_err_t agent_host_session_delete(agent_host_handle_t handle, const claw_execution_context_t *ctx,
                                     uint32_t id);
+
+/**
+ * @brief Roll back a newly created session before its first accepted input
+ *
+ * @param[in] handle  Agent host handle
+ * @param[in] ctx     Original creator's execution context
+ * @param[in] id      Non-zero session identifier
+ *
+ * @return
+ *       - ESP_OK                 Session discarded
+ *       - AGENT_HOST_ERR_BUSY    Session is in use or no longer known to be unused
+ *       - ESP_ERR_INVALID_ARG    Invalid handle, context or ID
+ *       - ESP_ERR_NOT_ALLOWED    Caller is not the original creator
+ *       - Others                 Error from claw_agent_session_delete()
+ */
+esp_err_t agent_host_session_discard_unused(agent_host_handle_t handle, const claw_execution_context_t *ctx,
+                                            uint32_t id);
 
 /**
  * @brief Synchronously look up the reply route of an active or recently observed turn

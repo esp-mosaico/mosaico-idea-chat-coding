@@ -6,6 +6,7 @@
 /* audio_capture — see include/audio_capture.h. */
 
 #include "audio_capture.h"
+#include "audio_hub.h"
 
 #include <inttypes.h>
 #include <stdatomic.h>
@@ -542,7 +543,8 @@ esp_err_t audio_capture_start(const audio_capture_config_t *config,
     }
 
     h->running = true;
-    BaseType_t tres = xTaskCreate(capture_task, "audio_capture", AUDIO_CAPTURE_TASK_STACK, h, AUDIO_CAPTURE_TASK_PRIO, &h->task);
+    BaseType_t tres = xTaskCreatePinnedToCore(capture_task, "audio_capture", AUDIO_CAPTURE_TASK_STACK, h,
+                                              AUDIO_CAPTURE_TASK_PRIO, &h->task, AUDIO_HUB_TASK_CORE);
     if (tres != pdPASS) {
         h->running = false;
         capture_free_all(h);
@@ -816,8 +818,8 @@ esp_err_t audio_capture_sub_flush(audio_capture_sub_handle_t sub)
     esp_err_t err = ESP_OK;
     if (sub->state != SUB_OPEN || sub->ring == NULL) {
         err = ESP_ERR_INVALID_STATE;
-    } else {
-        (void)xStreamBufferReset(sub->ring);
+    } else if (xStreamBufferReset(sub->ring) != pdPASS) {
+        err = ESP_FAIL;
     }
     xSemaphoreGive(sub->io_mtx);
     xSemaphoreGive(h->mtx);

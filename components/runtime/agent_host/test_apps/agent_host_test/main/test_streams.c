@@ -74,6 +74,7 @@ typedef struct {
 static struct {
     agent_host_handle_t service;
     atomic_uint observed, outputs, errors, closes, pending, responded, deleted, observed_ends, reject_outputs;
+    atomic_int delivery_error;
     atomic_bool callback_entered, callback_blocked, delete_in_callback;
     char output_routes[MAX_OUTPUTS][OUTPUT_ROUTE_BYTES];
     char output_texts[MAX_OUTPUTS][OUTPUT_TEXT_BYTES];
@@ -118,6 +119,7 @@ static esp_err_t observe(const agent_host_event_t *e, void *ctx)
             break;
         }
         case CLAW_AGENT_EVENT_KIND_ERROR:
+            atomic_store(&s_streams.delivery_error, e->delivery_error);
             atomic_fetch_add(&s_streams.errors, 1);
             break;
         case CLAW_AGENT_EVENT_KIND_CLOSED:
@@ -342,16 +344,18 @@ TEST_CASE("streams keep chat routes, authorization and output budgets per Sessio
     TEST_ASSERT_FALSE(agent_host_session_operation(service, id, &snapshot));
     TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, agent_host_session_respond_im(service, a.channel, a.chat_id, "alice", id, 44, "allow 44"));
 
-    // Output over the budget fails the turn; text after ERROR is never delivered.
+    // A failed delivery is distinct from the subsequent actor error.
     claw_agent_double_emit(id, CLAW_AGENT_EVENT_KIND_OUTPUT_DELTA, 0, "01234567890123456");
     claw_agent_double_emit(id, CLAW_AGENT_EVENT_KIND_OUTPUT_END, 0, NULL);
     agent_host_test_wait_counter(&s_streams.errors, 1);
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_SIZE, atomic_load(&s_streams.delivery_error));
     TEST_ASSERT_EQUAL(3, atomic_load(&s_streams.outputs));
     claw_agent_double_emit(id, CLAW_AGENT_EVENT_KIND_ERROR, 0, "failure");
     claw_agent_double_emit(id, CLAW_AGENT_EVENT_KIND_OUTPUT_DELTA, 0, "hidden");
     claw_agent_double_emit(id, CLAW_AGENT_EVENT_KIND_OUTPUT_END, 0, NULL);
     claw_agent_double_emit(id, CLAW_AGENT_EVENT_KIND_TURN_ENDED, 4, NULL);
     agent_host_test_wait_counter(&s_streams.errors, 2);
+    TEST_ASSERT_EQUAL(ESP_OK, atomic_load(&s_streams.delivery_error));
 
     // Model and MCP callers only reach the Sessions they own.
     uint32_t child = agent_host_test_new_session(service, &model);

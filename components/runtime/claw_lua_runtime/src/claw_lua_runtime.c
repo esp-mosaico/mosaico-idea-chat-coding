@@ -58,7 +58,6 @@ typedef struct {
     claw_lua_request_t request;
     claw_execution_context_t context;
     claw_lua_job_status_t status;
-    claw_lua_vm_outcome_t outcome;
     claw_lua_scope_handle_t scope;
     unsigned depth;
     int64_t finished_us;
@@ -76,9 +75,7 @@ typedef struct {
     size_t capture_tail_start;
     size_t capture_tail_length;
     uint64_t capture_total;
-    char *value_json;
-    char *reference_json;
-    char *error;
+    claw_result_handle_t result;
     claw_lua_budget_handle_t budget;
     claw_lua_ipc_handle_t ipc;
     char *app_id;
@@ -147,9 +144,19 @@ static bool runtime_writable(claw_lua_runtime_handle_t handle, const char *path)
            (handle->config.temp_root && runtime_under(handle->config.temp_root, path));
 }
 
+static bool runtime_under_casefold(const char *root, const char *path)
+{
+    size_t length = strlen(root);
+    return !strncasecmp(root, path, length) && (path[length] == '/' || path[length] == '\0');
+}
+
 bool claw_lua_runtime_path_allowed(claw_lua_runtime_handle_t handle, const char *path)
 {
     if (!handle || !path || path[0] != '/' || strstr(path, "..") || strchr(path, '\\')) {
+        return false;
+    }
+    if (handle->config.private_dir &&
+            (!claw_lua_path_canonical(path) || runtime_under_casefold(handle->config.private_dir, path))) {
         return false;
     }
     return runtime_under(handle->config.system_root, path) || runtime_writable(handle, path);
@@ -165,16 +172,14 @@ const char *claw_lua_runtime_command_module(lua_State *L)
     return claw_lua_runtime_from_state(L)->config.command_module;
 }
 
-static bool runtime_under_casefold(const char *root, const char *path)
-{
-    size_t length = strlen(root);
-    return !strncasecmp(root, path, length) && (path[length] == '/' || path[length] == '\0');
-}
-
 bool claw_lua_runtime_path_access(lua_State *L, const char *path, bool write, bool recursive)
 {
     claw_lua_runtime_handle_t handle = claw_lua_runtime_from_state(L);
     if (!claw_lua_runtime_path_allowed(handle, path) || !claw_lua_path_canonical(path)) {
+        return false;
+    }
+    const char *private_dir = handle->config.private_dir;
+    if (private_dir && write && recursive && runtime_under_casefold(path, private_dir)) {
         return false;
     }
     if (write && !runtime_writable(handle, path)) {
@@ -229,7 +234,9 @@ static void runtime_job_free(lua_job_t *job)
     free((void *)job->context.channel); free((void *)job->context.chat_id);
     free((void *)job->context.correlation_id);
     free((void *)job->context.event_lane);
-    free(job->log); free(job->capture); free(job->value_json); free(job->reference_json); free(job->error);
+    free(job->log);
+    free(job->capture);
+    claw_result_release(job->result);
     claw_lua_ipc_release(job->ipc);
     free(job->app_id);
     claw_lua_budget_release(job->budget);
@@ -238,12 +245,15 @@ static void runtime_job_free(lua_job_t *job)
 }
 
 // The error is not script output, so report failures on the console with its first line.
-static void runtime_log_failure(const lua_job_t *job, claw_lua_job_status_t status)
+static void runtime_log_failure(const lua_job_t *job, claw_lua_job_status_t status, const char *error)
 {
     if (status != CLAW_LUA_JOB_FAILED && status != CLAW_LUA_JOB_TIMEOUT) {
         return;
     }
-    const char *error = job->error ? job->error : job->value_json ? job->value_json : "no error detail";
+    if (!error) {
+        error = job->result && claw_result_kind(job->result) == CLAW_RESULT_ERROR ?
+                claw_result_data(job->result) : "no error detail";
+    }
     size_t length = strcspn(error, "\n");
     char line[LUA_RUNTIME_FAILURE_LOG_BYTES];
     snprintf(line, sizeof(line), "job %s (%s) %s: %.*s", job->id,
@@ -475,6 +485,54 @@ static void runtime_event(lua_job_t *job)
     }
 }
 
+static claw_result_handle_t runtime_error(claw_lua_vm_outcome_t outcome, const char *message, const char *path)
+{
+    const char *code = outcome == CLAW_LUA_VM_RESULT_ERROR ? "result_delivery_failed" :
+                       outcome == CLAW_LUA_VM_TIMEOUT ? "timeout" :
+                       outcome == CLAW_LUA_VM_STOPPED ? "cancelled" : "execution_failed";
+    cJSON *error = cJSON_CreateObject();
+    bool ok = error && cJSON_AddStringToObject(error, "code", code) &&
+              cJSON_AddStringToObject(error, "message", message ? message : "execution resources unavailable");
+    if (message && strstr(message, "stack traceback:")) {
+        ok = ok && cJSON_AddStringToObject(error, "traceback", message) &&
+             cJSON_AddBoolToObject(error, "traceback_truncated", strstr(message, "[traceback truncated]") != NULL);
+    }
+    if (path) {
+        ok = ok && cJSON_AddStringToObject(error, "path", path);
+    }
+    char *json = ok ? cJSON_PrintUnformatted(error) : NULL;
+    cJSON_Delete(error);
+    return claw_result_take(CLAW_RESULT_ERROR, json);
+}
+
+// Seal exactly one payload before publishing terminal status. Synchronous children
+// use the same result and error encoding without acquiring a job slot.
+static claw_lua_job_status_t runtime_execute(claw_lua_vm_call_t *call, claw_lua_result_sink_handle_t sink,
+                                             const lua_job_t *job, claw_result_handle_t *result)
+{
+    char *error = NULL;
+    claw_lua_vm_outcome_t outcome = call && sink ? claw_lua_vm_execute(call, &error) : CLAW_LUA_VM_SCRIPT_ERROR;
+    const char *message = error;
+    *result = NULL;
+    if (outcome == CLAW_LUA_VM_OK || outcome == CLAW_LUA_VM_BUSINESS_ERROR) {
+        if (claw_lua_result_finish(sink, outcome == CLAW_LUA_VM_BUSINESS_ERROR, result) != ESP_OK) {
+            outcome = CLAW_LUA_VM_RESULT_ERROR;
+            message = "script executed; result could not be committed";
+        }
+    }
+    if (!*result) {
+        *result = runtime_error(outcome, message, job ? job->request.path : NULL);
+    }
+    claw_lua_job_status_t status = outcome == CLAW_LUA_VM_OK ? CLAW_LUA_JOB_DONE :
+                                   outcome == CLAW_LUA_VM_STOPPED ? CLAW_LUA_JOB_STOPPED :
+                                   outcome == CLAW_LUA_VM_TIMEOUT ? CLAW_LUA_JOB_TIMEOUT : CLAW_LUA_JOB_FAILED;
+    if (job) {
+        runtime_log_failure(job, status, message);
+    }
+    free(error);
+    return status;
+}
+
 static void runtime_job_task(void *arg)
 {
     lua_job_t *job = arg;
@@ -487,45 +545,27 @@ static void runtime_job_task(void *arg)
     size_t inline_limit = job->request.max_inline_result_bytes ?
                           job->request.max_inline_result_bytes : handle->config.max_inline_result_bytes;
     esp_err_t err = claw_lua_result_sink_create(handle->results, inline_limit, &job->context, &sink);
-    claw_lua_vm_call_t *call = calloc(1, sizeof(*call));
-    if (err == ESP_OK && call) {
+    claw_lua_approval_t approval = {.poll = job->request.on_approval, .ctx = job->request.completion_ctx};
+    claw_lua_vm_call_t *call = err == ESP_OK ? calloc(1, sizeof(*call)) : NULL;
+    if (call) {
         call->runtime = handle; call->request = &job->request; call->context = &job->context;
         call->job_id = job->id; call->scope = job->scope; call->depth = job->depth; call->deadline_us = job->deadline_us;
         call->ipc = job->ipc;
         call->app_id = job->app_id;
         call->app_instance = job->app_instance;
         call->background = job->background;
-        claw_lua_approval_t approval = {.poll = job->request.on_approval, .ctx = job->request.completion_ctx};
         call->approval = &approval;
         call->budget = job->budget; call->log = runtime_log; call->log_ctx = job;
         call->write = claw_lua_result_write; call->write_ctx = sink;
-        job->outcome = claw_lua_vm_execute(call, &job->error);
-        if (job->outcome == CLAW_LUA_VM_OK || job->outcome == CLAW_LUA_VM_BUSINESS_ERROR) {
-            err = claw_lua_result_finish(sink, &job->value_json, &job->reference_json);
-            if (err != ESP_OK) {
-                job->outcome = CLAW_LUA_VM_RESULT_ERROR;
-                free(job->error);
-                job->error = strdup("script executed; result could not be committed");
-            }
-        }
-    } else {
-        job->outcome = CLAW_LUA_VM_SCRIPT_ERROR;
-        job->error = strdup("cannot allocate execution resources");
     }
+    claw_lua_job_status_t status = runtime_execute(call, sink, job, &job->result);
     free(call);
     claw_lua_result_sink_delete(sink);
     claw_lua_ipc_finish(job->ipc);
     xSemaphoreTake(handle->mutex, portMAX_DELAY);
     job->finished_us = esp_timer_get_time();
-    switch (job->outcome) {
-    case CLAW_LUA_VM_OK: job->status = CLAW_LUA_JOB_DONE; break;
-    case CLAW_LUA_VM_STOPPED: job->status = CLAW_LUA_JOB_STOPPED; break;
-    case CLAW_LUA_VM_TIMEOUT: job->status = CLAW_LUA_JOB_TIMEOUT; break;
-    default: job->status = CLAW_LUA_JOB_FAILED; break;
-    }
-    claw_lua_job_status_t status = job->status;
+    job->status = status;
     xSemaphoreGive(handle->mutex);
-    runtime_log_failure(job, status);
     // The record remains pinned until callbacks complete, including reentrant get.
     if (job->request.on_complete) {
         job->request.on_complete(job->id, job->status, job->request.completion_ctx);
@@ -678,6 +718,36 @@ esp_err_t claw_lua_runtime_submit(claw_lua_runtime_handle_t handle, const claw_l
     return runtime_submit(handle, request, context, out_id, NULL, NULL, NULL);
 }
 
+#ifndef CONFIG_CLAW_LUA_DEFAULT_YIELD_MS
+// The standalone host fixture builds without Kconfig.
+#define CONFIG_CLAW_LUA_DEFAULT_YIELD_MS 3000
+#endif
+
+size_t claw_lua_runtime_inline_limit(claw_lua_runtime_handle_t handle)
+{
+    return handle ? handle->config.max_inline_result_bytes : 0;
+}
+
+uint32_t claw_lua_foreground_wait_ms(const uint32_t *yield_time_ms, uint32_t timeout_ms)
+{
+    uint32_t wait = yield_time_ms ? *yield_time_ms : CONFIG_CLAW_LUA_DEFAULT_YIELD_MS;
+    return timeout_ms && wait >= timeout_ms ? 0 : wait;
+}
+
+esp_err_t claw_lua_runtime_submit_tool(claw_lua_runtime_handle_t handle, const claw_lua_request_t *request,
+                                       const claw_execution_context_t *context, const uint32_t *yield_time_ms,
+                                       uint32_t *out_wait_ms, claw_lua_job_id_t out_id)
+{
+    if (!handle || !request || !request->on_complete) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint32_t timeout = request->timeout_set ? request->timeout_ms : handle->config.default_timeout_ms;
+    if (out_wait_ms) {
+        *out_wait_ms = claw_lua_foreground_wait_ms(yield_time_ms, timeout);
+    }
+    return claw_lua_runtime_submit(handle, request, context, out_id);
+}
+
 esp_err_t claw_lua_ipc_submit(claw_lua_runtime_handle_t handle, const claw_lua_request_t *request,
                               const claw_execution_context_t *context, const claw_lua_ipc_config_t *config,
                               claw_lua_job_id_t id, claw_lua_ipc_handle_t *endpoint)
@@ -797,27 +867,10 @@ static cJSON *runtime_job_json(const lua_job_t *job, bool result)
             ok = ok && output && cJSON_AddRawToObject(root, "output", output);
             free(output);
         }
-        if (job->value_json) {
-            ok = ok && cJSON_AddRawToObject(root, job->outcome == CLAW_LUA_VM_BUSINESS_ERROR ? "error" : "value", job->value_json);
-        }
-        if (job->reference_json) {
-            ok = ok && cJSON_AddRawToObject(root, "result_ref", job->reference_json);
-        }
-        if (job->error || (job->status != CLAW_LUA_JOB_DONE && !job->value_json && !job->reference_json)) {
-            cJSON *error = cJSON_AddObjectToObject(root, "error");
-            ok = ok && error && cJSON_AddStringToObject(error, "code",
-                                                        job->outcome == CLAW_LUA_VM_RESULT_ERROR ? "result_delivery_failed" :
-                                                        job->outcome == CLAW_LUA_VM_TIMEOUT ? "timeout" :
-                                                        job->outcome == CLAW_LUA_VM_STOPPED ? "cancelled" : "execution_failed") &&
-                 cJSON_AddStringToObject(error, "message", job->error ? job->error : "execution resources unavailable");
-            if (job->error && strstr(job->error, "stack traceback:")) {
-                ok = ok && cJSON_AddStringToObject(error, "traceback", job->error) &&
-                     cJSON_AddBoolToObject(error, "traceback_truncated", strstr(job->error, "[traceback truncated]") != NULL);
-            }
-            if (job->request.path) {
-                ok = ok && cJSON_AddStringToObject(error, "path", job->request.path);
-            }
-        }
+        // If the terminal error itself could not be allocated, a later
+        // reader can still observe the job status after memory recovers.
+        ok = ok && cJSON_AddRawToObject(root, job->result ? claw_result_field(job->result) : "error",
+                                        job->result ? claw_result_data(job->result) : "{\"code\":\"no_memory\"}");
     }
     if (!ok) {
         cJSON_Delete(root);
@@ -848,6 +901,49 @@ static esp_err_t runtime_snapshot_encode(cJSON *root, claw_lua_job_snapshot_t *o
         return ESP_ERR_NO_MEM;
     }
     out->length = strlen(out->json);
+    return ESP_OK;
+}
+
+esp_err_t claw_lua_runtime_acquire_result(claw_lua_runtime_handle_t h, const char *id,
+                                          const claw_execution_context_t *context, claw_result_handle_t *result)
+{
+    if (!h || !id || !runtime_context_valid(context) || !result) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *result = NULL;
+    xSemaphoreTake(h->mutex, portMAX_DELAY);
+    lua_job_t *job = runtime_find_locked(h, CLAW_LUA_JOB_BY_ID, id, context);
+    esp_err_t err = ESP_ERR_NOT_FOUND;
+    if (job) {
+        if (!claw_lua_job_status_terminal(job->status)) {
+            err = ESP_ERR_NOT_FINISHED;
+        } else {
+            *result = claw_result_retain(job->result);
+            err = *result ? ESP_OK : ESP_ERR_NO_MEM;
+        }
+    }
+    xSemaphoreGive(h->mutex);
+    return err;
+}
+
+esp_err_t claw_lua_runtime_has_active(claw_lua_runtime_handle_t h, const claw_execution_context_t *context,
+                                      const char *app_id, const char *directory, bool *active)
+{
+    if (!h || !runtime_context_valid(context) || !active || (app_id && !*app_id) || (directory && !*directory)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *active = false;
+    xSemaphoreTake(h->mutex, portMAX_DELAY);
+    for (size_t i = 0; i < h->config.max_jobs; ++i) {
+        const lua_job_t *job = h->jobs[i];
+        if (job && job->active && runtime_owned(job, context) &&
+                ((!app_id && !directory) || (app_id && job->app_id && !strcmp(app_id, job->app_id)) ||
+                 (directory && job->request.path && runtime_under_casefold(directory, job->request.path)))) {
+            *active = true;
+            break;
+        }
+    }
+    xSemaphoreGive(h->mutex);
     return ESP_OK;
 }
 
@@ -1149,6 +1245,10 @@ esp_err_t claw_lua_runtime_create(const claw_lua_runtime_config_t *config, claw_
             config->max_inline_result_bytes > config->max_result_bytes || !config->log_bytes ||
             !config->result_storage_bytes || !config->result_ttl_seconds ||
             config->task_stack_bytes < LUA_RUNTIME_TASK_STACK_MIN || !config->max_nested_depth ||
+            (config->private_dir && (!claw_lua_path_canonical(config->private_dir) ||
+                                     !runtime_under(config->data_root, config->private_dir) ||
+                                     runtime_under_casefold(config->private_dir, config->results_dir) ||
+                                     runtime_under_casefold(config->results_dir, config->private_dir))) ||
             !runtime_under(config->data_root, config->results_dir) ||
             strlen(config->results_dir) <= strlen(config->data_root) + 1) {
         return ESP_ERR_INVALID_ARG;
@@ -1163,13 +1263,15 @@ esp_err_t claw_lua_runtime_create(const claw_lua_runtime_config_t *config, claw_
     handle->config.system_root = strdup(config->system_root);
     handle->config.data_root = strdup(config->data_root);
     handle->config.results_dir = strdup(config->results_dir);
+    handle->config.private_dir = config->private_dir ? strdup(config->private_dir) : NULL;
     handle->config.temp_root = config->temp_root ? strdup(config->temp_root) : NULL;
     handle->config.command_module = config->command_module ? strdup(config->command_module) : NULL;
     handle->jobs = calloc(config->max_jobs, sizeof(*handle->jobs));
     handle->mutex = xSemaphoreCreateMutex();
     handle->scope_lock = xSemaphoreCreateMutex();
     if (!handle->mutex || !handle->scope_lock || !handle->config.system_root || !handle->config.data_root ||
-            !handle->config.results_dir || (config->temp_root && !handle->config.temp_root) ||
+            !handle->config.results_dir || (config->private_dir && !handle->config.private_dir) ||
+            (config->temp_root && !handle->config.temp_root) ||
             (config->command_module && !handle->config.command_module) || !handle->jobs) {
         if (handle->scope_lock) {
             vSemaphoreDelete(handle->scope_lock);
@@ -1178,7 +1280,7 @@ esp_err_t claw_lua_runtime_create(const claw_lua_runtime_config_t *config, claw_
             vSemaphoreDelete(handle->mutex);
         }
         free((void *)handle->config.system_root); free((void *)handle->config.data_root); free((void *)handle->config.results_dir);
-        free((void *)handle->config.temp_root); free((void *)handle->config.command_module);
+        free((void *)handle->config.temp_root); free((void *)handle->config.command_module); free((void *)handle->config.private_dir);
         free(handle->jobs); free(handle); return ESP_ERR_NO_MEM;
     }
     esp_err_t err = claw_lua_result_store_create(config, &handle->results);
@@ -1243,7 +1345,7 @@ esp_err_t claw_lua_runtime_delete(claw_lua_runtime_handle_t handle)
     vSemaphoreDelete(handle->scope_lock);
     vSemaphoreDelete(handle->mutex);
     free((void *)handle->config.system_root); free((void *)handle->config.data_root); free((void *)handle->config.results_dir);
-    free((void *)handle->config.temp_root); free((void *)handle->config.command_module);
+    free((void *)handle->config.temp_root); free((void *)handle->config.command_module); free((void *)handle->config.private_dir);
     free(handle->jobs); free(handle);
     return ESP_OK;
 }
@@ -1451,37 +1553,17 @@ esp_err_t claw_lua_runtime_execute_child(const claw_lua_vm_call_t *parent, const
             call->deadline_us = deadline;
         }
     }
-    char *error = NULL, *value = NULL, *reference = NULL;
-    claw_lua_vm_outcome_t outcome = claw_lua_vm_execute(call, &error);
-    if (outcome == CLAW_LUA_VM_OK || outcome == CLAW_LUA_VM_BUSINESS_ERROR) {
-        err = claw_lua_result_finish(sink, &value, &reference);
-    } else {
-        err = ESP_FAIL;
-    }
+    claw_result_handle_t result = NULL;
+    claw_lua_job_status_t status = runtime_execute(call, sink, NULL, &result);
     cJSON *root = cJSON_CreateObject();
-    bool ok = root && cJSON_AddBoolToObject(root, "ok", outcome == CLAW_LUA_VM_OK && err == ESP_OK);
-    if (value) {
-        ok = ok && cJSON_AddRawToObject(root, outcome == CLAW_LUA_VM_OK ? "value" : "error", value);
-    }
-    if (reference) {
-        ok = ok && cJSON_AddRawToObject(root, "result_ref", reference);
-    }
-    if (error || (!value && !reference)) {
-        cJSON *detail = cJSON_AddObjectToObject(root, "error");
-        ok = ok && detail && cJSON_AddStringToObject(detail, "code",
-                                                     outcome == CLAW_LUA_VM_RESULT_ERROR ? "result_delivery_failed" :
-                                                     outcome == CLAW_LUA_VM_TIMEOUT ? "timeout" : outcome == CLAW_LUA_VM_STOPPED ? "cancelled" : "execution_failed") &&
-             cJSON_AddStringToObject(detail, "message", error ? error : "child result delivery failed");
-        if (error && strstr(error, "stack traceback:")) {
-            ok = ok && cJSON_AddStringToObject(detail, "traceback", error) &&
-                 cJSON_AddBoolToObject(detail, "traceback_truncated", strstr(error, "[traceback truncated]") != NULL);
-        }
-    }
+    bool ok = root && result && cJSON_AddBoolToObject(root, "ok", status == CLAW_LUA_JOB_DONE) &&
+              cJSON_AddRawToObject(root, claw_result_field(result), claw_result_data(result));
     if (ok) {
         *out_json = cJSON_PrintUnformatted(root);
     }
     cJSON_Delete(root);
-    free(error); free(value); free(reference); free(call);
+    claw_result_release(result);
+    free(call);
     claw_lua_result_sink_delete(sink);
     return *out_json ? ESP_OK : ESP_ERR_NO_MEM;
 }

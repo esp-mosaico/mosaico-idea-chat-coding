@@ -504,9 +504,10 @@ TEST_CASE("runtime completion callbacks observe pinned terminal records", "[runt
     static const struct {
         const char *code;
         claw_lua_job_status_t status;
+        uint32_t yield_ms, expected_wait_ms;
     } cases[] = {
-        {"return false", CLAW_LUA_JOB_DONE}, {"error('failed')", CLAW_LUA_JOB_FAILED},
-        {"while true do end", CLAW_LUA_JOB_TIMEOUT}, {"while true do end", CLAW_LUA_JOB_STOPPED},
+        {"return false", CLAW_LUA_JOB_DONE, 0, 0}, {"error('failed')", CLAW_LUA_JOB_FAILED, 10, 10},
+        {"while true do end", CLAW_LUA_JOB_TIMEOUT, 30, 0}, {"while true do end", CLAW_LUA_JOB_STOPPED, 60, 0},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         probe.expected = cases[i].status;
@@ -516,7 +517,11 @@ TEST_CASE("runtime completion callbacks observe pinned terminal records", "[runt
         claw_lua_job_id_t id;
         esp_err_t submitted = CLAW_LUA_ERR_BUSY;
         for (unsigned n = 0; n < RUNTIME_WAIT_POLLS && submitted == CLAW_LUA_ERR_BUSY; ++n) {
-            submitted = claw_lua_runtime_submit(runtime, &request, &s_context, id);
+            uint32_t wait_ms = UINT32_MAX;
+            submitted = claw_lua_runtime_submit_tool(runtime, &request, &s_context, &cases[i].yield_ms, &wait_ms, id);
+            if (submitted == ESP_OK) {
+                TEST_ASSERT_EQUAL(cases[i].expected_wait_ms, wait_ms);
+            }
             if (submitted == CLAW_LUA_ERR_BUSY) {
                 vTaskDelay(RUNTIME_POLL_TICKS);
             }
@@ -771,6 +776,30 @@ TEST_CASE("runtime job logs keep binary output, warnings and the newest bytes", 
     used += RUNTIME_LOG_BYTES / 2 - 1;
     memcpy(cut + used, "\\n\"", 4);
     run_captured(runtime, &captured, CLAW_LUA_JOB_DONE, cut);
+}
+
+TEST_CASE("runtime result handles are scoped and independent of job and service lifetimes", "[runtime]")
+{
+    claw_lua_runtime_handle_t runtime = fixture_start();
+    const claw_lua_request_t request = {.code = "return {n=42}"};
+    claw_lua_job_id_t id;
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_submit(runtime, &request, &s_context, id));
+    free(wait_job(runtime, id, &s_context, CLAW_LUA_JOB_DONE));
+    claw_result_handle_t first = NULL, second = NULL;
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_lua_runtime_acquire_result(runtime, id, &s_other, &first));
+    TEST_ASSERT_NULL(first);
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_acquire_result(runtime, id, &s_context, &first));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_lua_runtime_acquire_result(runtime, id, &s_context, &second));
+    TEST_ASSERT_EQUAL_PTR(first, second);
+    claw_result_release(first);
+    for (unsigned i = 0; i <= s_fx.config.max_jobs; ++i) {
+        run_expect(runtime, &s_context, "return false", CLAW_LUA_JOB_DONE, NULL);
+    }
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, claw_lua_runtime_acquire_result(runtime, id, &s_context, &first));
+    fixture_close();
+    TEST_ASSERT_EQUAL(CLAW_RESULT_VALUE, claw_result_kind(second));
+    TEST_ASSERT_EQUAL_STRING("{\"n\":42}", claw_result_data(second));
+    claw_result_release(second);
 }
 
 TEST_CASE("runtime large results outlive job eviction, stay scoped and expire", "[runtime]")

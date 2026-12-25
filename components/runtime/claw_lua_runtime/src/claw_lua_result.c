@@ -313,18 +313,20 @@ bool claw_lua_result_write(void *ctx, const char *data, size_t length)
     return true;
 }
 
-esp_err_t claw_lua_result_finish(claw_lua_result_sink_handle_t sink, char **value_json, char **reference_json)
+esp_err_t claw_lua_result_finish(claw_lua_result_sink_handle_t sink, bool business_error, claw_result_handle_t *result)
 {
-    *value_json = NULL;
-    *reference_json = NULL;
+    *result = NULL;
     if (sink->failed || sink->transferred) {
         return ESP_ERR_INVALID_STATE;
     }
     if (!sink->file) {
-        *value_json = sink->buffer;
+        if (!sink->buffer) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        *result = claw_result_take(business_error ? CLAW_RESULT_ERROR : CLAW_RESULT_VALUE, sink->buffer);
         sink->buffer = NULL;
         sink->transferred = true;
-        return *value_json ? ESP_OK : ESP_ERR_INVALID_STATE;
+        return *result ? ESP_OK : ESP_ERR_NO_MEM;
     }
     bool ok = fflush(sink->file) == 0 && fsync(fileno(sink->file)) == 0;
     if (fclose(sink->file)) {
@@ -355,10 +357,10 @@ esp_err_t claw_lua_result_finish(claw_lua_result_sink_handle_t sink, char **valu
          cJSON_AddNumberToObject(reference, "expires_after_seconds", sink->store->ttl_seconds) &&
          cJSON_AddStringToObject(reference, "lifetime", "runtime");
     if (ok) {
-        *reference_json = cJSON_PrintUnformatted(reference);
+        *result = claw_result_take(CLAW_RESULT_REFERENCE, cJSON_PrintUnformatted(reference));
     }
     cJSON_Delete(reference);
-    if (!*reference_json) {
+    if (!*result) {
         return ESP_ERR_NO_MEM;
     }
     xSemaphoreTake(sink->store->mutex, portMAX_DELAY);

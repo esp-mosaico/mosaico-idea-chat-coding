@@ -14,7 +14,7 @@ void claw_lua_result_store_delete(claw_lua_result_store_handle_t store);
 esp_err_t claw_lua_result_sink_create(claw_lua_result_store_handle_t store, size_t inline_limit,
                                       const claw_execution_context_t *owner, claw_lua_result_sink_handle_t *out);
 bool claw_lua_result_write(void *sink, const char *data, size_t length);
-esp_err_t claw_lua_result_finish(claw_lua_result_sink_handle_t sink, char **value_json, char **reference_json);
+esp_err_t claw_lua_result_finish(claw_lua_result_sink_handle_t sink, bool business_error, claw_result_handle_t *result);
 void claw_lua_result_sink_delete(claw_lua_result_sink_handle_t sink);
 bool claw_lua_result_path_owned(claw_lua_result_store_handle_t store, const char *path,
                                 const claw_execution_context_t *owner);

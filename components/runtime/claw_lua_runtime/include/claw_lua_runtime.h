@@ -12,6 +12,7 @@
 #include "esp_err.h"
 #include "claw_execution_context.h"
 #include "claw_hw_registry.h"
+#include "claw_result.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -135,6 +136,7 @@ typedef struct {
     const char *data_root;                  /*!< Writable DATA filesystem root path (required) */
     const char *temp_root;                  /*!< Optional writable root for os.tmpname files; NULL disables it */
     const char *results_dir;                /*!< Writable subdirectory under data_root for result files (required) */
+    const char *private_dir;                /*!< Optional native-service DATA directory excluded from Lua file access */
     const char *command_module;             /*!< Optional Lua module whose execute(command) returning stdout, stderr and
                                                  status backs os.execute and io.popen; NULL disables both */
     claw_hw_registry_handle_t hw_registry;  /*!< Optional borrowed hardware registry handle */
@@ -196,6 +198,49 @@ typedef struct {
     char *json;                   /*!< Allocated JSON status/result envelope */
     size_t length;                /*!< Length of json in bytes excluding NUL */
 } claw_lua_job_snapshot_t;
+
+/**
+ * @brief Acquire the immutable terminal payload without retaining the job
+ *
+ * @note Release with claw_result_release(). A file descriptor does not extend
+ *       the file's lifetime or grant access to its contents.
+ *
+ * @param[in]  handle   Runtime instance
+ * @param[in]  id       Exact job identifier
+ * @param[in]  context  Trusted job owner
+ * @param[out] result   Owned reference on success
+ * @return
+ *       - ESP_OK                Reference acquired
+ *       - ESP_ERR_NOT_FOUND     Unknown or inaccessible job
+ *       - ESP_ERR_NOT_FINISHED  Job still active
+ *       - ESP_ERR_INVALID_ARG   Invalid inputs
+ *       - ESP_ERR_NO_MEM        Payload could not be allocated
+ */
+esp_err_t claw_lua_runtime_acquire_result(claw_lua_runtime_handle_t handle, const char *id,
+                                          const claw_execution_context_t *context, claw_result_handle_t *result);
+
+/**
+ * @brief Return the runtime's default inline result limit in bytes
+ */
+size_t claw_lua_runtime_inline_limit(claw_lua_runtime_handle_t handle);
+
+/**
+ * @brief Compute the foreground wait budget before yielding a running job ID
+ */
+uint32_t claw_lua_foreground_wait_ms(const uint32_t *yield_time_ms, uint32_t timeout_ms);
+
+/**
+ * @brief Submit a tool-backed Lua job and report its foreground yield wait
+ */
+esp_err_t claw_lua_runtime_submit_tool(claw_lua_runtime_handle_t handle, const claw_lua_request_t *request,
+                                       const claw_execution_context_t *context, const uint32_t *yield_time_ms,
+                                       uint32_t *out_wait_ms, claw_lua_job_id_t out_id);
+
+/**
+ * @brief Check whether any active job in context matches the optional App filter
+ */
+esp_err_t claw_lua_runtime_has_active(claw_lua_runtime_handle_t handle, const claw_execution_context_t *context,
+                                      const char *app_id, const char *directory, bool *active);
 
 /**
  * @brief Create a Lua runtime instance in the stopped state

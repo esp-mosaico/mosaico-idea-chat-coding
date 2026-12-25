@@ -419,3 +419,74 @@ TEST_CASE("activity snapshot tracks active, waiting and completed turns", "[agen
     TEST_ASSERT_EQUAL(ESP_OK, claw_agent_session_delete(first));
     TEST_ASSERT_EQUAL(ESP_OK, claw_agent_session_delete(second));
 }
+
+TEST_CASE("exclusive turns reject concurrent input and cancel only the matching turn", "[agent_host]")
+{
+    agent_host_handle_t handle;
+    agent_host_config_t config = AGENT_HOST_DEFAULT_CONFIG();
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_create(&config, &handle));
+    const claw_execution_context_t model = {.source = CLAW_EXECUTION_MODEL, .principal = "root", .session_id = 7};
+    uint32_t sid = agent_host_test_new_session(handle, host), private_id;
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_session_create(handle, &model, CLAW_AGENT_SESSION_PERSISTENCE_EPHEMERAL, &private_id));
+    TEST_ASSERT_FALSE(agent_host_session_is_private(handle, sid));
+    TEST_ASSERT_TRUE(agent_host_session_is_private(handle, private_id));
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_session_open(handle, host, private_id));
+    claw_execution_context_t first = *host;
+    first.channel = "xiaozhi";
+    first.chat_id = "voice";
+    first.correlation_id = "one";
+    claw_execution_context_t next = first;
+    next.correlation_id = "two";
+    uint32_t unused;
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_session_create(handle, host, CLAW_AGENT_SESSION_PERSISTENCE_PERSISTENT, &unused));
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_session_open(handle, host, unused));
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_session_discard_unused(handle, host, unused));
+    unsigned before = atomic_load(&claw_agent_double.interrupt_order);
+    input_probe_t probe = {0};
+    const agent_host_input_control_t exclusive = {.complete = input_complete, .complete_ctx = &probe, .exclusive = true};
+    esp_err_t admission;
+    AGENT_HOST_TEST_POLL((admission = agent_host_session_input_async(handle, &first, private_id, 0, "x", &exclusive)) != ESP_ERR_NOT_FINISHED);
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_ALLOWED, admission);
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_session_submit(handle, host, sid, "ordinary"));
+    AGENT_HOST_TEST_POLL((admission = agent_host_session_input_async(handle, &first, sid, 0, "busy", &exclusive)) != ESP_ERR_NOT_FINISHED);
+    TEST_ASSERT_EQUAL(AGENT_HOST_ERR_BUSY, admission);
+    claw_agent_double_emit(sid, CLAW_AGENT_EVENT_KIND_TURN_STARTED, 1, NULL);
+    claw_agent_double_emit(sid, CLAW_AGENT_EVENT_KIND_ITERATION_STARTED, 1, NULL);
+    claw_agent_double_emit(sid, CLAW_AGENT_EVENT_KIND_TURN_ENDED, 1, NULL);
+    wait_activity(handle, 0, 0, AGENT_HOST_TURN_SUCCEEDED);
+    TEST_ASSERT_EQUAL(AGENT_HOST_ERR_BUSY, agent_host_session_discard_unused(handle, host, sid));
+
+    AGENT_HOST_TEST_POLL((admission = agent_host_session_input_async(handle, &first, sid, 0, "new", &exclusive)) != ESP_ERR_NOT_FINISHED);
+    TEST_ASSERT_EQUAL(ESP_OK, admission);
+    agent_host_test_wait_counter(&probe.done, 1);
+    TEST_ASSERT_EQUAL(ESP_OK, probe.result);
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FINISHED, agent_host_session_input(handle, host, sid, 0, "interrupt"));
+    const agent_host_input_control_t ctl = {.complete = input_complete, .complete_ctx = &probe};
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FINISHED, agent_host_session_input_async(handle, host, sid, 0, "async", &ctl));
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, agent_host_session_cancel_exclusive(handle, &next, sid));
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_session_cancel_exclusive(handle, &first, sid));
+    TEST_ASSERT_EQUAL(before, atomic_load(&claw_agent_double.interrupt_order));
+    claw_agent_double_emit(sid, CLAW_AGENT_EVENT_KIND_TURN_STARTED, 2, NULL);
+    claw_agent_double_emit(sid, CLAW_AGENT_EVENT_KIND_INTERRUPTED, 0, NULL);
+    claw_agent_double_emit(sid, CLAW_AGENT_EVENT_KIND_TURN_ENDED, 2, NULL);
+    wait_activity(handle, 0, 0, AGENT_HOST_TURN_INTERRUPTED);
+    TEST_ASSERT_GREATER_THAN_UINT(before, atomic_load(&claw_agent_double.interrupt_order));
+
+    AGENT_HOST_TEST_POLL((admission = agent_host_session_input_async(handle, &next, sid, 0, "next", &exclusive)) != ESP_ERR_NOT_FINISHED);
+    TEST_ASSERT_EQUAL(ESP_OK, admission);
+    agent_host_test_wait_counter(&probe.done, 2);
+    TEST_ASSERT_EQUAL(ESP_OK, probe.result);
+    AGENT_HOST_TEST_POLL((admission = agent_host_session_input_async(handle, &first, sid, 0, "busy", &exclusive)) != ESP_ERR_NOT_FINISHED);
+    TEST_ASSERT_EQUAL(AGENT_HOST_ERR_BUSY, admission);
+    claw_agent_double_emit(sid, CLAW_AGENT_EVENT_KIND_TURN_STARTED, 3, NULL);
+    claw_agent_double_emit(sid, CLAW_AGENT_EVENT_KIND_INPUT_REQUESTED, 9, NULL);
+    wait_activity(handle, 1, 1, AGENT_HOST_TURN_NONE);
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, agent_host_session_cancel_exclusive(handle, &first, sid));
+    AGENT_HOST_TEST_POLL((admission = agent_host_session_input_async(handle, &first, sid, 0, "yes", &exclusive)) != ESP_ERR_NOT_FINISHED);
+    TEST_ASSERT_EQUAL(AGENT_HOST_ERR_BUSY, admission);
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_session_cancel_exclusive(handle, &next, sid));
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_stop(handle, AGENT_HOST_TEST_STOP_MS));
+    TEST_ASSERT_EQUAL(ESP_OK, agent_host_delete(handle));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_agent_session_delete(sid));
+    TEST_ASSERT_EQUAL(ESP_OK, claw_agent_session_delete(private_id));
+}
