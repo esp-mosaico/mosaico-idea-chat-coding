@@ -46,9 +46,9 @@ All board configurations live under <LinkToSource relativePath="application/edge
 
 ## ESP-Mosaico Hardware Summary
 
-For full pin mappings, sensor buses, and expansion slot rules on ESP-Mosaico (ESP32-S31 hardware v1.0 / v1.1 / v1.2), see <LinkToSource relativePath="application/edge_agent/boards/espressif/esp_mosaico/README.md" />:
+ESP-Mosaico (ESP32-S31, hardware v1.0 / v1.1 / v1.2) has a 6.75 MiB application slot (`main_app`), a 4 MiB read-only FATFS SYSTEM partition, and writable DATA on external SPI NAND LittleFS. The left expansion slot supports a camera module. See <LinkToSource relativePath="application/edge_agent/boards/espressif/esp_mosaico/README.md" />:
 
 - **Onboard hardware**: CO5300 480×480 QSPI display, CST9217 capacitive touch, ES8311 audio codec, BMI270 6-axis IMU, 2×BMM150 magnetometers, BQ27220 fuel gauge, SPI NAND Flash, AI/BOOT buttons, vibration motor, and two hot-pluggable expansion slots (left slot supports camera modules).
-- **Partition layout**: `6.75 MiB` app slot, `3.25 MiB` SYSTEM, and `4032 KiB` DATA. See [Upgrade & Backup](@lang/guides/upgrade-and-backup) before partition migrations.
+- **Partition layout**: `6.75 MiB` app slot, `4 MiB` read-only FATFS SYSTEM, and DATA on external SPI NAND (LittleFS). See [Upgrade & Backup](@lang/guides/upgrade-and-backup) before partition migrations.
 
 To add support for another board, follow [Porting a New Board](@lang/develop/porting-new-board).

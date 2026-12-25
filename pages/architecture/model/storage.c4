@@ -30,15 +30,15 @@ model {
           metadata { source 'application/edge_agent/fatfs_image/system/.recovery/' }
         }
       }
-      data = store 'DATA · 可写 flash / SD' {
-        description '通过 claw_paths 或 Lua storage API 定位；不能固定为 /fatfs。Lua 通过 io/os 读写文件，与 storage 共用路径校验'
+      data = store 'DATA · 可写存储' {
+        description 'Mosaico 使用外部 SPI NAND LittleFS 上的 Claw 目录，其他板使用 Flash FATFS 或 SD。通过 claw_paths 或 Lua storage API 定位，Lua 的 io/os 与 storage 共用路径校验。'
         metadata { source 'components/foundation/claw_utils/include/claw_paths.h; components/lua_modules/lua_module_storage/' }
         agent = directory 'agent/ · Rust state' {
           description 'Rust Session 历史、记忆与持久化状态；IM Catalog 文件单独列出'
           metadata { source 'agent-framework/crates/claw-persistence/; agent-framework/crates/claw-memory/' }
         }
         catalog = directory 'agent/ui_sessions.json' {
-          description 'IM Catalog 展示元数据；note / set_delivery 同步序列化、fsync 与替换文件。聊天绑定使用 NVS。'
+          description 'IM Catalog 展示元数据。入站记录、投递状态变化和待保存修改同步写盘并原子替换文件。聊天绑定使用 NVS。'
           metadata { source 'components/lua_modules/lua_module_im/src/claw_im_catalog.c; components/lua_modules/lua_module_im/src/claw_im_host.c' }
         }
         router_rules = directory 'router_rules/router_rules.json' {

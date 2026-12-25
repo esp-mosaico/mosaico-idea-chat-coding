@@ -32,9 +32,9 @@ ESP-Claw `edge_agent` 使用 `menuconfig`（`sdkconfig`）提供编译期默认�
 | `image_gen` | 下一次生图调用生效，进行中的任务保留原快照 |
 | `im.telegram`、`im.qq`、`im.feishu`、`im.wechat` | 各渠道独立热更新；关闭后释放后端连接资源 |
 | `web_search`、`http_policy` | 下一次调用使用新配置，进行中的调用保留原快照 |
-| `scheduler`、`time_sync`、`mcp_server` | 原生服务在运行中即时启停 |
+| `scheduler`、`time_sync`、`mcp_server`、`xiaozhi` | 原生服务在运行中即时启停（`xiaozhi` 含语音与唤醒开关及发现地址，仅 `CONFIG_APP_XIAOZHI` 构建可用） |
 | `time` | 更新 POSIX 时区并刷新调度器触发时间 |
-| `system_ui` | 启用系统 UI 即可设置 `theme_id`。所有设备都支持 `clock`（大字时钟）；支持场景的设备还可选择 `classic`（动态龙虾）或主题包 ID；留空（`""`，默认值）表示跟随设备默认主题（场景屏取 `SYSTEM_UI_DEFAULT_THEME_ID`，纯时钟屏取 `clock`）。切换成功后立即生效，重启后恢复；运行时未启动时仅保存。 |
+| `system_ui` | 启用系统 UI 时可设置 `theme_id` 与 `ui_language`（`en` 默认，可选 `zh-cn`）。所有设备都支持 `clock`（大字时钟）；支持场景的设备还可选择 `classic`（动态龙虾）或主题包 ID；留空（`""`，默认值）表示跟随设备默认主题（场景屏取 `SYSTEM_UI_DEFAULT_THEME_ID`，纯时钟屏取 `clock`）。切换成功后立即生效，重启后恢复；运行时未启动时仅保存。 |
 | `skills_lab` | Skills Lab 登录凭据（访问令牌为敏感字段，清除后立即注销） |
 
 - 生图、搜索或 HTTP 对应 Lua 模块未编入固件时，配置保存为 `saved`（未启用）；开启对应 Kconfig 重编后即可使用。

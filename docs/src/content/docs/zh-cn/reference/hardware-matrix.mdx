@@ -46,9 +46,9 @@ ESP-Claw 最低要求 **8 MB Flash 与 8 MB PSRAM**：
 
 ## ESP-Mosaico 硬件摘要
 
-ESP-Mosaico（ESP32-S31，硬件 v1.0 / v1.1 / v1.2）的详细引脚、传感器总线与扩展槽规范见 <LinkToSource relativePath="application/edge_agent/boards/espressif/esp_mosaico/README.md" />：
+ESP-Mosaico（ESP32-S31，硬件 v1.0 / v1.1 / v1.2）有 6.75 MiB 应用分区（`main_app`）、4 MiB 只读 FATFS SYSTEM 分区，以及外部 SPI NAND LittleFS 上的可写 DATA。左侧扩展槽支持摄像头模组。详见 <LinkToSource relativePath="application/edge_agent/boards/espressif/esp_mosaico/README.md" />：
 
 - **板载硬件**：CO5300 480×480 QSPI 屏、CST9217 电容触控、ES8311 音频编解码、BMI270 六轴 IMU、2×BMM150 磁力计、BQ27220 电量计、SPI NAND Flash、AI/BOOT 按键、振动马达及双热插拔扩展槽（左侧扩展槽支持摄像头模组）。
-- **分区规格**：应用分区 `6.75 MiB`、SYSTEM 分区 `3.25 MiB`、DATA 分区 `4032 KiB`。升级与分区迁移步骤见 [固件升级、备份与迁移](@lang/guides/upgrade-and-backup)。
+- **分区规格**：应用分区 `6.75 MiB`、SYSTEM 分区 `4 MiB`（只读 FATFS）、DATA 位于外部 SPI NAND（LittleFS）。升级与分区迁移步骤见 [固件升级、备份与迁移](@lang/guides/upgrade-and-backup)。
 
 如需添加其他开发板，请参考 [适配新开发板](@lang/develop/porting-new-board)。

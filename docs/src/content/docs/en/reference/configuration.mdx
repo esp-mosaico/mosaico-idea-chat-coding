@@ -32,9 +32,9 @@ Fields, defaults, capacities, and validation live per component in <LinkToSource
 | `image_gen` | Applies on the next image generation call; in-flight tasks retain their original snapshot |
 | `im.telegram`, `im.qq`, `im.feishu`, `im.wechat` | Updates channels independently; disabling frees backend resources |
 | `web_search`, `http_policy` | Applies on the next call; in-flight calls keep their snapshot |
-| `scheduler`, `time_sync`, `mcp_server` | Starts or stops native services immediately at runtime |
+| `scheduler`, `time_sync`, `mcp_server`, `xiaozhi` | Starts or stops native services immediately at runtime (`xiaozhi` includes voice/wake switches and discovery URL when built with `CONFIG_APP_XIAOZHI`) |
 | `time` | Updates POSIX timezone and recalculates schedule triggers |
-| `system_ui` | With System UI enabled, all devices support `clock` (large clock). On displays that support scenes, you can also set `theme_id` to `classic` (animated lobster) or a scene package ID; an empty value (`""`, the default) follows the device default (`SYSTEM_UI_DEFAULT_THEME_ID` on scene-capable displays, `clock` otherwise). Successful changes apply immediately and persist across reboots. If the runtime is down, changes are saved for the next boot. |
+| `system_ui` | With System UI enabled, configure `theme_id` and `ui_language` (`en` default, or `zh-cn`). All devices support `clock` (large clock). On displays that support scenes, you can also set `theme_id` to `classic` (animated lobster) or a scene package ID; an empty value (`""`, the default) follows the device default (`SYSTEM_UI_DEFAULT_THEME_ID` on scene-capable displays, `clock` otherwise). Successful changes apply immediately and persist across reboots. If the runtime is down, changes are saved for the next boot. |
 | `skills_lab` | Skills Lab sign-in state (access token is secret; clearing signs out immediately) |
 
 - When `image_gen`, `web_search`, or `http` Lua modules are excluded at build time, edits save as `saved` (inactive) until rebuilt with those modules enabled.

@@ -41,7 +41,7 @@ ESP-Claw 通过 **Event Router** 处理所有入站消息、定时器触发、Wi
 | --- | --- |
 | `agent_input` | `{text, session_id?, request_id?}`；默认使用宿主上下文，以 Rust actor 接纳为完成 |
 | `im_send` | `{message, channel?, chat_id?, message_id?, event_type?, link_url?, link_label?}` |
-| `run_script` | `{path, args?, timeout_ms?}`；运行本地 Lua 脚本，超时为正整数且最大 30 秒 |
+| `run_script` | `{path,args?,timeout_ms?}`；超时为正，至多 30 秒。动作可设顶层 `reply=true` |
 | `emit_event` | 类型化事件，必须包含 `source` 与 `event_type` |
 | `drop` | 无输入，立即丢弃并终止事件处理 |
 
@@ -73,7 +73,65 @@ return receipt -- { status = "accepted", event_id = ... }
 ```
 
 - 除自定义事件外，Wi‑Fi 站点连上网络时系统会自动发布 `source="wifi", event_type="connected"`（载荷 `{ssid, ip}`），断开时发布一次 `event_type="disconnected"`（载荷 `{reason}`），`event_key` 均为 `sta`。
-- Agent 执行过程还会发出 `agent_stage`（已完成工具调用）与 `agent_event`（生命周期/usage），可按需编写规则订阅。
+- Agent 桥为工具回执和结果发布 `agent_stage`。载荷中的 `background=true` 表示工具仍在后台执行，收到 `background=false` 时再按 `ok` 判断执行是否成功。生命周期和用量事件使用 `agent_event`。可添加显式 Lua 规则处理它们。完整助手输出、错误和输入请求文本通过 `out_message` 发送，部分 token 保留在内部。
+
+`router` 提供 `list/get/add/insert_before/update/remove/reload/cancel/purge/last_result/result/reply_result`，以及 `snapshot/replace/stats`。规则支持 `agent_input`、`im_send`、`run_script`、`emit_event` 和 `drop`；Agent／IM 转发使用原生动作，有依赖的业务逻辑使用 Lua。
+
+## 等待脚本结果
+
+只需触发动作时用 `event_publisher.publish(event)`。调用方需要返回值时，在一个 `run_script` 动作上设置顶层 `reply = true`，然后调用 `request`。下例使用系统自带的设备状态脚本。只需保存一次规则。
+
+```lua
+return require("router").add {
+  id = "read_status",
+  match = {source = "diagnostics", event_type = "read", event_key = "status"},
+  actions = {{type = "run_script", reply = true, input = {
+    path = "/system/router_scripts/xiaozhi_device_status.lua",
+    args = "{{event.payload}}"
+  }}}
+}
+```
+
+```lua
+local result, err = require("event_publisher").request({
+  source = "diagnostics", event_type = "read", message_id = "status",
+  payload = {include_memory = true}
+}, {yield_time_ms = 3000, timeout_ms = 10000})
+if not result then return nil, err end
+return result
+```
+
+请求沿用 `event_id`。前台默认等待 3000 毫秒，`yield_time_ms=0` 会等到结束或期限到达。`timeout_ms` 默认 10000 毫秒，允许 1 至 120000 毫秒，同时受宿主和 Router 期限限制。在 Router 启动的脚本内发起请求会立即得到 `running`，同一会话的子请求可在当前动作结束后执行。
+
+| 返回结果 | 调用方的处理方式 |
+| --- | --- |
+| `nil, err` | 检查参数、容量和期限。`busy` 表示没有接纳。 |
+| `running` | 保留 `event_id`，稍后用 `router.reply_result(event_id)` 查询，或用 `router.cancel(event_id)` 取消。请勿重复提交。 |
+| `done` | 读取 `value`，较大的结果使用 `result_ref`。 |
+| `failed`、`timeout`、`cancelled` | 检查 `error`。大型业务错误也可能返回 `result_ref`。 |
+
+Router 在同一规则快照上检查可达动作。没有匹配、没有回复动作或多个动作可回复时，分别返回 `no_match`、`no_reply` 或 `duplicate_reply`，不会执行任何动作。所有动作结束后才交付结果。后续辅助动作失败时，已取得的脚本结果仍可读取，路由错误可通过 `router.result(event_id)` 查询。普通发布会忽略回复标记。
+
+`reply_result` 只允许原宿主身份、Agent 和会话读取。未结束返回 `pending`，未知、越权、过期或淘汰返回 `not_found`。默认保留 8 条请求记录，共用 32 KiB，完成后最多保留 300 秒。单个脚本结果默认内联上限为 4 KiB，另受 Lua 配置限制。`router.stats()` 的 `reply_count` 和 `reply_bytes` 报告占用量。重启会清空记录。
+
+小智取走查询命令的应答后，Router 会在回调和等待读取结束时释放这条应答。路由回执仍按自己的保留规则回收。
+
+## 小智工具路由
+
+小智通过 `agent` 工具的 `ask` 操作将复杂任务的完整目标发给本机 Claw。IM Gateway 把请求作为 `source="xiaozhi"`、`event_type="message"`、`event_key="text"` 的消息交给 Event Router。默认规则 `im_any_message_agent` 通过 `agent_input` 提交任务，`agent_out_message` 通过 `im_send` 将结果送回原语音会话。
+
+小智提供 `agent` 和 `apps` 两个工具。`agent` 的每次调用都需要指定 `action`。例如，使用 `{"action":"get_result","task_id":12}` 查询编号为 12 的任务。下列操作都有默认处理程序。自定义规则匹配 `source="xiaozhi"`、`event_type="tool"` 和表中的 `event_key`。
+
+| MCP 工具和操作 | Router 的 `event_key` | `event.payload` |
+| --- | --- | --- |
+| `agent` 的 `get_result` | `get_agent_result` | 可选 `task_id`，省略时查询最近的任务 |
+| `agent` 的 `cancel_task` | `cancel_agent_task` | 必填 `task_id` |
+| `agent` 的 `list_sessions`、`create_session`、`select_session` | `agent_sessions` | `action` 依次为 `list`、`create`、`select`，其余参数不变 |
+| `apps` 的所有操作 | `apps` | 原始参数，包含 `action` |
+
+已配置 `desktop_apps` 自定义规则的设备，升级前请将应用规则的 `event_key` 改为 `apps`，并将脚本中的 `open` 和 `close` 操作改为 `start` 和 `stop`。旧键无法拦截新请求。
+
+在网页规则编辑器中为一个运行脚本动作开启“将脚本结果返回给请求方”即可接管工具调用。仅在确实需要替换工具时开启。普通辅助动作会先执行，若仍允许继续匹配且没有显式回复动作，Router 执行原工具。语音端仅接收可内联的结果。详见[等待脚本结果](#等待脚本结果)。
 
 ## 定时任务调度（Scheduler）
 

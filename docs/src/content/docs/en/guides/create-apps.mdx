@@ -76,3 +76,29 @@ With MCP development enabled on a trusted LAN (see [MCP Integration & Dev](@lang
 ## Share to Skills Lab
 
 Submit finished Apps directly from the device's **App Store → Me** tab to [Skills Lab](@lang/guides/skills-lab).
+
+## Pixel Studio on ESP-Mosaico
+
+Tap the Christmas tree icon in the Launcher to open **像素工坊·灯板** (Pixel Studio). The App checks both slots first. If it finds no panel, insert an 8×8 WS2812 matrix to open the main menu automatically, or tap **仅在屏幕预览** to preview on screen. If the module type is unknown, check the hardware before confirming the slot. Once connected, tap the slot name at the top right to rotate or mirror the pattern.
+
+- **像素画板** (Draw) supports drag painting, erasing, undo, fill and three save slots. Tap **调** to mix RGB colors. Saving overwrites the selected slot.
+- **炫彩灯效** (Effects) and **动态表情** (Faces) offer multiple animations and speeds. **氛围灯** (Lamp) includes solid colors and gradients. The bottom slider adjusts panel brightness within an overall output limit.
+- **音乐律动** (Music) uses the microphone to show a spectrum, pulse or waveform. **重力沙漏** (Sand) follows tilt. Tap **方向** to align the sensor axes. Returning to the main menu stops sampling and turns off the LEDs.
+
+If **音乐律动** (Music) keeps retrying audio capture after a firmware update, check for an older copy of `apps/pixel_studio` in DATA. An App with the same ID in DATA takes precedence over the built-in version. Back up that copy, then update it or uninstall it to use the built-in version.
+
+After pairing Xiaozhi, tap **小智** and say “Set the LED panel to rainbow at twenty percent brightness.” Xiaozhi uses the `apps` tool to invoke `control` on `pixel_studio`. This command can launch the App when the foreground is free. It returns an error if no panel is connected. Use `status` to check the mode and panel connection while it runs.
+
+```json
+{"action":"invoke","app_id":"pixel_studio","command":"control","payload":{"mode":"effects","preset":"rainbow","brightness":20}}
+```
+
+## ESP-Mosaico education subboards
+
+Open **子板实验室** (Subboard Lab, `edu_hub`) in the Launcher or say “打开子板实验室” to Xiaozhi. Only the hub supports voice launch in this suite. The hub and all ten subboard Apps share a Christmas theme. When a slot card has a gold border, tap **打开** (Open) to launch its App. In automatic mode, a single available board opens its standalone App after detection settles. With two boards connected, choose the left or right slot. Tap the top-right control for manual mode. The hub indicates busy slots, invalid descriptors and unsupported boards.
+
+- The keypad supports 3×3 and 4×4 layouts. The knob supports six or eight LEDs. Lighting boards use the EEPROM board ID to select RGB drawing (1) or the grayscale matrix (2).
+- The battery App plots voltage. The environment and infrared App can learn and replay signals. Touch expansion requires the left slot. Keep keys 1–8 released while the App opens and wait for the calibration message to disappear before playing. In Piano mode, keys 1–8 play the C major scale from C5 to C6. Hold a key to sustain a note or press multiple keys to play a chord. Each touch lights up the matching piano key and Christmas light on the screen. In Touchpad mode, slide to move the cursor and double-tap the gift folder to open or close it. When you select **导通** (Conduction), release the metal contacts until calibration finishes. The right slot reserves the serial console, so keypad lighting and servo channels 3 and 4 are unavailable there.
+- Drive and generate starts in harvest mode. The voltage reading comes from the storage supercapacitor (VBUF). Motors require manual activation. The dual-mode NFC write demo overwrites page 4 with `EDU2`. Use only a disposable test tag and check its UID before confirming.
+
+Tap **返回** (Back) or unplug the active board to return to the hub. It waits for another selection or a connection change. Leaving the hub ends automatic launching. Ordinary Lua Apps cannot switch the foreground with `app.start()`. The firmware checks the board and built-in App before each handoff.

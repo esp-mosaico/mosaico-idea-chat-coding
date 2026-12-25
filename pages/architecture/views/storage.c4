@@ -4,7 +4,7 @@
 views {
   view storage {
     title '参考 · 存储总览'
-    description '存储汇总：SYSTEM 位于 /system 且只读；DATA 根由 flash / SD 配置选择。Router 缺失恢复会写入 DATA；Scheduler 缺失时只加载 SYSTEM 种子。Catalog 元数据仍在消息路径同步写盘。'
+    description 'SYSTEM 位于 /system 且只读（FATFS）。Mosaico 把 DATA 放在外部 SPI NAND LittleFS 上，其他板使用 Flash FATFS 或 SD。Router 缺失恢复会写入 DATA；Scheduler 缺失时只加载 SYSTEM 种子。Catalog 元数据仍在消息路径同步写盘。'
     order 90
 
     include esp.storage.system with { title 'SYSTEM'; description '固件内置，只读'; technology '' }

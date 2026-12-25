@@ -7,7 +7,7 @@ model {
       description '源码职责域；分组本身不是运行实例'
       metadata { source 'components/foundation/' }
       claw_utils = component 'claw_utils' {
-        description '路径、事件、JSON、执行上下文、生命周期、重启调度和流式 PNG 编码等基础工具'
+        description '路径、事件、JSON、共享不可变结果、字体缓存、执行上下文、生命周期、重启调度和流式 PNG 编码等基础工具'
         metadata { source 'components/foundation/claw_utils/' }
       }
       settings = component 'settings' {
@@ -103,7 +103,7 @@ model {
       description '源码职责域；分组本身不是运行实例'
       metadata { source 'components/ui/' }
       system_ui = component 'system_ui' {
-        description 'Launcher 与主屏；从 SYSTEM 或 DATA 加载场景主题包，经典和场景主题共用角色渲染器，大字时钟不创建渲染器。各主题共用网络卡片及 Agent 活动快照'
+        description 'Launcher、主屏与全屏语音对话页；从 SYSTEM 或 DATA 加载场景主题包，经典和场景主题共用角色渲染器，大字时钟不创建渲染器。支持中英文界面语言切换，各主题共用网络卡片及 Agent 活动快照'
         metadata { source 'components/ui/system_ui/' }
       }
       claw_console = component 'claw_console' {
@@ -130,8 +130,8 @@ model {
           metadata { source 'components/lua_modules/lua_module_app/src/lua_module_app.c' }
         }
         service = native_service 'App service' {
-          description '运行保护、注册入口启动与独占显示；借用 Lua Runtime'
-          metadata { source 'components/lua_modules/lua_module_app/src/claw_app_service.c' }
+          description '按注册入口启动，管理前后台实例、就绪状态与内置教育 Hub 接力。分别校验应用和命令的语音权限，通过 IPC 等待业务回复。'
+          metadata { source 'components/lua_modules/lua_module_app/src/claw_app_service.c; components/lua_modules/lua_module_app/src/claw_app_voice.c' }
         }
       }
       im = lua_module 'lua_module_im' {
@@ -149,27 +149,37 @@ model {
           metadata { source 'components/lua_modules/lua_module_im/src/claw_im_gateway.c' }
         }
         local = native_service 'Local / Web backend' {
-          description 'Gateway 的 web / local 私有后端；web 出站调用 HTTP 注册的 outbound 回调；不在 Session 历史中的正文由 Catalog 存为投递并推送 webim.notice，随历史的 notices 返回。'
+          description 'Gateway 的 web / local 私有后端；web 出站调用 HTTP 注册的 outbound 回调；原样回复只触发会话刷新，Catalog 保存独立通知并推送 webim.notice，随历史的 notices 返回。'
           metadata { source 'components/lua_modules/lua_module_im/src/claw_im_local.c' }
         }
         sessions = native_service 'IM Session bindings' {
-          description '聊天到数字 Session 的绑定与待响应请求；持久绑定使用 NVS'
-          metadata { source 'components/lua_modules/lua_module_im/src/claw_im_session.c' }
+          description '在 NVS 持久保存聊天与会话的绑定。管理待审批请求、公开会话可见性、选择、创建和单轮目标解析'
+          metadata { source 'components/lua_modules/lua_module_im/src/claw_im_session.c; components/lua_modules/lua_module_im/src/claw_im_public_sessions.c' }
         }
         catalog = native_service 'IM Catalog' {
-          description 'Web IM 目录、展示元数据和通知；通过应用入口发布 Router 消息，历史通过 C ABI 读取。note / set_delivery 在调用任务中同步保存 DATA 文件。'
+          description 'Web IM 目录、展示元数据和通知，通过应用入口发布 Router 消息。入站记录和变更的投递状态同步保存。状态相同仍通知 Web IM，并重试待保存的修改。'
           metadata { source 'components/lua_modules/lua_module_im/src/claw_im_catalog.c' }
         }
       }
       router = lua_module 'lua_module_router' {
         metadata { source 'components/lua_modules/lua_module_router/' }
         api = lua_api 'router API' {
-          description 'snapshot / replace 管理版本规则；stats / last_result / result(id) 查询，cancel / purge 设置取消标志。绑定借用长期 Router 句柄。'
+          description 'snapshot / replace 管理版本规则；stats / last_result / result(id) 查询路由状态，reply_result(id) 查询原调用方的脚本结果，cancel / purge 设置取消标志。绑定借用长期 Router 句柄。'
           metadata { source 'components/lua_modules/lua_module_router/src/lua_module_router.c' }
         }
         service = native_service 'Event Router' {
-          description '一个对象、协调和结果两个线程；默认 16 个排队事件、4 个活动槽、256 KiB 信封额度和 32 条内存回执。可信宿主 lane 保序，原生动作按实际目标取得 FIFO 租约。取消／过期队列独立回收；已接纳操作等真实完成。'
-          metadata { source 'components/lua_modules/lua_module_router/src/claw_event_router.c; components/lua_modules/lua_module_router/src/router_execution.c; components/lua_modules/lua_module_router/src/router_rules.c; components/lua_modules/lua_module_router/src/router_compiled.c' }
+          description '一个对象、协调和结果两个线程；默认 16 个排队事件、4 个活动槽、256 KiB 信封额度和 32 条内存回执。请求在执行前检查唯一回复动作，默认 8 条私有回复共享 32 KiB。脚本回复持有不可变结果引用，查询命令应答在取走并结束回调与等待读取后回收。可信宿主 lane 保序，原生动作按实际目标取得 FIFO 租约。取消／过期队列独立回收；已接纳操作等真实完成。'
+          metadata { source 'components/lua_modules/lua_module_router/src/claw_event_router.c; components/lua_modules/lua_module_router/src/router_execution.c; components/lua_modules/lua_module_router/src/router_reply.c; components/lua_modules/lua_module_router/src/router_rules.c; components/lua_modules/lua_module_router/src/router_compiled.c' }
+        }
+      }
+      xiaozhi = lua_module 'lua_module_xiaozhi' {
+        metadata { source 'components/lua_modules/lua_module_xiaozhi/' }
+        api = lua_api 'xiaozhi API' {
+          metadata { source 'components/lua_modules/lua_module_xiaozhi/src/lua_module_xiaozhi.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_chat.c' }
+        }
+        service = native_service 'Xiaozhi voice' {
+          description '负责语音交互、MCP 工具发现、重复请求识别和回执播报。MCP 提供 agent 和 apps，无需桌面。应用、会话和任务控制通过 Router 请求。agent 的 ask 操作由 IM 通道经 Router 委派给 Claw Agent。前台等待 3 秒，未确认接纳时返回 pending 和任务编号，接纳后 running 带会话编号。保留最近 20 轮字幕和 4 条 Agent 任务回执。后台任务完成后 60 秒内可在原对话中提示回查。'
+          metadata { source 'components/lua_modules/lua_module_xiaozhi/src/claw_xiaozhi_service.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_wake.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_catalog.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tasks.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_tools.c; components/lua_modules/lua_module_xiaozhi/src/xiaozhi_eval.c' }
         }
       }
       scheduler = lua_module 'lua_module_scheduler' {

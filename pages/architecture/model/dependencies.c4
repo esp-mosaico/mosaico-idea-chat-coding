@@ -10,7 +10,7 @@ model {
   esp.config -[depends_on]-> esp.foundation.settings '依赖版本化设置' {
     metadata { source 'application/edge_agent/components/app_config/CMakeLists.txt' }
   }
-  esp.config -[depends_on]-> esp.ui.system_ui '按板级配置引入首页设置' {
+  esp.config -[depends_on]-> esp.ui.system_ui '按板级配置引入首页主题与语言设置' {
     metadata { source 'application/edge_agent/components/app_config/CMakeLists.txt' }
   }
 
@@ -42,6 +42,9 @@ model {
     metadata { source 'application/edge_agent/main/idf_component.yml' }
   }
 
+  esp.lua_modules.xiaozhi -[depends_on]-> esp.lua_modules.router '依赖桌面和 Agent 控制请求、回复与取消接口' {
+    metadata { source 'components/lua_modules/lua_module_xiaozhi/CMakeLists.txt' }
+  }
   esp.lua_modules.im -[depends_on]-> esp.runtime.agent_host '依赖 Session 接口' {
     metadata { source 'components/lua_modules/lua_module_im/CMakeLists.txt' }
   }

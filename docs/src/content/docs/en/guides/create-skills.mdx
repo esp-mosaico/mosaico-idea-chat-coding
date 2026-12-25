@@ -81,3 +81,5 @@ return require("skill").publish("example_skill")
 - **Document cleanup and prerequisites**: specify required Lua modules, parameter constraints, hardware handle release, and closing ephemeral sessions.
 - **Avoid advising blind automatic retries**: on timeout or result delivery failure, earlier steps may already have executed; instruct the Agent to inspect state first.
 - **Share with the community**: publish finished Skills to [Skills Lab](@lang/guides/skills-lab) or submit a PR to the Skills Lab repository.
+
+Use `lua_exec` for code or files. Set `yield_time_ms=0` when a step requires the result in the same call. On `running`, wait for the background result without resubmitting. Use `lua_run` for a background file job, and `lua_jobs` to inspect results/logs or request cancellation. Use return values for data and print only for diagnostics; printed text comes back with the result. Background acceptance does not mean the workflow completed.

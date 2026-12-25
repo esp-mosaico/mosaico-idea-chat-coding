@@ -62,7 +62,7 @@ ESP-Claw 的主应用 <LinkToSource relativePath="application/edge_agent/main/ma
 ## 文件系统布局与 Flash 分区
 
 <FileTree>
-- DATA（可读写的 Flash storage 或 SD 卡根，通过 claw_paths / storage.get_root_dir 获取）
+- DATA（可读写的板载存储或 SD 卡根，通过 claw_paths / storage.get_root_dir 获取）
   - agent/
     - sessions/ 持久会话状态
     - transcript/ 对话记录
@@ -82,3 +82,7 @@ ESP-Claw 的主应用 <LinkToSource relativePath="application/edge_agent/main/ma
 </FileTree>
 
 通用 16 MiB Flash 布局包含两个各 **5184 KiB** 的 OTA 应用槽、**2856 KiB** 只读 `SYSTEM` 与 **2944 KiB** 可写 `DATA` 分区。分区迁移与升级注意事项见 [固件升级、备份与迁移](@lang/guides/upgrade-and-backup)。
+
+SYSTEM 统一挂载于 `/system`（只读 FATFS），包含内置库、生成的 Skill 文档、固件 App/Skill、板级数据覆盖和恢复种子。ESP-Mosaico 的可写 DATA 位于外部 SPI NAND LittleFS，其他开发板的 DATA 使用 Flash 上的 FATFS 或所选 SD 卡。C 使用 `claw_paths`，Lua 使用 `storage.get_root_dir()`。
+
+应用支持格式化时提供 `storage.format_data()`：**清空全部 DATA 文件，NVS 中的 Wi-Fi、LLM、IM 凭据等配置保留**。它预约 500 毫秒后不可取消的重启，并写入一次性格式化标记；下次启动时，ESP-Mosaico 会重建共享 NAND LittleFS 卷中的 Claw DATA 目录，其他开发板会格式化当前使用的 SD 卡或 Flash `storage` 分区。服务启动前会恢复 `/system/.recovery` 中的默认文件。已有待处理重启时返回 `busy` 且不记录请求；标记写入失败返回 `format_failed` 并取消重启。Agent 调用它需要用户审批，见 [Lua 运行时](@lang/reference/lua/runtime)。
