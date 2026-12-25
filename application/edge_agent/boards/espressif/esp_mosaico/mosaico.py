@@ -34,6 +34,11 @@ def setup():
         UTILS.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(['git', 'clone', '--no-checkout', LOCK['url'], str(UTILS)], check=True)
         subprocess.run(['git', '-C', str(UTILS), 'checkout', '--detach', LOCK['commit']], check=True)
+    else:
+        revision = subprocess.check_output(['git', '-C', str(UTILS), 'rev-parse', 'HEAD'], text=True).strip()
+        if revision != LOCK['commit']:
+            subprocess.run(['git', '-C', str(UTILS), 'fetch', '--quiet', 'origin'], check=True)
+            subprocess.run(['git', '-C', str(UTILS), 'checkout', '--detach', LOCK['commit']], check=True)
     check_utils()
     if not HOST_PYTHON.exists():
         subprocess.run([sys.executable, '-m', 'venv', str(HOST_PYTHON.parent.parent)], check=True)
@@ -44,8 +49,9 @@ def setup():
 
 def ensure_setup():
     if (UTILS / '.git').exists() and HOST_PYTHON.exists():
-        check_utils()
-        return
+        revision = subprocess.check_output(['git', '-C', str(UTILS), 'rev-parse', 'HEAD'], text=True).strip()
+        if revision == LOCK['commit']:
+            return
     setup()
 
 

@@ -1,5 +1,5 @@
 # Included after IDF project.cmake and before project(); only for esp_mosaico.
-option(MOSAICO_IRIS "Enable Mosaico retained Vibe Mode / Iris recovery and bundle targets" OFF)
+option(MOSAICO_IRIS "Enable Mosaico retained Vibe Mode / Iris recovery and bundle targets" ON)
 
 list(APPEND EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_LIST_DIR}/components/mosaico_camera_service"
@@ -9,7 +9,7 @@ list(APPEND EXTRA_COMPONENT_DIRS
 if(MOSAICO_IRIS)
     set(MOSAICO_UTILS_ROOT "${CMAKE_CURRENT_LIST_DIR}/.deps/esp-mosaico-utils")
     if(NOT EXISTS "${MOSAICO_UTILS_ROOT}/mosaico-tools/product_contract.json")
-        message(FATAL_ERROR "Run python3 boards/espressif/esp_mosaico/mosaico.py setup before building with MOSAICO_IRIS=ON")
+        message(FATAL_ERROR "Run python3 boards/espressif/esp_mosaico/mosaico.py setup before building with MOSAICO_IRIS=ON (or pass -DMOSAICO_IRIS=OFF)")
     endif()
     # Apply recovery contract defaults, then let sdkconfig.defaults.iris override partition/bootloader settings.
     include("${MOSAICO_UTILS_ROOT}/mosaico-tools/cmake/mosaico_application.cmake")

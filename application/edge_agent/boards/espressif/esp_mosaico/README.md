@@ -4,19 +4,33 @@ ESP-Mosaico is an **ESP32-S31** development board. The hardware revision is stor
 
 ## Building
 
-Standard firmware build (no `.deps` setup or untrusted extension flags required):
+Iris recovery and Vibe Mode retention (`MOSAICO_IRIS`) are enabled by default for `esp_mosaico`. Use `mosaico.py build` to prepare `.deps`, set `IDF_EXTENSION_ALLOW_UNTRUSTED=1`, select the board, and build:
+
+```bash
+. $IDF_PATH/export.sh
+cd application/edge_agent
+python3 boards/espressif/esp_mosaico/mosaico.py build
+```
+
+Pass `--bundle update`, `--bundle install`, or `--bundle all` to also generate `.irisfw` release bundles.
+
+Direct `idf.py` build with Iris enabled (default):
+
+```bash
+. $IDF_PATH/export.sh
+cd application/edge_agent
+python3 boards/espressif/esp_mosaico/mosaico.py setup
+IDF_EXTENSION_ALLOW_UNTRUSTED=1 idf.py bmgr -c ./boards -b esp_mosaico
+IDF_EXTENSION_ALLOW_UNTRUSTED=1 idf.py build
+```
+
+Optional build without Iris (no `.deps` setup or untrusted extension flags required):
 
 ```bash
 . $IDF_PATH/export.sh
 cd application/edge_agent
 idf.py bmgr -c ./boards -b esp_mosaico
-idf.py build
-```
-
-Optional Iris recovery and `.irisfw` release bundles:
-
-```bash
-python3 boards/espressif/esp_mosaico/mosaico.py build --bundle update
+idf.py -DMOSAICO_IRIS=OFF build
 ```
 
 ## Onboard Hardware
